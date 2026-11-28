@@ -6,7 +6,7 @@
 #
 # Options:
 #   --mux tmux|cmux|herdr  Terminal multiplexer to use (default: auto-detect)
-#   --agent claude|gemini|codex|droid|pi|grok  Agent framework to use (default: auto-detect)
+#   --agent claude|gemini|codex|droid|pi|grok  Agent framework (default: the first one that can run, in agentPreference order; an --agent that is out of quota or logged out falls back the same way)
 #   --issue-source file|github|jira|ado  Issue backend for this swarm run
 #   --issue-dir PATH       File issue directory when --issue-source file
 #   --route self|manager   Issue-routing mode (default: self). In manager mode
@@ -122,7 +122,7 @@ while [[ $# -gt 0 ]]; do
       echo ""
       echo "Options:"
       echo "  --mux tmux|cmux|herdr  Terminal multiplexer (default: auto-detect)"
-      echo "  --agent claude|gemini|codex|droid|pi|grok  Agent framework (default: auto-detect)"
+      echo "  --agent claude|gemini|codex|droid|pi|grok  Agent framework (default: the first one that can run, in agentPreference order; an --agent that is out of quota or logged out falls back the same way)"
       echo "  --issue-source file|github|jira|ado  Issue backend for this swarm run"
       echo "  --issue-dir PATH       File issue directory when --issue-source file"
       echo "  --route self|manager   Issue-routing mode (default: self). In manager mode"
@@ -263,32 +263,25 @@ case "$MUX" in
     ;;
 esac
 
-# Auto-detect agent framework if not specified
-if [ -z "$AGENT" ]; then
-  if command -v claude &> /dev/null; then
-    AGENT="claude"
-  elif command -v gemini &> /dev/null; then
-    AGENT="gemini"
-  elif command -v codex &> /dev/null; then
-    AGENT="codex"
-  elif command -v droid &> /dev/null; then
-    AGENT="droid"
-  elif command -v pi &> /dev/null; then
-    AGENT="pi"
-  elif command -v grok &> /dev/null; then
-    AGENT="grok"
-  else
-    echo "❌ Error: No agent framework found" >&2
-    echo "" >&2
-    echo "Install one of the following:" >&2
-    echo "  Claude Code: https://claude.ai/download" >&2
-    echo "  Gemini CLI:  https://github.com/google-gemini/gemini-cli" >&2
-    echo "  Codex CLI:   codex" >&2
-    echo "  Droid CLI:   https://docs.factory.ai/" >&2
-    echo "  Grok CLI:    https://docs.x.ai/build/cli" >&2
-    echo "" >&2
-    exit 1
-  fi
+# Pick the agent: the requested one if it can run, else the first agent in the
+# preference order (.autocoder.json agentPreference) that is installed, logged
+# in and not out of quota on this host -- the same rule quota-failover.sh uses
+# to move a running swarm, so a swarm never starts on an agent that cannot run.
+# shellcheck source=repo-id-fns.sh
+source "$SCRIPT_DIR/repo-id-fns.sh"
+# shellcheck source=quota-failover-lib.sh
+source "$SCRIPT_DIR/quota-failover-lib.sh"
+if ! AGENT=$(quota_launch_agent "$AGENT" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)"); then
+  echo "❌ Error: No agent framework found" >&2
+  echo "" >&2
+  echo "Install one of the following:" >&2
+  echo "  Claude Code: https://claude.ai/download" >&2
+  echo "  Gemini CLI:  https://github.com/google-gemini/gemini-cli" >&2
+  echo "  Codex CLI:   codex" >&2
+  echo "  Droid CLI:   https://docs.factory.ai/" >&2
+  echo "  Grok CLI:    https://docs.x.ai/build/cli" >&2
+  echo "" >&2
+  exit 1
 fi
 
 # Validate agent choice and set launch/loop commands

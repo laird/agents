@@ -720,6 +720,14 @@ Preference is `claude`, `codex`, `grok`, `gemini`, `droid`, `pi` unless
 otherwise. An agent that is not installed or fails its auth probe is skipped.
 Do not answer the limit dialog, and do not choose "Add funds".
 
+Launches follow the same rule. `start-parallel`, `add-worker` and
+`restart-worker` start the requested agent only when it can run. Otherwise they
+start the first agent in that order that is installed, logged in and not out of
+quota anywhere on this host, and say why (`quota_launch_agent`). A usage limit
+belongs to the account, so an exhaustion one repo's panes recorded also counts
+for a launch in another repo. `AUTOCODER_STRICT_AGENT=1` keeps an explicit
+`--agent` even when it cannot run.
+
 ### Step 5: Dispatch Work to Idle Workers
 
 Find unblocked claimable issues sorted by priority (the `--state open`

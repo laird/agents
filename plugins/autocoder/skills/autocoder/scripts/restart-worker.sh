@@ -75,12 +75,14 @@ if [ -z "$MUX" ]; then
 fi
 
 # ── Auto-detect agent framework ──────────────────────────────────────────────
-if [ -z "$AGENT" ]; then
-  for a in claude gemini codex droid grok; do
-    command -v "$a" &>/dev/null && { AGENT="$a"; break; }
-  done
-  [ -z "$AGENT" ] && { echo "❌ No agent framework found" >&2; exit 1; }
-fi
+# shellcheck source=repo-id-fns.sh
+source "$SCRIPT_DIR/repo-id-fns.sh"
+# shellcheck source=quota-failover-lib.sh
+source "$SCRIPT_DIR/quota-failover-lib.sh"
+# The requested agent if it can run, else the first usable one in preference
+# order (see quota_launch_agent): never start a worker on an agent out of quota.
+AGENT=$(quota_launch_agent "$AGENT" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)") \
+  || { echo "❌ No agent framework found" >&2; exit 1; }
 
 # ── Agent launch config (shared with add-worker.sh) ──────────────────────────
 # shellcheck source=worker-launch-lib.sh
