@@ -47,7 +47,7 @@ account the UI runs under.
 
 ### Events
 
-After the result is printed, every command except the read-only `help` and `status`
+After the result is printed, every command except the read-only `help`, `status` and `quota`
 appends one `ctl` event to the issue lifecycle log, `issue-events.jsonl` (#190, format
 in [scripts/README.md](../plugins/autocoder/scripts/README.md#issue-lifecycle-issue-eventsjsonl-190)).
 Failures are recorded too, usage errors included:
@@ -78,6 +78,7 @@ dispatcher sources only the module of the verb being run.
 | workers | `ctl-workers.sh` | `nudge`, `stop`, `restart` | [autocoder-ctl/workers.md](autocoder-ctl/workers.md) |
 | issues | `ctl-issues.sh` | `approve`, `reject`, `request-changes`, `file` | [autocoder-ctl/issues.md](autocoder-ctl/issues.md) |
 | swarm | `ctl-swarm.sh` | `start`, `add-worker`, `remove-worker`, `stop-swarm` | [autocoder-ctl/swarm.md](autocoder-ctl/swarm.md) |
+| quota | `ctl-quota.sh` | `quota` | below |
 
 A verb whose module is not installed (an older or partial plugin copy) answers
 exit 3, `"not implemented"`.
@@ -132,6 +133,38 @@ Each worker:
 
 `AUTOCODER_IDLE_SETTLE_SECONDS` shortens the settle window. `AUTOCODER_CTL_PROJECT_ROOT`
 points `status` at another checkout.
+
+### quota
+
+```
+autocoder-ctl.sh quota [--json] [--no-probe] [--repo <dir>]
+```
+
+How much each agent provider has left. Read-only; the detail is always JSON (from
+`quota-status.sh --json`, which prints a table without `--json`):
+
+```json
+{"providers": [{"agent": "codex", "installed": true, "logged_in": true, "status": "ok",
+   "windows": [{"window": "5h", "used_percent": 16.0, "resets_at": 1795894779, "window_minutes": 300,
+                "observed_at": "2026-11-28T16:35:16Z"},
+               {"window": "7d", "used_percent": 34.0, "resets_at": 1796046572, "window_minutes": 10080,
+                "observed_at": "2026-11-28T16:35:16Z"}],
+   "credits": {"has_credits": false, "balance": "0"}, "exhausted_until": null,
+   "panes_recorded": 1, "note": null}],
+ "best": "claude", "low_percent": 85, "checked_at": 1795884000}
+```
+
+| Field | Meaning |
+|---|---|
+| `providers` | One per agent in the preference order (`.autocoder.json` `agentPreference`, `AUTOCODER_AGENT_PREFERENCE`, else claude, codex, grok, gemini, droid, pi). |
+| `status` | `ok`; `low` (a window at or past `AUTOCODER_QUOTA_LOW_PCT`, default 85); `exhausted` (recorded by quota failover on this host, a window at 100%, or grok's balance spent); `logged-out`; `unknown` (logged in, no numbers); `not-installed`. |
+| `windows` | Usage windows with `used_percent` and `resets_at`. **claude**: Claude Code gives them only to the status line, which saves each render to `~/.local/state/autocoder/quota/claude.json` (Pro/Max logins only). **codex**: the newest `~/.codex/sessions/**/*.jsonl` with `payload.rate_limits` (`primary` 5 h, `secondary` 7 d). A window whose reset time has passed shows 0%. grok, gemini, droid and pi report none. |
+| `exhausted_until` | When quota failover's recorded exhaustion ends, from any repo's state on this host. |
+| `panes_recorded` | Panes quota failover has recorded running on this agent, across repos. |
+| `best` | The provider new work should start on: first in preference order that is `ok` or `unknown`, else the first `low`, else `null`. |
+
+`--no-probe` skips the login probes (fast; `logged_in` is `null`). The manager reads
+this every cycle (monitor-workers Step 4e).
 
 ## Adding a verb
 

@@ -33,17 +33,18 @@ _ctl_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Verb → module. Every verb of #192 is listed now, so a UI can tell "not installed
 # yet" (exit 3) from "no such verb" (exit 2). The modules by name, so the packager's
 # reference scan (scripts/package-plugin-scripts.py) ships them with this script:
-# ctl-core.sh, ctl-workers.sh, ctl-issues.sh, ctl-swarm.sh.
+# ctl-core.sh, ctl-workers.sh, ctl-issues.sh, ctl-swarm.sh, ctl-quota.sh.
 ctl_module_for() {
   case "$1" in
     release|status)                                  echo core ;;
     nudge|stop|restart)                              echo workers ;;
     approve|reject|request-changes|file)             echo issues ;;
     start|add-worker|remove-worker|stop-swarm)       echo swarm ;;
+    quota)                                           echo quota ;;
     *) return 1 ;;
   esac
 }
-CTL_VERBS="release status nudge stop restart approve reject request-changes file start add-worker remove-worker stop-swarm"
+CTL_VERBS="release status nudge stop restart approve reject request-changes file start add-worker remove-worker stop-swarm quota"
 
 # ── Result ────────────────────────────────────────────────────────────────────
 # A verb sets the result; the dispatcher prints it once, through ctl_emit, which then
@@ -86,7 +87,7 @@ ctl_emit() {
 #
 # Read-only verbs are not recorded: they change nothing, and a UI polls `status`
 # every few seconds, which would bury the lifecycle log in lines nobody reads.
-CTL_UNRECORDED="help status"
+CTL_UNRECORDED="help status quota"
 
 ctl_record() {
   case " $CTL_UNRECORDED " in *" $CTL_ACTION "*) return 0 ;; esac

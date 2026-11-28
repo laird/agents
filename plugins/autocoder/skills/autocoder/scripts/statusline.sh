@@ -101,6 +101,18 @@ fi
 # --- quota -------------------------------------------------------------------
 five=$(j '.rate_limits.five_hour.used_percentage // empty')
 week=$(j '.rate_limits.seven_day.used_percentage // empty')
+# Claude Code gives its usage windows to the status line and nowhere else, so
+# save them for quota-status.sh (the manager's quota view). Only when there is
+# something to save and it changed; atomic, and never fatal to the status line.
+if [ -n "$five$week" ]; then
+  qdir="${AUTOCODER_QUOTA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota}"
+  snap=$(printf '%s' "$input" | jq -c '{rate_limits: .rate_limits}' 2>/dev/null)
+  if [ -n "$snap" ] && [ "$snap" != "$(jq -c '{rate_limits: .rate_limits}' "$qdir/claude.json" 2>/dev/null)" ]; then
+    { mkdir -p "$qdir" && printf '%s' "$snap" | jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '. + {observed_at: $at}' \
+        > "$qdir/claude.json.$$" && mv -f "$qdir/claude.json.$$" "$qdir/claude.json"; } 2>/dev/null \
+      || rm -f "$qdir/claude.json.$$" 2>/dev/null
+  fi
+fi
 quota=()
 [ -n "$five" ] && quota+=("$(printf '5h %.0f%%' "$five")")
 [ -n "$week" ] && quota+=("$(printf '7d %.0f%%' "$week")")
