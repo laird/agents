@@ -151,7 +151,7 @@ printf '%s\n%s\n' "$GITHUB_LIMIT" "$CLAUDE_BANNER" | exhausted claude \
 # ── reset time ───────────────────────────────────────────────────────────────
 NOW_EPOCH=$(python3 -c 'from datetime import datetime, timezone; print(int(datetime(2026,11,26,15,0,tzinfo=timezone.utc).timestamp()))')
 EXP_EPOCH=$(python3 -c 'from datetime import datetime; from zoneinfo import ZoneInfo; print(int(datetime(2026,11,27,0,0,tzinfo=ZoneInfo("America/New_York")).timestamp()))')
-GOT=$(QUOTA_NOW_EPOCH="$NOW_EPOCH" printf '%s\n' "$CLAUDE_WEEKLY" | quota_parse_reset || true)
+GOT=$(printf '%s\n' "$CLAUDE_WEEKLY" | QUOTA_NOW_EPOCH="$NOW_EPOCH" quota_parse_reset || true)
 case "$GOT" in
   "$EXP_EPOCH"*$'\t'*) ok "reset parses Nov 27, 12am America/New_York" ;;
   *) bad "reset parses Nov 27, 12am America/New_York — got '$GOT' expected $EXP_EPOCH" ;;
