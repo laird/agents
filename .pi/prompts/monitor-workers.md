@@ -706,6 +706,37 @@ at most once per 10 minutes). It costs zero tokens; install it once per host:
 
 ### Step 4e: Agent usage-limit failover
 
+**Read the quota first, every cycle.** It's one read-only call, and it tells you
+where capacity is before any pane hits a wall:
+
+```bash
+"${CLAUDE_PLUGIN_ROOT:-plugins/autocoder}/scripts/autocoder-ctl.sh" quota | jq '.detail'
+# or, for a person: quota-status.sh   (a table)
+```
+
+For each provider in preference order it gives:
+- `status`: `ok`, `low` (a window at or past 85%), `exhausted`, `logged-out`,
+  `unknown` (logged in, no numbers) or `not-installed`;
+- its usage `windows`: `used_percent` and `resets_at`, from Claude's status line
+  and Codex's session logs;
+- `exhausted_until`, as quota failover recorded it on this host;
+- `panes_recorded`, how many panes run on it;
+- `best`, the provider new work should start on.
+
+Act on it:
+- **Scaling up (Step 5b) or restarting a worker:** pass `--agent <best>` when
+  `best` differs from the swarm's agent, so new capacity lands where quota is.
+  The launchers would pick the same provider on their own (`quota_launch_agent`);
+  passing it makes the choice visible in your report.
+- **The swarm's provider is `low`:** don't add workers on it. Let running workers
+  finish, and put new ones on `best`.
+- **`best` is null** (every provider exhausted or logged out): don't add workers
+  or restart panes. Report it, with the earliest `exhausted_until` or `resets_at`,
+  and notify the user once. Quota failover moves panes back when a reset passes.
+- **A provider is `logged-out` that you expected to use:** report it. Logging in
+  is the user's to do; never try to authenticate an agent yourself.
+
+
 When a pane has hit that agent's usage limit, restart it on another agent.
 This is mechanical, and it has to keep working after the manager's own model
 is blocked, so the shell watchdog does it. `quota-failover.sh` reads herdr,
@@ -1147,10 +1178,16 @@ Actions taken:
 
 Deploy status: 21 commits since last deploy, waiting for workers to complete
 
+Quota (Step 4e): claude ok (5h 41%, 7d 12%) · codex ok (5h 16%, 7d 34%) · grok exhausted (balance) · best: claude
+
 Gate efficiency (Step 2b): 1 live — train, pass 3, 2 re-gates, 262 files, 1h09m; 4 finished in 6h, 7–29 min
   WARN re-gate churn (2 re-gates) → ask the other swarm to hold landings while it gates
   WARN wide selection (262 files) → split the broad members off the next train
 ```
+
+The quota line is the Step 4e `autocoder-ctl quota` result in one line: each installed
+provider's status and windows, and `best`. Always include it; a provider at `low` or
+`exhausted`, or `best` null, is the first thing the user should read.
 
 The gate efficiency block is the Step 2b table in one or two lines plus every warning with
 its remedy; a tick with no gate live still says so (`Gate efficiency: no gate live, 3 READY
