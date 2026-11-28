@@ -137,8 +137,13 @@ run_sentinel() {
   local envs=()
   while [ $# -gt 0 ] && [ "$1" != "--" ]; do envs+=("$1"); shift; done
   shift  # the --
+  # These tests are about each agent's wake (its launch line, prompt, cleanup),
+  # not about which agent a wake picks, and their stub agents never answer an
+  # auth probe. AUTOCODER_STRICT_AGENT=1 keeps the agent each test names; the
+  # choice itself is tested in test_launch_agent_choice.sh and once below
+  # (a test passes AUTOCODER_STRICT_AGENT=0 to exercise it).
   env -i HOME="$FAKEHOME" PATH="$pathpfx" TMUX_TMPDIR="$TMUX_TMPDIR" \
-    TERM=xterm "${envs[@]}" bash "$SENTINEL" "$@"
+    TERM=xterm AUTOCODER_STRICT_AGENT=1 "${envs[@]}" bash "$SENTINEL" "$@"
 }
 
 state_get_t() {  # state_get_t <project> <dotted.key>
@@ -807,7 +812,11 @@ DIALOG
   # ═══════════════════════════════════════════════════════════════════════════
   P=$(new_project mgronly file)
   SESSION="claude-$(basename "$P")"
+  # Strict: the launcher would otherwise probe other agents' logins, and on a
+  # host with mise those probes run real CLIs (and let mise install them) under
+  # the fake HOME; a later section's pane would then start a real claude.
   ( cd "$P" && env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
+      AUTOCODER_STRICT_AGENT=1 \
       bash "$SCRIPTS/start-parallel-agents.sh" --manager-only --mux tmux --agent claude \
       --issue-source file --issue-dir "$P/.issues" </dev/null ) >/dev/null 2>&1
   MF=$(manifest_path_for_session "$P" "$SESSION")
@@ -918,6 +927,25 @@ else
     && ok "after reporting, the sentinel returned to green" \
     || bad "post-recovery state: result=$(state_get_t "$P" last_tick_result) consec=$(state_get_t "$P" consecutive_errors)"
 fi
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 10b. A woken manager starts on an agent that can run: the swarm's agent
+#      (gemini, not installed here) cannot, so the wake plans claude instead
+#      and says why (quota_manager_agent).
+# ═════════════════════════════════════════════════════════════════════════════
+P=$(new_project wakeswitch file)
+ISSUE_DIR_PATH="$P/.issues" python3 "$SCRIPTS/issues-file.py" create \
+  --title "switch wake" --body "b" >/dev/null
+OUT=$(run_sentinel "$BASEPATH" AUTOCODER_MUX=tmux AUTOCODER_AGENT=gemini AUTOCODER_STRICT_AGENT=0 \
+  AUTOCODER_QUOTA_AUTH_CLAUDE='exit 0' \
+  AUTOCODER_AGENT_PREFERENCE=claude,gemini \
+  -- --dry-run --project "$P" 2>&1)
+echo "$OUT" | grep -q "gemini is not installed; starting on claude instead" \
+  && ok "a wake whose agent cannot run says why it starts another" \
+  || bad "no reason for the agent switch: $OUT"
+echo "$OUT" | grep -q "Run /autocoder:manager-resume" \
+  && ok "the switched wake prompts in claude's syntax" \
+  || bad "switched wake prompt is not claude's: $OUT"
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 11. Non-argv dispatch sends the wake prompt (#27): a gemini (agent-input)

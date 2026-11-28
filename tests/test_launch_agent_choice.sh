@@ -67,6 +67,9 @@ r=$(choose claude USABLE="")
 check "nothing can run: keep the request" "$(agent "$r")" claude
 case "$(note "$r")" in *"no other configured agent"*) ok "warns that nothing else can run";; *) bad "no warning: $(note "$r")";; esac
 
+r=$(choose bogusagent USABLE="claude codex")
+check "an agent name it doesn't know is kept as asked" "$(agent "$r")" bogusagent
+
 echo "── nothing usable, nothing requested ──"
 r=$(choose "" USABLE="")
 check "falls back to the first installed agent" "$(agent "$r")" claude
@@ -83,6 +86,44 @@ for f in start-parallel-agents.sh add-worker.sh restart-worker.sh; do
   if grep -q 'quota_launch_agent "\$AGENT"' "$SCRIPTS/$f"; then ok "$f uses quota_launch_agent"; else bad "$f picks its agent another way"; fi
   if grep -qE 'for a in claude gemini codex|if command -v claude &> /dev/null; then' "$SCRIPTS/$f"; then bad "$f still has its own first-installed detection"; else ok "$f has no first-installed detection of its own"; fi
 done
+
+echo "── a manager comes back on an agent that can run ──"
+# Run quota_manager_agent; $SETUP runs first in the same shell (state writes).
+manager() {  # <swarm agent> <setup> [env...]
+  local swarm="$1" setup="$2"; shift 2
+  env -i HOME="$TMP/home" PATH="$BIN:/usr/bin:/bin" \
+    QUOTA_FAILOVER_STATE_DIR="$TMP/mstate" QUOTA_NOW_EPOCH="$NOW" \
+    AUTOCODER_QUOTA_AUTH_CLAUDE="case \" \$USABLE \" in *' claude '*) exit 0;; esac; exit 1" \
+    AUTOCODER_QUOTA_AUTH_CODEX="case \" \$USABLE \" in *' codex '*) exit 0;; esac; exit 1" \
+    AUTOCODER_QUOTA_AUTH_GROK="case \" \$USABLE \" in *' grok '*) exit 0;; esac; exit 1" \
+    "$@" bash -c '
+      source "$1/repo-id-fns.sh"; source "$1/quota-failover-lib.sh"
+      QUOTA_REPO="$3"; eval "$4"
+      out=$(quota_manager_agent "$3" "$2" 2>/dev/null) || out="(none)"
+      printf "%s" "$out"' _ "$SCRIPTS" "$swarm" "$REPO" "$setup"
+}
+rm -rf "$TMP/mstate"
+r=$(manager claude "" USABLE="claude codex");  check "swarm agent claude can run: claude" "$r" claude
+r=$(manager claude "quota_state_set current manager codex" USABLE="claude codex")
+check "failover had moved the manager to codex: stays on codex" "$r" codex
+rm -rf "$TMP/mstate"
+r=$(manager claude "quota_state_set current manager codex; quota_record_exhaustion codex 'You have hit your usage limit' >/dev/null" USABLE="claude codex")
+check "its codex ran out too: back to claude, which can run" "$r" claude
+rm -rf "$TMP/mstate"; mkdir -p "$TMP/mstate"
+printf '{"exhausted":{"claude":{"until":%s}}}' $((NOW + 3600)) > "$TMP/mstate/another-repo-99.json"
+r=$(manager claude "" USABLE="claude codex grok")
+check "claude ran out in another repo: the manager starts on codex" "$r" codex
+rm -rf "$TMP/mstate"
+
+echo "── the failover tick, the sentinel and reboot recovery use it ──"
+grep -q 'done < <(quota_exhausted_on_host)' "$SCRIPTS/quota-failover.sh" \
+  && ok "failover tick counts limits recorded in other repos" || bad "failover tick ignores other repos' limits"
+sed -n '/^resolve_manager_launch() {/,/^}/p' "$SCRIPTS/idle-sentinel.sh" | grep -q choose_manager_agent \
+  && ok "sentinel wake chooses the manager's agent first" || bad "sentinel wake launches the swarm agent blindly"
+grep -q 'quota_manager_agent "\$PROJECT_ROOT" "\$AGENT_NAME"' "$SCRIPTS/idle-sentinel.sh" \
+  && ok "sentinel asks quota_manager_agent" || bad "sentinel does not ask quota_manager_agent"
+grep -q 'moved=$(manager_agent_after_failover "$root")' "$SCRIPTS/reboot-recover.sh" \
+  && ok "reboot recovery prompts a restored manager in its current agent's syntax" || bad "reboot recovery uses the manifest agent only"
 
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"

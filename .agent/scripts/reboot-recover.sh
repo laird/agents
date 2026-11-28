@@ -458,6 +458,18 @@ swarm_paused() {
   [ "$any" = true ]
 }
 
+# manager_agent_after_failover <root>: the agent quota failover last moved this
+# repo's manager to (its state's `current manager`), or nothing.
+manager_agent_after_failover() {
+  (
+    # shellcheck source=repo-id-fns.sh
+    source "$SCRIPT_DIR/repo-id-fns.sh" 2>/dev/null || exit 0
+    # shellcheck source=quota-failover-lib.sh
+    source "$SCRIPT_DIR/quota-failover-lib.sh" 2>/dev/null || exit 0
+    QUOTA_REPO="$1" quota_state_get current manager 2>/dev/null
+  )
+}
+
 # manifest_agent <root>: the agent kind a manifest records, or nothing.
 manifest_agent() {
   local f a
@@ -768,6 +780,10 @@ while IFS= read -r root; do
   echo "🐝 swarm $root ($nwt worktree$([ "$nwt" -eq 1 ] || echo s))"
 
   agent=$(manifest_agent "$root") || agent="${AUTOCODER_AGENT:-claude}"
+  # Quota failover may have moved this swarm's manager to another agent; the
+  # restored pane runs that one, so its prompt uses that agent's syntax.
+  moved=$(manager_agent_after_failover "$root")
+  [ -n "$moved" ] && agent="$moved"
   case "$agent" in claude) pfx="autocoder:" ;; *) pfx="" ;; esac
   prompt="Run /${pfx}manager-resume --non-interactive and let it complete. Then run /${pfx}monitor-loop. You were woken by the idle sentinel (reason: reboot — the host restarted; recover every worktree's worker)."
 

@@ -1205,12 +1205,42 @@ build_wake_prompt() {
     "$p" "$p" "$reason" "${detail:+ — $detail}"
 }
 
+# The agent a woken manager runs on. Start from the one quota failover last
+# moved the manager to (its state's `current manager`), else the swarm's agent,
+# and keep it only if it can run: otherwise the first agent in the preference
+# order that is installed, logged in and not out of quota on this host
+# (quota_launch_agent). A manager that ran out of quota and then died, or was
+# woken after a reboot, comes back on an agent with capacity, not straight into
+# the same limit. Sets AGENT_NAME (and so the wake prompt's command prefix).
+choose_manager_agent() {
+  # shellcheck source=repo-id-fns.sh
+  source "$SCRIPT_DIR/repo-id-fns.sh"
+  # shellcheck source=quota-failover-lib.sh
+  source "$SCRIPT_DIR/quota-failover-lib.sh"
+  local chosen why
+  why=$(mktemp "${TMPDIR:-/tmp}/sentinel-agent.XXXXXX") || why=/dev/null
+  chosen=$(quota_manager_agent "$PROJECT_ROOT" "$AGENT_NAME" 2>"$why") || chosen=""
+  if [ -s "$why" ]; then log_event "WAKE agent: $(tr '\n' ' ' < "$why")"; fi
+  [ "$why" = /dev/null ] || rm -f "$why"
+  [ -n "$chosen" ] || return 0
+  if [ "$chosen" != "$AGENT_NAME" ]; then
+    log_event "WAKE manager on $chosen (swarm agent $AGENT_NAME)"
+    AGENT_NAME="$chosen"
+  fi
+  # Record it for quota failover (which reads the manager's agent from here
+  # when the mux can't say), but only an agent failover knows.
+  if [ "${DRY_RUN:-false}" != true ] && quota_known_agent "$chosen"; then
+    QUOTA_REPO="$PROJECT_ROOT" quota_state_set current manager "$chosen" 2>/dev/null || true
+  fi
+}
+
 # Resolve the manager launch command via the shared lib (single source of
 # truth for per-agent commands). Sets MANAGER_LAUNCH_CMD / MANAGER_CMD /
 # MANAGER_COMMAND_MODE.
 resolve_manager_launch() {
   # shellcheck source=worker-launch-lib.sh
   source "$SCRIPT_DIR/worker-launch-lib.sh"
+  choose_manager_agent
   resolve_worker_launch "$AGENT_NAME" "$AGENTS_REPO_ROOT" "$MUX" >/dev/null || return 1
   # Sentinel wakes are UNATTENDED: for claude, force argv mode on every mux
   # (R2-F2). worker-launch-lib switches herdr to agent-input for UI reasons

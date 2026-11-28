@@ -637,13 +637,15 @@ PY
 # AUTOCODER_STRICT_AGENT=1 keeps an explicit request even when it cannot run.
 quota_launch_agent() {
   local requested="$1" repo="${2:-$PWD}" agent until why best line seen=""
-  export QUOTA_REPO="$repo"
+  QUOTA_REPO="$repo"
   while read -r agent until; do
     [ -n "$agent" ] && seen="$seen $agent"
   done < <(quota_exhausted_on_host)
-  export QUOTA_SEEN_EXHAUSTED="${QUOTA_SEEN_EXHAUSTED:-}$seen"
+  QUOTA_SEEN_EXHAUSTED="${QUOTA_SEEN_EXHAUSTED:-}$seen"
 
-  if [ -n "$requested" ] && [ "${AUTOCODER_STRICT_AGENT:-0}" = 1 ]; then
+  # An agent this file does not know is kept as asked: there is no way to
+  # judge it, and the launcher reports what it cannot launch itself.
+  if [ -n "$requested" ] && { [ "${AUTOCODER_STRICT_AGENT:-0}" = 1 ] || ! quota_known_agent "$requested"; }; then
     printf '%s\n' "$requested"
     return 0
   fi
@@ -684,4 +686,16 @@ quota_launch_agent() {
     fi
   done < <(quota_preference)
   return 1
+}
+
+# The agent a (re)started MANAGER runs on, for the idle sentinel's wake and
+# reboot recovery: the one quota failover last moved the manager to (state
+# `current manager`), else the swarm's agent ($2), kept only if it can run
+# (quota_launch_agent). Prints the agent; says why on stderr when it changed.
+#   $1  the project repo   $2  the swarm's agent (manifest "agent")
+quota_manager_agent() {
+  local repo="$1" swarm_agent="$2" want
+  want=$(QUOTA_REPO="$repo" quota_state_get current manager 2>/dev/null || true)
+  [ -n "$want" ] || want="$swarm_agent"
+  quota_launch_agent "$want" "$repo"
 }
