@@ -592,3 +592,110 @@ quota_status_idle() {
     *) return 1 ;;
   esac
 }
+
+# ── Launching on an agent that can run ───────────────────────────────────────
+# Usage limits belong to the account, not the repo, but each repo's state file
+# records only what its own panes showed. Print "<agent> <until>" for every
+# agent whose recorded exhaustion has not ended, in ANY repo's state file under
+# the state directory, so a launch in one repo avoids an agent another repo's
+# panes already saw run out.
+quota_exhausted_on_host() {
+  local dir
+  dir="${QUOTA_FAILOVER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota-failover}"
+  [ -d "$dir" ] || return 0
+  python3 - "$dir" "$(quota_now)" <<'PY'
+import glob, json, os, sys
+d, now = sys.argv[1], int(sys.argv[2])
+best = {}
+for path in glob.glob(os.path.join(d, "*.json")):
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except Exception:
+        continue
+    for agent, row in (data.get("exhausted") or {}).items():
+        try:
+            until = int((row or {}).get("until"))
+        except (TypeError, ValueError):
+            continue
+        if until > now and until > best.get(agent, 0):
+            best[agent] = until
+for agent, until in sorted(best.items()):
+    print(agent, until)
+PY
+}
+
+# The agent a launcher (start-parallel, add-worker, restart-worker) should
+# start: the requested one when it can run, otherwise the first agent in the
+# preference order that is installed, authenticated and not out of quota on
+# this host (quota_best_usable). Prints the agent on stdout and, when it is not
+# the one requested, says why on stderr. Returns 1 only when no agent at all is
+# installed.
+#
+#   $1  requested agent, or "" to choose
+#   $2  the project repo (for .autocoder.json agentPreference)
+#
+# AUTOCODER_STRICT_AGENT=1 keeps an explicit request even when it cannot run.
+quota_launch_agent() {
+  local requested="$1" repo="${2:-$PWD}" agent until why best line seen=""
+  QUOTA_REPO="$repo"
+  while read -r agent until; do
+    [ -n "$agent" ] && seen="$seen $agent"
+  done < <(quota_exhausted_on_host)
+  QUOTA_SEEN_EXHAUSTED="${QUOTA_SEEN_EXHAUSTED:-}$seen"
+
+  # An agent this file does not know is kept as asked: there is no way to
+  # judge it, and the launcher reports what it cannot launch itself.
+  if [ -n "$requested" ] && { [ "${AUTOCODER_STRICT_AGENT:-0}" = 1 ] || ! quota_known_agent "$requested"; }; then
+    printf '%s\n' "$requested"
+    return 0
+  fi
+  if [ -n "$requested" ] && ! quota_agent_blocked "$requested" && quota_agent_usable "$requested" >/dev/null 2>&1; then
+    printf '%s\n' "$requested"
+    return 0
+  fi
+  best=$(quota_best_usable 2>/dev/null || true)
+  if [ -n "$requested" ]; then
+    if quota_agent_blocked "$requested"; then
+      until=$(quota_exhausted_on_host | awk -v a="$requested" '$1 == a { print $2 }')
+      why="is out of quota${until:+ until $(date -d "@$until" '+%a %H:%M' 2>/dev/null || date -r "$until" '+%a %H:%M' 2>/dev/null || echo "$until")}"
+    elif ! command -v "$requested" >/dev/null 2>&1; then
+      why="is not installed"
+    else
+      why="cannot run (not logged in, or no credit left)"
+    fi
+    if [ -n "$best" ]; then
+      echo "⚠️  $requested $why; starting on $best instead (AUTOCODER_STRICT_AGENT=1 keeps $requested)." >&2
+      printf '%s\n' "$best"
+    else
+      echo "⚠️  $requested $why, and no other configured agent can run either; starting on $requested anyway." >&2
+      printf '%s\n' "$requested"
+    fi
+    return 0
+  fi
+  if [ -n "$best" ]; then
+    printf '%s\n' "$best"
+    return 0
+  fi
+  # Nothing passes the checks: fall back to the first installed agent, as before.
+  while IFS= read -r line; do
+    line=$(printf '%s' "$line" | tr -d '[:space:]')
+    if [ -n "$line" ] && command -v "$line" >/dev/null 2>&1; then
+      echo "⚠️  No configured agent passed the quota and login checks; starting on $line, the first one installed." >&2
+      printf '%s\n' "$line"
+      return 0
+    fi
+  done < <(quota_preference)
+  return 1
+}
+
+# The agent a (re)started MANAGER runs on, for the idle sentinel's wake and
+# reboot recovery: the one quota failover last moved the manager to (state
+# `current manager`), else the swarm's agent ($2), kept only if it can run
+# (quota_launch_agent). Prints the agent; says why on stderr when it changed.
+#   $1  the project repo   $2  the swarm's agent (manifest "agent")
+quota_manager_agent() {
+  local repo="$1" swarm_agent="$2" want
+  want=$(QUOTA_REPO="$repo" quota_state_get current manager 2>/dev/null || true)
+  [ -n "$want" ] || want="$swarm_agent"
+  quota_launch_agent "$want" "$repo"
+}

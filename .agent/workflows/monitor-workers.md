@@ -536,6 +536,22 @@ unless `AUTOCODER_AGENT_PREFERENCE` or `.autocoder.json` `agentPreference`
 says otherwise. An agent that is not installed or fails its auth probe is
 skipped. Do not answer the limit dialog, and do not choose "Add funds".
 
+Launches follow the same rule. `start-parallel`, `add-worker` and
+`restart-worker` start the requested agent only when it can run. Otherwise they
+start the first agent in that order that is installed, logged in and not out of
+quota anywhere on this host, and say why (`quota_launch_agent`). A usage limit
+belongs to the account, so an exhaustion one repo's panes recorded also counts
+for a launch in another repo. `AUTOCODER_STRICT_AGENT=1` keeps an explicit
+`--agent` even when it cannot run.
+
+Managers get the same care at every restart. A manager the idle sentinel wakes
+(it died, wedged, or the host rebooted) starts on the agent quota failover last
+moved it to, or else the swarm's agent, and only if that one can run. Otherwise
+it starts on the next agent with capacity (`quota_manager_agent`). Reboot
+recovery prompts a restored manager in its current agent's syntax. The
+failover tick counts a limit any repo on this host recorded, so a manager is
+never moved onto an agent that has already run out elsewhere.
+
 ### Step 5: Dispatch Work to Idle Workers
 
 Find unblocked claimable issues sorted by priority (the `--state open`

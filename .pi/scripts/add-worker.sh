@@ -5,7 +5,7 @@
 #
 # Options:
 #   --mux tmux|cmux|herdr  Terminal multiplexer to use (default: auto-detect)
-#   --agent claude|gemini|codex|droid|grok  Agent framework (default: auto-detect)
+#   --agent claude|gemini|codex|droid|grok  Agent framework (default: the first one that can run, in agentPreference order; an --agent that is out of quota or logged out falls back the same way)
 #   --no-worktrees         Run in the same directory as the main repo
 #
 # Examples:
@@ -80,12 +80,14 @@ if [ -z "$MUX" ]; then
 fi
 
 # ── Auto-detect agent framework ──────────────────────────────────────────────
-if [ -z "$AGENT" ]; then
-  for a in claude gemini codex droid grok; do
-    command -v "$a" &>/dev/null && { AGENT="$a"; break; }
-  done
-  [ -z "$AGENT" ] && { echo "❌ No agent framework found" >&2; exit 1; }
-fi
+# shellcheck source=repo-id-fns.sh
+source "$SCRIPT_DIR/repo-id-fns.sh"
+# shellcheck source=quota-failover-lib.sh
+source "$SCRIPT_DIR/quota-failover-lib.sh"
+# The requested agent if it can run, else the first usable one in preference
+# order (see quota_launch_agent): never start a worker on an agent out of quota.
+AGENT=$(quota_launch_agent "$AGENT" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)") \
+  || { echo "❌ No agent framework found" >&2; exit 1; }
 
 if ! [[ "$NUM_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
   echo "❌ Worker count must be a positive integer: $NUM_WORKERS" >&2

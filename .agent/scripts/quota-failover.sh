@@ -431,6 +431,13 @@ tick() {
     return 0
   fi
   QUOTA_SEEN_EXHAUSTED=""
+  # A usage limit is the account's: one another repo's panes recorded counts
+  # here too, so a manager or worker is never moved onto an agent that has
+  # already run out elsewhere (and then moved again).
+  local _exhausted _until
+  while read -r _exhausted _until; do
+    [ -n "$_exhausted" ] && QUOTA_SEEN_EXHAUSTED="$QUOTA_SEEN_EXHAUSTED $_exhausted"
+  done < <(quota_exhausted_on_host)
   load_herdr_map
   local row role mux target place base state manifest session name kind key status text best issue
   while IFS=$'\t' read -r role mux target place base state manifest session name; do

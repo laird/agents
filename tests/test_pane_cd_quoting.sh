@@ -55,6 +55,10 @@ printf '%s\n' "\$PWD" > "$TMPROOT/env/\$\$"
 exec sleep 600
 STUB
 chmod +x "$TMPROOT/bin/gemini"
+# The stub never answers `gemini auth status` (it just sleeps); count it as
+# logged in, or the launchers would start the first usable agent instead
+# (quota_launch_agent). This test is about cd quoting, not agent choice.
+export AUTOCODER_QUOTA_AUTH_GEMINI='exit 0'
 tmux new-session -d -s keepalive
 
 git -C "$PROJ" init -q -b main .
