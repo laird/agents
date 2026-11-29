@@ -1832,6 +1832,92 @@ def test_an_expected_item_the_listing_does_not_return_gets_an_unlisted_row(fx):
     assert T.plan_queue(fx.cfg(), expected=[a]) == [r for r in T.plan_queue(fx.cfg()) if True]   # nothing missing: no extra row
 
 
+# ── a short listing is not the whole queue (#452) ─────────────────────────────────────────────────────────
+def short_listing(real, drop, times):
+    """Wrap the tracker so the first <times> issue_list calls (all of them when None) leave out issue <drop>,
+    exit 0: a page sequence that ended early under transport pressure."""
+    calls = {"n": 0}
+
+    def fake(cfg, *args, **kw):
+        r = real(cfg, *args, **kw)
+        if args[0] != "issue_list":
+            return r
+        calls["n"] += 1
+        if times is not None and calls["n"] > times:
+            return r
+        kept = [it for it in json.loads(r.stdout or "[]") if int(it["number"]) != int(drop)]
+        return subprocess.CompletedProcess(args, 0, json.dumps(kept), "")
+    fake.calls = calls
+    return fake
+
+
+def test_a_listing_short_once_is_retried_and_the_full_listing_is_planned(fx, monkeypatch):
+    fx.branch("feature/a", {"a.txt": "a\n"}); fx.branch("feature/b", {"b.txt": "b\n"})
+    a, b = fx.ready("a", "feature/a"), fx.ready("b", "feature/b")
+    fake = short_listing(T.tracker, b, times=1)
+    monkeypatch.setattr(T, "tracker", fake)
+    paused, lines, listing = [], [], {}
+    monkeypatch.setattr(T.time, "sleep", paused.append)
+    rows = {r["issue"]: r for r in T.plan_queue(fx.cfg(), log=lines.append, listing=listing)}
+    assert rows[a]["state"] == "queue" and rows[b]["state"] == "queue"
+    assert lines == ["listing short: 1 of 2 listed (state open, label ready-for-review; two listings differ)"]
+    assert paused == [T.LISTING_RETRY_PAUSES[0]]
+    assert listing == {"open": {"listed": 2, "listings": [1, 2, 2], "agreed": True, "short": 1, "missed": []}}
+
+
+def test_a_listing_short_the_same_way_every_time_is_caught_by_the_last_complete_listing(fx, monkeypatch):
+    fx.branch("feature/a", {"a.txt": "a\n"}); fx.branch("feature/b", {"b.txt": "b\n"})
+    a, b = fx.ready("a", "feature/a"), fx.ready("b", "feature/b")
+    monkeypatch.setattr(T.time, "sleep", lambda s: None)
+    first, lines = {}, []
+    T.plan_queue(fx.cfg(), listing=first, log=lines.append)    # a complete listing: remembered for the state
+    assert first["open"]["agreed"] and first["open"]["listed"] == 2 and lines == []
+    # Every listing now drops b, so two listings agree on the short answer; b's own read says it is still
+    # open and labelled, so the shortfall is named and b is planned.
+    monkeypatch.setattr(T, "tracker", short_listing(T.tracker, b, times=None))
+    lines, listing = [], {}
+    rows = {r["issue"]: r for r in T.plan_queue(fx.cfg(), log=lines.append, listing=listing)}
+    assert rows[a]["state"] == "queue" and rows[b]["state"] == "queue"
+    assert lines == [f"listing short: 1 of 2 listed (state open, label ready-for-review; still open and labelled: #{b})"]
+    assert listing["open"] == {"listed": 2, "listings": [1, 1], "agreed": True, "short": 1, "missed": [b]}
+
+
+def test_a_listing_that_never_agrees_plans_from_the_union_never_the_short_one(fx, monkeypatch):
+    fx.branch("feature/a", {"a.txt": "a\n"}); fx.branch("feature/b", {"b.txt": "b\n"})
+    a, b = fx.ready("a", "feature/a"), fx.ready("b", "feature/b")
+    real, calls = T.tracker, {"n": 0}
+
+    def alternate(cfg, *args, **kw):   # odd listings drop a, even ones drop b: no two consecutive agree
+        r = real(cfg, *args, **kw)
+        if args[0] != "issue_list":
+            return r
+        calls["n"] += 1
+        drop = a if calls["n"] % 2 else b
+        return subprocess.CompletedProcess(args, 0, json.dumps([it for it in json.loads(r.stdout) if int(it["number"]) != drop]), "")
+    monkeypatch.setattr(T, "tracker", alternate)
+    paused, lines, listing = [], [], {}
+    monkeypatch.setattr(T.time, "sleep", paused.append)
+    rows = {r["issue"]: r for r in T.plan_queue(fx.cfg(), log=lines.append, listing=listing)}
+    assert rows[a]["state"] == "queue" and rows[b]["state"] == "queue"
+    assert paused == list(T.LISTING_RETRY_PAUSES)
+    assert len(lines) == len(T.LISTING_RETRY_PAUSES) + 1 and all(ln.endswith("two listings differ)") for ln in lines)
+    assert listing["open"] == {"listed": 2, "listings": [1] * (len(T.LISTING_RETRY_PAUSES) + 2), "agreed": False,
+                               "short": len(T.LISTING_RETRY_PAUSES) + 1, "missed": []}
+
+
+def test_an_item_that_left_the_queue_since_the_last_complete_listing_is_not_put_back(fx, monkeypatch):
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.ready("a", "feature/a")
+    gone = fx.issue("gone", labels=())           # in the last complete listing, since lost its ready label
+    cfg = fx.cfg()
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.state_dir / "listing-open.json").write_text(json.dumps([a, gone, 98765]))   # 98765: no such issue
+    lines, listing = [], {}
+    rows = {r["issue"]: r for r in T.plan_queue(cfg, log=lines.append, listing=listing)}
+    assert rows.keys() == {a} and lines == [] and listing["open"]["missed"] == []
+    assert json.loads((cfg.state_dir / "listing-open.json").read_text()) == [a]
+
+
 def test_a_row_for_every_labelled_item_whatever_its_read(fx, monkeypatch):
     fx.branch("feature/a", {"a.txt": "a\n"})
     a = fx.ready("a", "feature/a")

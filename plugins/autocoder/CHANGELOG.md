@@ -23,6 +23,17 @@ once (Version Management in `docs/maintaining.md`).
   recorded the status line says `CI green` instead of `CI verdict pending`,
   and a hold put back by a red run says it is waiting on CI on that tip.
 
+### Fixed
+
+- The merge queue no longer takes a short READY listing as the whole queue
+  (#452). Each ready state is listed twice, and again after a pause while two
+  listings differ; when none agree the plan takes their union. Every item the
+  last complete listing held and this one lacks is read on its own, and one
+  still open and labelled is put back, which catches a listing that is short
+  the same way every time. Each shortfall is logged as
+  `listing short: N of M listed`, and the per-state counts are kept in
+  `plan.json`, `cycle.json` and a `plan: listing <state>` log line.
+
 ## [4.72.0] - 2026-11-27
 
 ### Fixed

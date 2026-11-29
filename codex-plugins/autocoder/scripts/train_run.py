@@ -564,7 +564,10 @@ class Cycle:
         # `launchable` is the tick's list (the daemon passes it): the plan lists again, so every item listed then
         # and missing now gets an `unlisted` row, and the differences are logged; each row the plan could not
         # judge is logged by the planner (the `plan:` lines) and kept in the plan record.
-        rows = T.plan_queue(c, expected=launchable, log=lambda line: self.log(f"plan: {line}"))
+        listing = {}   # each ready state's listing counts (#452): kept in the plan and cycle records
+        rows = T.plan_queue(c, expected=launchable, log=lambda line: self.log(f"plan: {line}"), listing=listing)
+        for state, rec in listing.items():
+            self.log(f"plan: listing {state}: {rec['listed']} listed ({'agreed' if rec['agreed'] else 'never agreed'}; listings {rec['listings']})")
         for sha in _lifted_shas(rows):
             line = _lift_pending_line(c, sha)
             if line:
@@ -585,7 +588,7 @@ class Cycle:
             self.log(f"plan skip: #{sk['issue']} {sk['branch']}: {sk['reason']}")
         # Persist the link before emitting any drop. A process killed mid-write
         # leaves a gap in the ledger instead of joining across a partial cycle.
-        self.state.save_plan({"ts": now_iso(), "cycle": cycle, "limit": limit, "launchable_at_tick": [int(x) for x in launchable] if launchable is not None else None,
+        self.state.save_plan({"ts": now_iso(), "cycle": cycle, "limit": limit, "launchable_at_tick": [int(x) for x in launchable] if launchable is not None else None, "listing": listing,
                               "rows": [{k: r.get(k) for k in ("issue", "state", "branch", "tip", "note")} for r in rows], "skips": skips})
         decisions = {int(parts[1]): parts for ln in out if (parts := ln.split("\t", 4))[0] in ("train", "skip", "drop")}
         planned = {issue for issue, decision in decisions.items() if decision[0] == "train" and not fault}
@@ -623,7 +626,7 @@ class Cycle:
         if not members:
             self.log(f"no clean READY branch to train (planning took {plan_s}s)")
             return 0, []
-        self.record = {"started": now_iso(), "limit": limit, "members": members, "sets": [], "skips": skips}
+        self.record = {"started": now_iso(), "limit": limit, "members": members, "sets": [], "skips": skips, "listing": listing}
         self.state.save_cycle(self.record)
         # One `launched` row per member at the moment a cycle took it: the report's READY-to-launch gap
         # (the time a READY waited for someone, or the daemon, to launch a train) reads from it.
@@ -1581,9 +1584,11 @@ class Daemon:
             self._record("error", [], f.stderr.strip()[:200])
             return "error"
         try:
-            rows = T.plan_queue(c)
+            # A short listing is logged at the tick too (#452); the planner's per-item lines are the cycle's to log.
+            tick_log = lambda line: self.log(f"tick: {line}") if line.startswith(("listing short", "listing never agreed")) else None
+            rows = T.plan_queue(c, log=tick_log)
             if self.watch_lifted_ci(rows):
-                rows = T.plan_queue(c)   # a red CI puts the hold back; a green close drops the red (#429)
+                rows = T.plan_queue(c, log=tick_log)   # a red CI puts the hold back; a green close drops the red (#429)
         except RuntimeError as e:
             self.log(f"the queue could not be read ({e}); next tick in {self.interval}s")
             self._record("error", [], str(e)[:200])

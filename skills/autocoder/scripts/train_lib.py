@@ -1210,7 +1210,87 @@ def priority_rank(cfg: Config, labels):
     return len(cfg.priority_labels) + 1
 
 
-def list_items(cfg: Config):
+# A listing is checked for completeness (#452): under transport pressure a paginated listing can end
+# early with exit 0, and the short answer then reads as the whole queue. Two checks, each independent of
+# the other: (1) the listing is taken twice, and again after each pause while two consecutive listings
+# differ; when none agree the plan takes the union of this cycle's listings, never one short listing alone;
+# (2) every item the last complete listing held and this one does not is read on its own (issue_get), and
+# one the tracker still reports open with the ready labels is a shortfall: it is put back. (2) catches a
+# listing that is short the same way every time (the same page failing on each attempt), which (1) cannot.
+LISTING_RETRY_PAUSES = (5, 20)
+LISTING_SHORT_NOTE = "listing short: {n} of {m} listed (state {state}, label {label}{why})"
+
+
+def _listing(cfg: Config, state):
+    r = tracker(cfg, "issue_list", "--state", state, "--label", cfg.ready_labels[0], "--limit", "500")
+    return {int(it["number"]): it for it in json.loads(r.stdout or "[]")}
+
+
+def _still_listed(cfg: Config, number):
+    """An item the last complete listing held and this one does not, read on its own: its listing entry, or
+    None when the tracker says it is closed, has lost a ready label, or is gone (a non-transport error). One
+    that could not be read in transport stays, so the plan gives it an `unread` row rather than dropping it."""
+    r = tracker(cfg, "issue_get", str(number), check=False)
+    if r.returncode != 0 and not TRACKER_TRANSPORT_ERROR.search((r.stderr or r.stdout or "").strip()):
+        return None
+    try:
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return {"number": number, "labels": list(cfg.ready_labels) + list(cfg.any_labels[:1]), "state": "OPEN"}
+    labels = [(lb["name"] if isinstance(lb, dict) else lb) for lb in data.get("labels") or []]
+    if str(data.get("state", "OPEN")).upper() != "OPEN" or not all(x in labels for x in cfg.ready_labels):
+        return None
+    return {"number": number, "labels": labels, "state": "OPEN", "createdAt": data.get("createdAt")}
+
+
+def complete_listing(cfg: Config, state, log=None, sleep=None):
+    """One state's listing, checked for completeness: ({number: item}, record).
+
+    `record` is {listed, listings, agreed, short, missed}: `listed` the count planned from, `listings` each
+    listing's count in order, `agreed` whether two consecutive listings returned the same items, `short` how
+    many shortfalls were seen, `missed` the items put back from the last complete listing. `log(line)`
+    receives one `listing short` line per shortfall."""
+    say, sleep = log or (lambda line: None), sleep or time.sleep
+    label = cfg.ready_labels[0]
+    last_path = cfg.state_dir / f"listing-{re.sub(r'[^A-Za-z0-9_.-]', '_', state)}.json"
+    prev = _listing(cfg, state)
+    counts, got, short, agreed = [len(prev)], dict(prev), 0, False
+    for attempt in range(len(LISTING_RETRY_PAUSES) + 1):
+        cur = _listing(cfg, state)
+        counts.append(len(cur))
+        got.update(cur)
+        if cur.keys() == prev.keys():
+            agreed = True
+            break
+        short += 1
+        say(LISTING_SHORT_NOTE.format(n=min(len(cur), len(prev)), m=len(got), state=state, label=label, why="; two listings differ"))
+        if attempt < len(LISTING_RETRY_PAUSES):
+            sleep(LISTING_RETRY_PAUSES[attempt])
+        prev = cur
+    try:
+        last = [int(x) for x in json.loads(last_path.read_text())]
+    except (OSError, ValueError, TypeError):
+        last = []
+    missed = []
+    for n in last:
+        if n not in got and (entry := _still_listed(cfg, n)) is not None:
+            got[n] = entry
+            missed.append(n)
+    if missed:
+        short += 1
+        say(LISTING_SHORT_NOTE.format(n=len(got) - len(missed), m=len(got), state=state, label=label,
+                                      why="; still open and labelled: " + ",".join(f"#{n}" for n in missed)))
+    try:
+        last_path.parent.mkdir(parents=True, exist_ok=True)
+        last_path.write_text(json.dumps(sorted(got)))
+    except OSError:
+        pass
+    return got, {"listed": len(got), "listings": counts, "agreed": agreed, "short": short, "missed": missed}
+
+
+def list_items(cfg: Config, log=None, record=None, sleep=None):
     """Open issues carrying every ready label, and at least one `anyLabels` label when any are
     configured, listed under each `readyStates` tracker state: [{number, labels[], createdAt|None}].
 
@@ -1220,11 +1300,16 @@ def list_items(cfg: Config):
     `readyStates` is the tracker states the queue lists (default `["open"]`): a backend's `open` is
     its claimable queue, which leaves out a claimed (`working`) issue, so a project whose claim label
     stays on the issue until it lands lists `["open", "working"]`. An issue listed under two states
-    is one item; one the tracker itself reports closed is none."""
+    is one item; one the tracker itself reports closed is none.
+
+    Each state's listing is checked for completeness (complete_listing, #452); `record`, when given, is
+    filled with each state's counts ({state: {listed, listings, agreed, short, missed}}) for the cycle record."""
     items, seen = [], set()
     for state in cfg.ready_states:
-        r = tracker(cfg, "issue_list", "--state", state, "--label", cfg.ready_labels[0], "--limit", "500")
-        for it in json.loads(r.stdout or "[]"):
+        listing, rec = complete_listing(cfg, state, log=log, sleep=sleep)
+        if record is not None:
+            record[state] = rec
+        for it in listing.values():
             number = int(it["number"])
             labels = [(lb["name"] if isinstance(lb, dict) else lb) for lb in it.get("labels") or []]
             if number in seen or str(it.get("state", "OPEN")).upper() != "OPEN" or not all(x in labels for x in cfg.ready_labels):
@@ -1687,7 +1772,7 @@ def read_item(cfg: Config, issue):
     return ready_comments(data), 0, ""
 
 
-def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None):
+def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, listing=None):
     """The ordered queue: [{order, state, issue, branch, tip, rank, created, note, basis, named, followed}].
 
     EVERY LABELLED ITEM GETS A ROW. An item whose READY cannot be read is `unread` (the read exited non-zero
@@ -1696,7 +1781,8 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None):
     item whose read holds comments and none says READY is `no-ready` and is not retried. `expected` (the issue
     numbers a daemon tick listed as launchable before it launched the cycle) adds an `unlisted` row for each
     one the plan's own listing does not return, so a listing lost in transport names what it lost. `log(line)`
-    receives one line per such row (the daemon keeps them in its log).
+    receives one line per such row (the daemon keeps them in its log) and each `listing short` line;
+    `listing`, when given, is filled with each ready state's listing counts (list_items).
 
     `basis` is `preflight` for a READY enqueue.sh posted from a host that does not gate (the batch gate is
     its first full test; a launchable one's note says so), else `ready`. `named` is the sha the READY names
@@ -1709,7 +1795,9 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None):
     launchable items are found the rest skip the merge check (cheap states still show).
     """
     ov = Overrides.read(cfg.overrides)
-    items = list_items(cfg)
+    say = log or (lambda line: None)
+    counts = {} if listing is None else listing
+    items = list_items(cfg, log=say, record=counts)
     in_flight = {int(x) for x in in_flight}
     gates = live_gates(cfg)   # once per listing: the host's live gates, which no item is planned beside
     reds = red_master_open(cfg)   # once per listing: the open red-integration issues (#7179), which hold every other item
@@ -1723,8 +1811,6 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None):
     def key(it):
         lane = 0 if any(lb in cfg.lane_labels for lb in it["labels"]) else 1
         return (ov.first_rank(it["number"]), lane, priority_rank(cfg, it["labels"]), it["createdAt"] or "", it["number"])
-
-    say = log or (lambda line: None)
 
     def skip_row(n, issue, labels, created, state, note):
         return {"order": n, "state": state, "issue": issue, "branch": "-", "tip": "-", "rank": priority_rank(cfg, labels),
