@@ -1878,8 +1878,26 @@ def test_a_listing_short_the_same_way_every_time_is_caught_by_the_last_complete_
     lines, listing = [], {}
     rows = {r["issue"]: r for r in T.plan_queue(fx.cfg(), log=lines.append, listing=listing)}
     assert rows[a]["state"] == "queue" and rows[b]["state"] == "queue"
-    assert lines == [f"listing short: 1 of 2 listed (state open, label ready-for-review; still open and labelled: #{b})"]
+    assert lines == [f"listing short: 1 of 2 listed (state open, label ready-for-review; unchanged since the last complete listing: #{b})"]
     assert listing["open"] == {"listed": 2, "listings": [1, 1], "agreed": True, "short": 1, "missed": [b]}
+
+
+def test_an_item_whose_labels_changed_since_the_last_complete_listing_is_not_put_back(fx, monkeypatch):
+    # b left the state for a reason (here: claimed, so it gained `working`): its absence is not a shortfall.
+    fx.branch("feature/a", {"a.txt": "a\n"}); fx.branch("feature/b", {"b.txt": "b\n"})
+    a, b = fx.ready("a", "feature/a"), fx.ready("b", "feature/b")
+    monkeypatch.setattr(T.time, "sleep", lambda s: None)
+    cfg = fx.cfg()
+    T.plan_queue(cfg)
+    saved = cfg.state_dir / "listing-open.json"
+    marks = json.loads(saved.read_text())
+    marks[str(b)]["labels"] = sorted(marks[str(b)]["labels"] + ["working"])   # as it was listed then
+    saved.write_text(json.dumps(marks))
+    monkeypatch.setattr(T, "tracker", short_listing(T.tracker, b, times=None))
+    lines, listing = [], {}
+    rows = {r["issue"]: r for r in T.plan_queue(cfg, log=lines.append, listing=listing)}
+    assert rows.keys() == {a} and lines == [] and listing["open"]["missed"] == []
+    assert list(json.loads(saved.read_text())) == [str(a)]
 
 
 def test_a_listing_that_never_agrees_plans_from_the_union_never_the_short_one(fx, monkeypatch):
@@ -1911,11 +1929,12 @@ def test_an_item_that_left_the_queue_since_the_last_complete_listing_is_not_put_
     gone = fx.issue("gone", labels=())           # in the last complete listing, since lost its ready label
     cfg = fx.cfg()
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
-    (cfg.state_dir / "listing-open.json").write_text(json.dumps([a, gone, 98765]))   # 98765: no such issue
+    then = {"labels": ["ready-for-review"], "state": "OPEN"}
+    (cfg.state_dir / "listing-open.json").write_text(json.dumps({str(gone): then, "98765": then}))   # 98765: no such issue
     lines, listing = [], {}
     rows = {r["issue"]: r for r in T.plan_queue(cfg, log=lines.append, listing=listing)}
     assert rows.keys() == {a} and lines == [] and listing["open"]["missed"] == []
-    assert json.loads((cfg.state_dir / "listing-open.json").read_text()) == [a]
+    assert list(json.loads((cfg.state_dir / "listing-open.json").read_text())) == [str(a)]
 
 
 def test_a_row_for_every_labelled_item_whatever_its_read(fx, monkeypatch):

@@ -1215,8 +1215,9 @@ def priority_rank(cfg: Config, labels):
 # the other: (1) the listing is taken twice, and again after each pause while two consecutive listings
 # differ; when none agree the plan takes the union of this cycle's listings, never one short listing alone;
 # (2) every item the last complete listing held and this one does not is read on its own (issue_get), and
-# one the tracker still reports open with the ready labels is a shortfall: it is put back. (2) catches a
-# listing that is short the same way every time (the same page failing on each attempt), which (1) cannot.
+# one whose labels and state are exactly what they were then is a shortfall: nothing about it changed, so it
+# is put back. (2) catches a listing that is short the same way every time (the same page failing on each
+# attempt), which (1) cannot. A READY posted while every listing is short the same way is not caught.
 LISTING_RETRY_PAUSES = (5, 20)
 LISTING_SHORT_NOTE = "listing short: {n} of {m} listed (state {state}, label {label}{why})"
 
@@ -1226,10 +1227,18 @@ def _listing(cfg: Config, state):
     return {int(it["number"]): it for it in json.loads(r.stdout or "[]")}
 
 
-def _still_listed(cfg: Config, number):
-    """An item the last complete listing held and this one does not, read on its own: its listing entry, or
-    None when the tracker says it is closed, has lost a ready label, or is gone (a non-transport error). One
-    that could not be read in transport stays, so the plan gives it an `unread` row rather than dropping it."""
+def _mark(it):
+    """What an item looked like when listed: its sorted label names and its state."""
+    return {"labels": sorted((lb["name"] if isinstance(lb, dict) else lb) for lb in it.get("labels") or []),
+            "state": str(it.get("state", "OPEN")).upper()}
+
+
+def _still_listed(cfg: Config, number, then):
+    """An item the last complete listing held and this one does not, read on its own: its listing entry when
+    its labels and state are exactly what they were then (nothing about it changed, so only a short listing
+    can have left it out), else None. A changed item left the state for a reason (claimed, re-labelled,
+    closed), and one the tracker says is gone (a non-transport error) is gone. One that could not be read in
+    transport stays, so the plan gives it an `unread` row rather than dropping it unseen."""
     r = tracker(cfg, "issue_get", str(number), check=False)
     if r.returncode != 0 and not TRACKER_TRANSPORT_ERROR.search((r.stderr or r.stdout or "").strip()):
         return None
@@ -1238,11 +1247,10 @@ def _still_listed(cfg: Config, number):
     except ValueError:
         data = None
     if not isinstance(data, dict):
-        return {"number": number, "labels": list(cfg.ready_labels) + list(cfg.any_labels[:1]), "state": "OPEN"}
-    labels = [(lb["name"] if isinstance(lb, dict) else lb) for lb in data.get("labels") or []]
-    if str(data.get("state", "OPEN")).upper() != "OPEN" or not all(x in labels for x in cfg.ready_labels):
+        return {"number": number, "labels": list(then.get("labels") or []), "state": "OPEN"}
+    if _mark(data) != then:
         return None
-    return {"number": number, "labels": labels, "state": "OPEN", "createdAt": data.get("createdAt")}
+    return {"number": number, "labels": _mark(data)["labels"], "state": "OPEN", "createdAt": data.get("createdAt")}
 
 
 def complete_listing(cfg: Config, state, log=None, sleep=None):
@@ -1270,23 +1278,24 @@ def complete_listing(cfg: Config, state, log=None, sleep=None):
             sleep(LISTING_RETRY_PAUSES[attempt])
         prev = cur
     try:
-        last = [int(x) for x in json.loads(last_path.read_text())]
-    except (OSError, ValueError, TypeError):
-        last = []
+        last = {int(k): v for k, v in json.loads(last_path.read_text()).items() if isinstance(v, dict)}
+    except (OSError, ValueError, TypeError, AttributeError):
+        last = {}
     missed = []
-    for n in last:
-        if n not in got and (entry := _still_listed(cfg, n)) is not None:
+    for n, then in sorted(last.items()):
+        if n not in got and (entry := _still_listed(cfg, n, then)) is not None:
             got[n] = entry
             missed.append(n)
     if missed:
         short += 1
         say(LISTING_SHORT_NOTE.format(n=len(got) - len(missed), m=len(got), state=state, label=label,
-                                      why="; still open and labelled: " + ",".join(f"#{n}" for n in missed)))
-    try:
-        last_path.parent.mkdir(parents=True, exist_ok=True)
-        last_path.write_text(json.dumps(sorted(got)))
-    except OSError:
-        pass
+                                      why="; unchanged since the last complete listing: " + ",".join(f"#{n}" for n in missed)))
+    if agreed:   # only a listing two listings agreed on is the next cycle's "last complete listing"
+        try:
+            last_path.parent.mkdir(parents=True, exist_ok=True)
+            last_path.write_text(json.dumps({str(n): _mark(it) for n, it in sorted(got.items())}))
+        except OSError:
+            pass
     return got, {"listed": len(got), "listings": counts, "agreed": agreed, "short": short, "missed": missed}
 
 
