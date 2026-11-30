@@ -998,7 +998,6 @@ def test_cli_reports_a_failed_fetch_with_the_remote_and_the_repo(tmp_path):
     assert r.returncode == 1 and "git fetch origin failed" in r.stderr and str(f.work) in r.stderr
 
 
-
 # ── pick-ready: a lane beside the train reads READY by the train's own rule (#464) ──────────────────
 PICK_SHAPES = ["[swarm] READY: `feature/x` @ {sha}",
                "[swarm] worker `w`: **READY** — `feature/x` @ {sha}",
@@ -1044,6 +1043,29 @@ def test_cli_pick_ready_names_no_branch_and_an_unread_issue(fx):
     assert rc == 1 and out == {"reason": "no-branch", "note": "feature/gone"}
     rc, out = pick_cli(fx, "9999")   # no such issue: the read fails, which is never a verdict
     assert rc == 1 and out["reason"] == "unread"
+
+
+def test_cli_pick_ready_reports_a_foreign_branch_a_preflight_ready_and_an_unnamed_sha(tmp_path):
+    f = Fixture(tmp_path, {"branchOwnership": "issue"})
+    f.branch("feature/other", {"o.txt": "1\n"})
+    n = f.issue("x")
+    f.comment(n, "[swarm] READY: `feature/other`")
+    rc, out = pick_cli(f, str(n))
+    assert rc == 1 and out["reason"] == "foreign-branch" and "feature/other" in out["note"]
+    f.branch(f"feature/issue-{n}", {"x.txt": "1\n"})
+    f.comment(n, preflight_body(f, f"feature/issue-{n}"))
+    picked = T.pick_ready(f.cfg(), T.read_item(f.cfg(), n)[0], n)
+    rc, out = pick_cli(f, str(n))
+    assert rc == 0 and out["branch"] == f"feature/issue-{n}" and out["flags"] == ["preflight"]
+    assert out["created_at"] == picked["createdAt"] is not None
+    rc, out = pick_cli(f, str(n), "--body", "-", stdin=f"READY `feature/issue-{n}`")
+    assert rc == 0 and out["sha"] is None and out["tip"] and out["flags"] == []
+
+
+def test_cli_pick_ready_answers_json_when_the_fetch_fails(fx):
+    sh("git", "remote", "set-url", "origin", str(fx.root / "missing.git"), cwd=fx.work)
+    r = sh(sys.executable, str(CLI), "--repo", str(fx.work), "pick-ready", "1", check=False)
+    assert r.returncode == 1 and json.loads(r.stdout)["reason"] == "unread" and "git fetch origin failed" in r.stderr
 
 
 # ── regenerate-only: a change to regenerated files alone lands nothing and is never planned ──────

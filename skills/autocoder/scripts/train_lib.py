@@ -877,7 +877,6 @@ def pick_ready(cfg: Config, comments: list, issue):
             "named": None, "basis": ready_basis(cfg, newest_worker["body"])}
 
 
-
 def ready_pick(cfg: Config, comments, issue, rc=0, err=""):
     """`merge-train.py pick-ready`'s answer (#464): (exit, object). The READY the train would act on for <issue>,
     from pick_ready over <comments> and nothing else, so a lane beside the train reads READY by the same rule:
@@ -903,6 +902,7 @@ def ready_pick(cfg: Config, comments, issue, rc=0, err=""):
     tip = git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{cfg.remote_ref(picked['branch'])}^{{commit}}").stdout.strip()
     return 0, {"branch": picked["branch"], "sha": picked["named"], "tip": tip or None, "comment_id": picked.get("id"),
                "created_at": picked.get("createdAt"), "flags": ["preflight"] if picked["basis"] == "preflight" else []}
+
 
 # ── overrides, launched tips, train state ───────────────────────────────────────────────
 def read_rows(path):

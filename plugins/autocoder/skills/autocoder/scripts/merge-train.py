@@ -32,7 +32,8 @@
                                               READY names, or null; `tip` the branch's remote tip; `flags` holds
                                               `preflight` for an enqueue.sh READY), else exit 1 with {reason, note},
                                               reason `unread` (the read failed or came back empty), `no-ready`,
-                                              `no-branch` or `foreign-branch`. --body classifies one comment body
+                                              `no-branch` or `foreign-branch` (a failed fetch is `unread` too,
+                                              exit 1; a tracker error `unread`, exit 3). --body classifies one comment body
                                               (`-` for stdin) instead of reading the issue. For a lane beside the
                                               train: call this, never re-implement READY recognition
   depbot  [--status-line]                     the dependency-bot pass (train_depbot.py; `train.depbot` in the config):
@@ -142,6 +143,8 @@ def main(argv=None):
         f = T.git(cfg.repo, "fetch", cfg.remote, "-q")
         if f.returncode != 0:
             print(f"merge-train: git fetch {cfg.remote} failed in {cfg.repo}: {f.stderr.strip()}", file=sys.stderr)
+            if a.cmd == "pick-ready":   # a lane reads stdout: a failed fetch is no verdict, so it is `unread`
+                print(json.dumps({"reason": "unread", "note": f"git fetch {cfg.remote} failed: {f.stderr.strip()[:200]}"}))
             return 1
     try:
         if a.cmd == "queue":
@@ -201,6 +204,8 @@ def main(argv=None):
                 return 1
     except RuntimeError as e:
         print(f"merge-train: {e}", file=sys.stderr)
+        if a.cmd == "pick-ready":
+            print(json.dumps({"reason": "unread", "note": str(e)[:200]}))
         return 3
     return 0
 
