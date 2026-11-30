@@ -29,8 +29,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# A worker agent: a sleep that ps shows as "claude".
-cp "$(command -v sleep)" "$STUB/bin/claude"
+# fake_proc <name>: $STUB/bin/<name>, one process that ps shows as <name> and that
+# sleeps until killed. Not a copy of sleep: where sleep is a multi-call binary
+# (uutils coreutils on Ubuntu 26.04, busybox), a copy named claude exits at once
+# as an unknown utility (#480). The interpreter path is absolute because env would
+# exec it again and ps would then show python3.
+fake_proc() {
+  printf '#!%s\nimport time\ntime.sleep(600)\n' "$(command -v python3)" > "$STUB/bin/$1"
+  chmod +x "$STUB/bin/$1"
+}
+# A worker agent.
+fake_proc claude
 # herdr: `pane read <pane>` prints $STUB/screen-<pane>; nothing else is expected.
 cat > "$STUB/bin/herdr" <<'SH'
 #!/bin/bash
@@ -233,9 +242,9 @@ hasnt  "neither is restarted" "restart"
 
 # An editor on a loop script is not a running loop.
 kill_all; manifest stopped; rows claimed open
-cp "$(command -v sleep)" "$STUB/bin/vim"
-(cd "$TMP/repo-wt-3" || exit 1; nohup bash -c 'exec -a vim "$1" 600' _ "$STUB/bin/vim" >/dev/null 2>&1 & echo $! >> "$STUB/pids")
-(cd "$TMP/repo-wt-3" || exit 1; nohup bash -c 'exec -a "vim codex-fix-loop.sh" sleep 600' >/dev/null 2>&1 & echo $! >> "$STUB/pids")
+fake_proc vim
+(cd "$TMP/repo-wt-3" || exit 1; nohup vim codex-fix-loop.sh >/dev/null 2>&1 & echo $! >> "$STUB/pids")
+(cd "$TMP/repo-wt-3" || exit 1; nohup bash -c 'exec -a "vim codex-fix-loop.sh" python3 -c "import time; time.sleep(600)"' >/dev/null 2>&1 & echo $! >> "$STUB/pids")
 sleep 0.3
 run 0 true "resume with an editor open on a loop script" -- resume --repo "$REPO"
 detail "the slot is still started" '.detail.started == [1,3]'
