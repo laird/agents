@@ -853,18 +853,23 @@ when the live train carries the branch (`current.tsv`: planned, assembled and ga
 holds the state dir's lease; a killed run's leftover members refuse nothing); a check that cannot run is said
 and does not block, since the train owns that state. A project's own lane launcher should
 ask the same question. **A solo job that arrives mid-cycle joins the next train** (#460, #387 option 3):
-once its turn on the host's landing queue comes, before it fetches or checks anything out,
-`merge-to-integration.sh` asks `merge-train.py next-train --issue N --branch B`. While a train is live and the
-item is a READY the train can plan (it carries the first `readyLabels` label and its READY names this branch),
-the answer is `join`: the job lands nothing, logs `🚂 … waiting for the next merge train` with the reason (the
-members the train is gating), parks an owned issue under `awaiting-integration` with a comment (out of the
-claimable queue; the train closes it when it lands the branch) and exits 0, recorded as `joined-train`. Landing it
-alone would publish between the train's gate and its push and cost the train a re-sync and a re-gate. Every other
-job lands as before (`land`, with the reason): no live train, a lane-labelled item (`laneLabels`), the fix of an
-open red (`redMaster`), a documents-only diff, or an item the train cannot see. A tracker read that fails (exit 3)
-is said and lands as configured. `AUTOCODER_TRAIN_JOIN=0` turns the check off; a train's own gate
-(`AUTOCODER_LANDING_BATCH`) never asks. While a train is live, `queue --status-line` counts each launchable non-lane
-READY as `N waiting for the next train (#…: a train is live)` and its row's note says so; a cycle's own plan does not. `gates` lists the live gates the queue sees (`<issue> <pid> <pidfile> <log>`), for
+once its turn on the host's landing queue comes, before it fetches or checks anything out, a
+`merge-to-integration.sh --own-issue` job asks `merge-train.py next-train --issue N --branch B`. The answer is
+`join` only while a train is live, a daemon runs to launch the next one (`daemon.lock`), and the next plan would
+take the item: it carries every `readyLabels` label (and an `anyLabels` one when set), its READY names this branch,
+it waits on no open dependency, and `readyStates` lists `open`. The job then lands nothing, logs
+`🚂 … waiting for the next merge train` with the reason (the members the train is gating), puts the issue back in
+the open queue with a comment (`issue_requeue`: out of `merging`; its branch on the remote is a claim, so no worker
+takes it up again) and exits 0, recorded as `joined-train`; the next cycle plans it and closes it when it lands.
+Landing it alone would publish between the train's gate and its push and cost the train a re-sync and a re-gate.
+Every other job lands as before (`land`, with the reason): no live train, no daemon, a lane-labelled item
+(`laneLabels`), the fix of an open red (`redMaster`), a documents-only diff, or an item the next plan would not
+take. A job without `--own-issue` never joins (its exit 0 means landed to its caller), and a question that fails
+(exit 3) or outruns `AUTOCODER_TRAIN_JOIN_TIMEOUT` (180 s) is said and lands as configured.
+`AUTOCODER_TRAIN_JOIN=0` turns the check off; a train's own gate (`AUTOCODER_LANDING_BATCH`) never asks. While a
+train is live, `queue --status-line` counts each launchable READY a solo job would leave to the next train (not a
+lane item, a red's fix or a documents-only diff) as `N waiting for the next train (#…: a train is live)`, and its
+row's note says so; a cycle's own plan does not. `gates` lists the live gates the queue sees (`<issue> <pid> <pidfile> <log>`), for
 checking why an item reads `in-lane`. `gateDirs` defaults to merge-launch.sh's private temp root
 (the candidates of repo-id-fns.sh's `autocoder_tmp_root` that exist: `AUTOCODER_TMP`, else the state dir, else
 `<tmp>/autocoder-<uid>`; a listing creates nothing), the session's `TMPDIR` when set, and `/tmp` itself (where a

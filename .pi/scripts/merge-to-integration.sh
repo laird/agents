@@ -143,11 +143,11 @@
 #     under the lock (for a priority job, or a host whose push a lease already serializes).
 #     AUTOCODER_MERGE_QUEUE=0 turns it off; AUTOCODER_MERGE_QUEUE_WAIT caps the wait
 #     (default 7200 s, then it lands unqueued).
-#   - A solo job that arrives while a merge train is live joins the next train (#460): once
-#     its turn comes, a non-lane READY the train can plan lands nothing, parks its issue
-#     under `awaiting-integration` and exits 0 (merge-queue-fns.sh merge_queue_train_hold).
-#     A lane-labelled item, a red's fix and a documents-only diff land at once.
-#     AUTOCODER_TRAIN_JOIN=0 turns it off.
+#   - A solo job (--own-issue) that arrives while a merge train is live joins the next train
+#     (#460): once its turn comes, a non-lane READY the next plan would take lands nothing,
+#     puts its issue back in the open queue (out of `merging`) and exits 0
+#     (merge-queue-fns.sh merge_queue_train_hold). A lane-labelled item, a red's fix and a
+#     documents-only diff land at once. AUTOCODER_TRAIN_JOIN=0 turns it off.
 #
 # LANDING BY REBASE (#221):
 #   The feature commits are rebased onto origin/<integration> and pushed as a fast-forward,
@@ -1009,16 +1009,22 @@ fi
 # a lane-labelled item, a red's fix and a documents-only diff land at once, as before. Work already
 # on the integration branch is this job's to close, not the train's. Nothing has been fetched or
 # checked out yet, so nothing is left behind.
-if ! git -C "$CALLER_DIR" merge-base --is-ancestor "$FEATURE_SHA" "origin/${INTEGRATION_BRANCH}" 2>/dev/null \
+# Only a job that owns its issue (--own-issue) joins: it hands the issue back to the train's listing.
+# Without --own-issue, exit 0 means landed to the caller, so such a job lands as before.
+if [ "$OWN_ISSUE" -eq 1 ] \
+   && ! git -C "$CALLER_DIR" merge-base --is-ancestor "$FEATURE_SHA" "origin/${INTEGRATION_BRANCH}" 2>/dev/null \
    && merge_queue_train_hold "$CALLER_DIR" "$FEATURE" "$ISSUE_NUM"; then
   MERGE_OUTCOME=joined-train MERGE_REASON="$MERGE_QUEUE_TRAIN_NOTE"
   echo "🚂 Issue #${ISSUE_NUM}: waiting for the next merge train, not landing alone: ${MERGE_QUEUE_TRAIN_NOTE}"
-  if [ "$OWN_ISSUE" -eq 1 ]; then
-    issue_park "$ISSUE_NUM" --comment "🚂 **Waiting for the next merge train** (\`${FEATURE}\` @ \`${FEATURE_SHA:0:8}\`): ${MERGE_QUEUE_TRAIN_NOTE}.
+  # Back to the open queue, where the next plan lists it (next-train answered join only when `readyStates`
+  # lists `open`). `merging` comes off; the branch on the remote is a claim, so no worker takes it up again.
+  if ! issue_requeue "$ISSUE_NUM" --comment "🚂 **Waiting for the next merge train** (\`${FEATURE}\` @ \`${FEATURE_SHA:0:8}\`): ${MERGE_QUEUE_TRAIN_NOTE}.
 
-This job landed nothing. Labelled \`awaiting-integration\` so no worker picks it up again; the train closes this issue when it lands the branch." 2>/dev/null || true
+This job landed nothing. The READY stands and the issue is back in the open queue, where the next train plans it; its branch on the remote keeps workers off it. The train closes this issue when it lands the branch." 2>/dev/null; then
+    echo "⚠️  Could not hand #${ISSUE_NUM} back to the open queue; landing it alone instead."
+  else
+    exit 0
   fi
-  exit 0
 fi
 
 # The owner file comes first, so the stale-worktree prune never sees a live job's

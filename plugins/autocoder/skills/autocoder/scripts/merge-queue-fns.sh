@@ -172,7 +172,8 @@ merge_queue_acquire() {
 
 # merge_queue_train_hold <dir> <feature-branch> <issue>: should this solo job leave its landing
 # to the next merge train (#460, #387 option 3)? Returns 0 when it should, with the reason in
-# MERGE_QUEUE_TRAIN_NOTE: a train is live and the item is a READY it can plan, so landing alone
+# MERGE_QUEUE_TRAIN_NOTE: a train is live, a daemon runs to launch the next one, and the next plan
+# would take the item (merge-train.py next-train), so landing alone
 # now would publish between the train's gate and its push and cost the train a re-sync and a
 # re-gate. Returns 1 otherwise (no live train, a lane-labelled item, a red's fix, a documents-only
 # diff, an item the train cannot see), and whenever the question cannot be answered: a train
@@ -180,19 +181,29 @@ merge_queue_acquire() {
 # is the train, and AUTOCODER_TRAIN_JOIN=0 turns the check off.
 MERGE_QUEUE_TRAIN_NOTE=""
 merge_queue_train_hold() {
-  local dir="$1" feature="$2" issue="$3" here out rc
+  local dir="$1" feature="$2" issue="$3" here out rc err
   MERGE_QUEUE_TRAIN_NOTE=""
   [ -n "${AUTOCODER_LANDING_BATCH:-}" ] && return 1
   case "${AUTOCODER_TRAIN_JOIN:-1}" in 0|off|no|false) return 1 ;; esac
   [ -n "$issue" ] && [ -n "$feature" ] || return 1
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   [ -f "$here/merge-train.py" ] && command -v python3 >/dev/null 2>&1 || return 1
-  out=$(python3 "$here/merge-train.py" --repo "$dir" --no-fetch next-train --issue "$issue" --branch "$feature" 2>&1); rc=$?
+  # The question runs under the host's landing lock, so it is bounded (AUTOCODER_TRAIN_JOIN_TIMEOUT, default
+  # 180 s: the tracker's own retry pauses fit inside it). Its stderr is kept apart, so a warning never
+  # spoils the verdict line or reaches the issue comment.
+  err=$(mktemp "${TMPDIR:-/tmp}/merge-train-join.err.XXXXXX" 2>/dev/null || echo /dev/null)
+  if command -v timeout >/dev/null 2>&1; then
+    out=$(timeout "${AUTOCODER_TRAIN_JOIN_TIMEOUT:-180}" python3 "$here/merge-train.py" --repo "$dir" --no-fetch next-train --issue "$issue" --branch "$feature" 2>"$err"); rc=$?
+  else
+    out=$(python3 "$here/merge-train.py" --repo "$dir" --no-fetch next-train --issue "$issue" --branch "$feature" 2>"$err"); rc=$?
+  fi
+  out=$(printf '%s\n' "$out" | grep -m1 -E $'^(join|land)\t')
   case "$rc:${out%%$'\t'*}" in
-    0:join) MERGE_QUEUE_TRAIN_NOTE="${out#*$'\t'}"; return 0 ;;
-    1:land) return 1 ;;
+    0:join) MERGE_QUEUE_TRAIN_NOTE="${out#*$'\t'}"; [ "$err" != /dev/null ] && rm -f "$err"; return 0 ;;
+    1:land) [ "$err" != /dev/null ] && rm -f "$err"; return 1 ;;
   esac
-  echo "⚠️  Could not ask the merge train whether #${issue} should join its next train (exit ${rc}: $(printf '%s' "$out" | tr '\n' ' ' | tail -c 300)); landing as configured."
+  echo "⚠️  Could not ask the merge train whether #${issue} should join its next train (exit ${rc}: $(tr '\n' ' ' <"$err" 2>/dev/null | tail -c 300)); landing as configured."
+  [ "$err" != /dev/null ] && rm -f "$err"
   return 1
 }
 

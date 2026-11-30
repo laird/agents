@@ -1552,11 +1552,11 @@ def test_train_carries_reads_the_live_trains_members_and_the_cli_says_so(fx):
 
 
 # ── a mid-cycle solo READY joins the next train (#460, #387 option 3) ───────────────────
-def hold_lease(cfg):
-    """Be the train runner: hold the state dir's lease (an flock the OS drops when the fd closes)."""
+def hold_lease(cfg, name="lease.lock"):
+    """Be the train runner (lease.lock) or the daemon (daemon.lock): an flock the OS drops when the fd closes."""
     import fcntl
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
-    fd = os.open(cfg.state_dir / "lease.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    fd = os.open(cfg.state_dir / name, os.O_RDWR | os.O_CREAT, 0o644)
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     return fd
 
@@ -1581,6 +1581,8 @@ def test_a_mid_cycle_solo_ready_joins_the_next_train_and_a_lane_item_still_lands
     cfg = fx.cfg()
     assert T.next_train(cfg, code, "feature/code") == ("land", "no merge train is live")
     fd = hold_lease(cfg)
+    assert T.next_train(cfg, code, "feature/code") == ("land", "no train daemon runs to launch the next train")
+    dfd = hold_lease(cfg, "daemon.lock")
     try:
         (cfg.state_dir / "current.tsv").write_text("901\tfeature/x\tabc1234\n902\tfeature/y\tdef5678\n")
         verdict, why = T.next_train(cfg, code, "feature/code")
@@ -1600,8 +1602,13 @@ def test_a_mid_cycle_solo_ready_joins_the_next_train_and_a_lane_item_still_lands
         assert r.returncode == 1 and r.stdout.startswith("land\tlane-labelled")
         r = sh(sys.executable, str(CLI), "--repo", str(fx.work), "next-train", "--issue", "4242", "--branch", "feature/code", cwd=fx.work, check=False)
         assert r.returncode == 3 and "issue_get 4242" in r.stderr
+        # an item the next plan would hold is not held back from its own landing either
+        dep = fx.issue("waits on an open issue", body=f"Depends on: #{unready}")
+        fx.comment(dep, "READY on `feature/code`")
+        assert T.next_train(cfg, dep, "feature/code")[1].startswith(f"depends on #{unready} (open)")
     finally:
         os.close(fd)
+        os.close(dfd)
     assert T.next_train(cfg, code, "feature/code")[0] == "land"   # the runner died: nothing is live
 
 
@@ -1610,8 +1617,10 @@ def test_the_queue_says_a_launchable_ready_waits_for_the_next_train_while_one_is
     plan (no mark) and a queue with no live train do not."""
     fx.branch("feature/a", {"a.txt": "1\n"})
     fx.branch("hotfix/h", {"h.txt": "1\n"})
+    fx.branch("docs/d", {"docs/d.md": "1\n"})
     a = fx.ready("a", "feature/a")
     h = fx.ready("h", "hotfix/h", labels=("ready-for-review", "hotfix"))
+    d = fx.ready("d", "docs/d")
     cfg = fx.cfg()
     assert not fx.queue(mark_next_train=True)[a]["nextTrain"]
     fd = hold_lease(cfg)
@@ -1619,6 +1628,7 @@ def test_the_queue_says_a_launchable_ready_waits_for_the_next_train_while_one_is
         q = fx.queue(mark_next_train=True)
         assert q[a]["state"] == "queue" and q[a]["nextTrain"] and q[a]["note"].startswith("waits for the next train")
         assert q[h]["state"] == "queue" and not q[h]["nextTrain"]   # a lane item lands at once, so it never waits
+        assert q[d]["state"] == "queue" and not q[d]["nextTrain"]   # so does a documents-only diff
         assert f"1 waiting for the next train (#{a}: a train is live)" in T.status_line(list(q.values()), when="W")
         own = fx.queue()   # the cycle plans under its own lease and never marks
         assert not own[a]["nextTrain"] and "next train" not in own[a]["note"]

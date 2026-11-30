@@ -967,12 +967,9 @@ def train_state(cfg: Config, issue, tip):
     return "train-dropped" if dropped and dropped == tip else ""
 
 
-def train_live(cfg: Config) -> bool:
-    """True while a train runner holds the state dir's lease (train_run.Lease: an flock the OS releases when
-    the holder dies). A state dir whose lease is free, or that has no lease file, has no live train: its
-    `current.tsv` is what a killed or rebooted run left behind, which the next run recovers."""
+def _lock_held(path) -> bool:
+    """True while some process holds an exclusive flock on <path> (a probe: a shared lock, taken and dropped)."""
     import fcntl
-    path = cfg.state_dir / "lease.lock"
     try:
         fd = os.open(path, os.O_RDONLY)
     except OSError:
@@ -980,10 +977,23 @@ def train_live(cfg: Config) -> bool:
     try:
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)   # granted only while no holder has it exclusively
     except OSError:
+        os.close(fd)
         return True
     fcntl.flock(fd, fcntl.LOCK_UN)
     os.close(fd)
     return False
+
+
+def train_live(cfg: Config) -> bool:
+    """True while a train runner holds the state dir's lease (train_run.Lease: an flock the OS releases when
+    the holder dies). A state dir whose lease is free, or that has no lease file, has no live train: its
+    `current.tsv` is what a killed or rebooted run left behind, which the next run recovers."""
+    return _lock_held(cfg.state_dir / "lease.lock")
+
+
+def daemon_live(cfg: Config) -> bool:
+    """True while a `merge-train-run.py daemon` holds the state dir's `daemon.lock` (train_run.Daemon.acquire)."""
+    return _lock_held(cfg.state_dir / "daemon.lock")
 
 
 def train_carries(cfg: Config, branch: str):
@@ -1013,36 +1023,51 @@ def train_members(cfg: Config) -> list:
 def next_train(cfg: Config, issue, branch: str):
     """(verdict, reason) for a solo merge job about to land <branch> for <issue> (#460, #387 option 3).
 
-    `join`: a train is live, and the item is a READY the train can plan (it carries the first ready label and its
-    READY names this branch). Landing it alone now would publish between the train's gate and its push and cost
-    the train a re-sync and a re-gate, so the job lands nothing and the item waits for the next train, which takes
-    it as it takes any READY. `land`: anything else, said why: no live train, a lane-labelled item (`laneLabels`),
-    the fix of an open red (`redMaster`), a documents-only diff, or an item the train cannot see (no ready label,
-    no READY naming this branch). Those keep their immediate paths, as the red-hold rule does.
+    `join`: a train is live, a daemon runs to launch the next one, and the next plan would take the item: it carries
+    every ready label (and an `anyLabels` one when set), its READY names this branch, it waits on no open dependency,
+    and `readyStates` lists `open`, where the job puts a joined issue back (issue_requeue: out of `merging`; its branch
+    on the remote keeps workers off it). Landing it alone now would publish between the train's gate and its push
+    and cost the train a re-sync and a re-gate, so the job lands nothing and the next train takes it.
+    `land`: anything else, said why: no live train, no daemon to replan it, a lane-labelled item (`laneLabels`), the
+    fix of an open red (`redMaster`), a documents-only diff, or an item the next plan would not take. Those keep
+    their immediate paths, as the red-hold rule does.
 
     A tracker read that fails raises RuntimeError; the caller lands as configured, since a train that cannot be
     asked must never strand a landing."""
     if not train_live(cfg):
         return "land", "no merge train is live"
+    if not daemon_live(cfg):
+        return "land", "no train daemon runs to launch the next train"
+    if "open" not in cfg.ready_states:
+        return "land", "`readyStates` does not list `open`, where a joined issue waits for the next train"
     names = {branch, branch.removeprefix("refs/heads/"), branch.removeprefix(f"refs/remotes/{cfg.remote}/"), branch.removeprefix(f"{cfg.remote}/")}
-    r = tracker(cfg, "issue_get", str(issue), check=False)
-    if r.returncode != 0:
-        raise RuntimeError(f"issue_get {issue} exited {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}")
     try:
-        data = json.loads(r.stdout)
-    except ValueError as e:
-        raise RuntimeError(f"issue_get {issue}: unreadable body ({e})")
-    labels = [(lb["name"] if isinstance(lb, dict) else str(lb)) for lb in (data.get("labels") or [])]
-    lane = [lb for lb in labels if lb in cfg.lane_labels]
-    if lane:
-        return "land", f"lane-labelled (`{lane[0]}`): a lane item lands at once"
-    if cfg.ready_labels[0] not in labels:
-        return "land", f"no `{cfg.ready_labels[0]}` label: the train does not list this issue"
-    picked = pick_ready(cfg, ready_comments(data), issue)
-    if not picked or picked.get("branch") not in names:
-        return "land", "no READY names this branch: the train would not plan it"
-    if any(picked["branch"] in red["branches"] for red in red_master_open(cfg)):
-        return "land", "the fix of an open red integration branch lands at once"
+        r = tracker(cfg, "issue_get", str(issue), check=False)
+        if r.returncode != 0:
+            raise RuntimeError(f"issue_get {issue} exited {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}")
+        try:
+            data = json.loads(r.stdout)
+        except ValueError as e:
+            raise RuntimeError(f"issue_get {issue}: unreadable body ({e})")
+        labels = [(lb["name"] if isinstance(lb, dict) else str(lb)) for lb in (data.get("labels") or [])]
+        lane = [lb for lb in labels if lb in cfg.lane_labels]
+        if lane:
+            return "land", f"lane-labelled (`{lane[0]}`): a lane item lands at once"
+        missing = [lb for lb in cfg.ready_labels if lb not in labels]
+        if missing:
+            return "land", f"no `{missing[0]}` label: the train does not list this issue"
+        if cfg.any_labels and not any(lb in labels for lb in cfg.any_labels):
+            return "land", "none of the `anyLabels` labels: the train does not list this issue"
+        picked = pick_ready(cfg, ready_comments(data), issue)
+        if not picked or picked.get("branch") not in names:
+            return "land", "no READY names this branch: the train would not plan it"
+        deps = waiting_on(cfg, [{"number": int(issue), "body": data.get("body") or "", "labels": labels}]).get(int(issue))
+        if deps:
+            return "land", f"depends on {', '.join('#' + str(d) for d in deps)} (open): the train would hold it"
+        if any(picked["branch"] in red["branches"] for red in red_master_open(cfg)):
+            return "land", "the fix of an open red integration branch lands at once"
+    except subprocess.CalledProcessError as e:
+        raise RuntimeError(f"the tracker could not be read: {' '.join(map(str, e.cmd))[-120:]} exited {e.returncode}")
     if docs_only_diff(cfg, cfg.remote_ref(picked["branch"])):
         return "land", "a documents-only diff lands at once"
     members = train_members(cfg)
@@ -2008,7 +2033,10 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
         if not skip and state in ("queue", "launched"):
             found += 1
         basis = picked.get("basis") or "ready"
-        waits_train = live and state == "queue" and not any(lb in cfg.lane_labels for lb in it["labels"])   # a lane item lands at once
+        # a lane item, a red's fix and a documents-only diff land at once, as next_train says; only the rest wait
+        waits_train = (live and state == "queue" and not any(lb in cfg.lane_labels for lb in it["labels"])
+                       and not any(picked["branch"] in red["branches"] for red in reds)
+                       and not docs_only_diff(cfg, cfg.remote_ref(picked["branch"])))
         parts = ([PREFLIGHT_NOTE] if basis == "preflight" and state == "queue" else []) + ([NEXT_TRAIN_NOTE] if waits_train else []) \
             + ([note] if note != "-" else []) + ([named_text] if named_text else [])
         rows.append({"order": n, "state": state, "issue": issue, "branch": picked["branch"] or picked.get("foreign") or "-", "tip": tip,

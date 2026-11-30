@@ -17,8 +17,9 @@
                                               train's gate lands that work), else print `not-carried`, exit 1;
                                               never fetches
   next-train --issue N --branch B             a solo merge job's question before it lands (#460): print
-                                              `join<TAB><why>` and exit 0 when a train is live and the item is a
-                                              READY it can plan (the job lands nothing; the next train takes it),
+                                              `join<TAB><why>` and exit 0 when a train is live, a daemon runs, and
+                                              the next plan would take the item (the job lands nothing and puts
+                                              the issue back in the open queue; the next train takes it),
                                               else `land<TAB><why>` and exit 1 (no live train, a lane label, a
                                               red's fix, a documents-only diff, an item the train cannot see);
                                               exit 3 when the tracker could not be read; never fetches
@@ -115,7 +116,7 @@ def main(argv=None):
     if a.cmd == "next-train":
         try:
             verdict, why = T.next_train(cfg, a.issue, a.branch)
-        except RuntimeError as e:
+        except (RuntimeError, OSError) as e:
             print(f"merge-train: {e}", file=sys.stderr)
             return 3
         print(f"{verdict}\t{why}")
