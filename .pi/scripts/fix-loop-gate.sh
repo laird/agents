@@ -140,6 +140,7 @@ if [ -f "${SCRIPT_DIR}/worker-state-fns.sh" ]; then
            UNREADABLE_NOW=$(date +%s)
            UNREADABLE_SINCE=$(cat "$UNREADABLE_STAMP" 2>/dev/null || true)
            UNREADABLE_SINCE="${UNREADABLE_SINCE//[^0-9]/}"
+           UNREADABLE_SINCE="${UNREADABLE_SINCE#"${UNREADABLE_SINCE%%[!0]*}"}"   # no leading zeros: $(( )) reads them as octal
            if [ -z "$UNREADABLE_SINCE" ]; then
              UNREADABLE_SINCE=$UNREADABLE_NOW
              echo "$UNREADABLE_SINCE" > "$UNREADABLE_STAMP" 2>/dev/null || true

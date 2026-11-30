@@ -48,12 +48,13 @@ worker_state_set() {
   local f
   f=$(worker_state_file) || return 0
   printf '%s %s %s\n' "$1" "${2:--}" "${3:--}" > "$f" 2>/dev/null || true
+  rm -f "$f.unreadable"   # a new record starts the unreadable clock afresh (#362)
 }
 
 worker_state_clear() {
   local f
   f=$(worker_state_file) || return 0
-  rm -f "$f"
+  rm -f "$f" "$f.unreadable"
 }
 
 # _worker_session_id → this tick's Claude Code session, or nothing in shell-loop mode.

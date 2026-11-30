@@ -236,6 +236,27 @@ assert_eq "gone: past the bound it claims #17" "17" "$(plan .issue)"
 assert_eq "gone: the dead record is replaced" "17" "$(cut -d' ' -f1 "$STATE" 2>/dev/null)"
 [ -f "$STATE.unreadable" ] && bad "gone: the stamp is left" || ok "gone: the stamp is cleared"
 
+# ── 8c. A stamp left from an earlier held issue never drops a new record ────
+reset
+echo $(( $(date +%s) - 3600 )) > "$STATE.unreadable"   # stale: an hour-old stamp for a former record
+add_issue 19 "P1"
+gate >/dev/null                      # a new claim records #19 (worker_state_set resets the clock)
+[ -f "$STATE.unreadable" ] && bad "new record: the stale stamp survives" || ok "new record: the stale stamp is cleared"
+add_issue 20 "P0"
+rm -f "$WORK_JSON"
+( PATH="$FAILBIN:$PATH"; AUTOCODER_WORK_JSON="$WORK_JSON" bash "$SCRIPT_DIR/fix-loop-gate.sh" >/dev/null 2>"$TMP/err"; echo $? > "$TMP/rc" )
+assert_eq "new record: one failed read holds" "1" "$(cat "$TMP/rc")"
+assert_eq "new record: #19 stays recorded" "19" "$(cut -d' ' -f1 "$STATE" 2>/dev/null)"
+[ -f "$ISSUE_DIR_PATH/open/020.md" ] && ok "new record: #20 left open" || bad "new record: #20 was claimed"
+
+# ── 8d. A corrupt stamp with leading zeros is read as decimal, not octal ────
+reset
+add_issue 21 "P0"
+echo "999 1 -" > "$STATE"
+echo "08" > "$STATE.unreadable"      # epoch 8: long past the bound
+assert_eq "zero-led stamp: the gate does not die on it and claims" "0" "$(gate)"
+assert_eq "zero-led stamp: it claims #21" "21" "$(plan .issue)"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
