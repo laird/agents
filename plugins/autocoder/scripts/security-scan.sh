@@ -18,7 +18,8 @@
 #   npm-audit        npm audit --json                (package-lock.json or npm-shrinkwrap.json)
 #   pnpm-audit       pnpm audit --json               (pnpm-lock.yaml)
 #   cargo-audit      cargo audit --json              (Cargo.lock)
-#   pip-audit        pip-audit -f json -r <file>     (requirements*.txt)
+#   pip-audit        pip-audit -f json -r <file>     (requirements*.txt; resolves them in a
+#                                                     temporary venv, so it builds sdists)
 #   govulncheck      govulncheck -json ./...         (go.mod)
 #   osv-scanner      osv-scanner --format json -r .  (any lockfile it recognises)
 #
@@ -90,7 +91,9 @@ capped() {
 # The first line of a command's stderr, trimmed, as a skip reason.
 reason_from() {
   local r
-  r=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | head -1 | tr -d '\r' | cut -c1-200)
+  # Strip URL credentials (an index URL with user:token@) before the reason is printed.
+  r=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | head -1 | tr -d '\r' \
+      | sed -E 's#://[^/@[:space:]]*@#://***@#g' | cut -c1-200)
   printf '%s' "${r:-exit $2}"
 }
 
@@ -107,12 +110,12 @@ case "$(git config --get remote.origin.url 2>/dev/null)" in
     ;;
 esac
 
-gh_alerts() {  # <source> <api path segment>
-  local src="$1" seg="$2" rc
+gh_alerts() {  # <source> <api path segment> [extra query]
+  local src="$1" seg="$2" extra="${3:-}" rc
   wanted "$src" || return 0
   if [ -z "$GH_REPO" ]; then skip "$src" "origin is not a GitHub remote"; return 0; fi
   if ! command -v gh >/dev/null 2>&1; then skip "$src" "gh is not installed"; return 0; fi
-  capped gh api --paginate "repos/${GH_REPO}/${seg}/alerts?state=open&per_page=100" \
+  capped gh api --paginate "repos/${GH_REPO}/${seg}/alerts?state=open&per_page=100${extra}" \
     > "$WORK/$src.json" 2> "$WORK/$src.err"
   rc=$?
   if [ "$rc" -ne 0 ]; then
@@ -122,7 +125,8 @@ gh_alerts() {  # <source> <api path segment>
 }
 gh_alerts dependabot dependabot
 gh_alerts code-scanning code-scanning
-gh_alerts secret-scanning secret-scanning
+# hide_secret keeps the secret's value out of the response, so it never reaches disk.
+gh_alerts secret-scanning secret-scanning "&hide_secret=true"
 
 # ── Ecosystem scanners ───────────────────────────────────────────────────────
 # Scanners exit non-zero when they find something, so the exit code is not a failure
@@ -169,12 +173,13 @@ if wanted cargo-audit; then
   fi
 fi
 if wanted pip-audit; then
-  REQS=$(ls requirements*.txt 2>/dev/null)
-  if [ -z "$REQS" ]; then
+  REQS=()
+  for req in requirements*.txt; do [ -f "$req" ] && REQS+=("$req"); done
+  if [ "${#REQS[@]}" -eq 0 ]; then
     skip pip-audit "no requirements*.txt"
   elif need_tool pip-audit pip-audit; then
     i=0
-    for req in $REQS; do
+    for req in "${REQS[@]}"; do
       i=$((i + 1))
       capped pip-audit -f json -r "$req" > "$WORK/pip-audit.$i.json" 2> "$WORK/pip-audit.$i.err"
       rc=$?
@@ -324,10 +329,19 @@ def secret_scanning(docs):
             "Revoke and rotate the credential first, then remove it from the code and "
             "resolve the alert. Its value is deliberately not copied here.")
 
+class Unrecognised(Exception):
+    """The output parsed, but is not a report: an error object, or a shape we do not know.
+    Reported as a skip, so a failed run never reads as a clean one."""
+
 def npm_like(source, docs):
     for d in docs:
         if not isinstance(d, dict):
-            continue
+            raise Unrecognised("no audit report")
+        if isinstance(d.get("error"), dict):  # npm/pnpm --json print failures as JSON
+            e = d["error"]
+            raise Unrecognised(" ".join(str(x) for x in (e.get("code"), e.get("summary") or e.get("message")) if x) or "audit failed")
+        if not isinstance(d.get("vulnerabilities"), dict) and not isinstance(d.get("advisories"), dict):
+            raise Unrecognised("no audit report")
         if isinstance(d.get("vulnerabilities"), dict):  # npm 7+
             for name, v in d["vulnerabilities"].items():
                 fix = v.get("fixAvailable")
@@ -351,6 +365,8 @@ def npm_like(source, docs):
 
 def cargo_audit(docs):
     for d in docs:
+        if not isinstance(d, dict) or not isinstance(d.get("vulnerabilities"), dict):
+            raise Unrecognised("no audit report")
         for v in (((d or {}).get("vulnerabilities") or {}).get("list") or []):
             adv = v.get("advisory") or {}
             pkg = v.get("package") or {}
@@ -365,6 +381,8 @@ def cargo_audit(docs):
 def pip_audit(docs):
     for d in docs:
         deps = d.get("dependencies") if isinstance(d, dict) else d
+        if not isinstance(deps, list):
+            raise Unrecognised("no audit report")
         for dep in deps or []:
             for v in dep.get("vulns") or []:
                 fixes = v.get("fix_versions") or []
@@ -383,18 +401,28 @@ def govulncheck(docs):
             osvs[d["osv"].get("id")] = d["osv"]
         f = d.get("finding")
         if isinstance(f, dict) and f.get("osv"):
-            mod = next((t.get("module") for t in f.get("trace") or [] if t.get("module")), None)
-            ver = next((t.get("version") for t in f.get("trace") or [] if t.get("version")), None)
-            found.setdefault((f["osv"], mod), (ver, f.get("fixed_version")))
-    for (oid, mod), (ver, fixed) in sorted(found.items(), key=lambda x: (str(x[0][0]), str(x[0][1]))):
+            trace = f.get("trace") or []
+            mod = next((t.get("module") for t in trace if t.get("module")), None)
+            ver = next((t.get("version") for t in trace if t.get("version")), None)
+            # govulncheck reports three levels: a frame with a function means the code
+            # calls the vulnerable symbol; a package only, that it imports it; a module
+            # only, that it merely requires the module.
+            level = 2 if any(t.get("function") for t in trace) else 1 if any(t.get("package") for t in trace) else 0
+            prev = found.get((f["osv"], mod))
+            if prev is None or level > prev[2]:
+                found[(f["osv"], mod)] = (ver, f.get("fixed_version"), level)
+    for (oid, mod), (ver, fixed, level) in sorted(found.items(), key=lambda x: (str(x[0][0]), str(x[0][1]))):
         o = osvs.get(oid) or {}
-        # govulncheck reports only vulnerabilities the code can reach: high.
-        vuln("govulncheck", "go", mod or "unknown", advisory(oid, o.get("aliases") or []), "high",
+        how = ("called from this module's code", "imported but not called", "required but not imported")[2 - level]
+        vuln("govulncheck", "go", mod or "unknown", advisory(oid, o.get("aliases") or []),
+             "high" if level == 2 else "low" if level == 0 else "medium",
              ver, fixed, o.get("summary") or "", f"https://pkg.go.dev/vuln/{oid}",
-             f"Advisory {oid}; reachable from this module's code.")
+             f"Advisory {oid}; {how}.")
 
 def osv_scanner(docs):
     for d in docs:
+        if not isinstance(d, dict) or not isinstance(d.get("results", []), list):
+            raise Unrecognised("no scan report")
         for res in ((d or {}).get("results") or []):
             for p in res.get("packages") or []:
                 pkg = p.get("package") or {}
@@ -423,6 +451,8 @@ for path in sorted(glob.glob(os.path.join(work, "*.json"))):
         continue
     try:
         MAPPERS[src](docs)
+    except Unrecognised as e:
+        skip(src, str(e))
     except Exception as e:  # an unexpected shape must not lose the other sources
         skip(src, f"unexpected output ({type(e).__name__})")
 

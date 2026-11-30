@@ -101,6 +101,20 @@ cat > "$FIX/govulncheck.json" <<'EOF'
   "finding": {"osv": "GO-2026-0100", "fixed_version": "v0.23.0",
               "trace": [{"module": "golang.org/x/net", "version": "v0.20.0", "package": "golang.org/x/net/http2", "function": "Serve"}]}
 }
+{
+  "osv": {"id": "GO-2026-0200", "summary": "Panic in x/text", "aliases": []}
+}
+{
+  "finding": {"osv": "GO-2026-0200", "fixed_version": "v0.14.0",
+              "trace": [{"module": "golang.org/x/text", "version": "v0.13.0"}]}
+}
+{
+  "osv": {"id": "GO-2026-0300", "summary": "DoS in x/crypto", "aliases": []}
+}
+{
+  "finding": {"osv": "GO-2026-0300", "fixed_version": "v0.17.0",
+              "trace": [{"module": "golang.org/x/crypto", "version": "v0.16.0", "package": "golang.org/x/crypto/ssh"}]}
+}
 EOF
 cat > "$FIX/osv.json" <<'EOF'
 {"results":[{"source":{"path":"/repo/go.sum","type":"lockfile"},"packages":[
@@ -123,7 +137,10 @@ esac
 EOF
 cat > "$STUB/npm" <<EOF
 #!/bin/bash
-echo "npm \$*" >> "$LOG"; cat "$FIX/npm.json"; exit 1
+echo "npm \$*" >> "$LOG"
+[ -n "\${NPM_ERROR:-}" ] && { echo '{"error":{"code":"E401","summary":"Unable to authenticate, need: Basic realm"}}'; exit 1; }
+[ -n "\${NPM_ODD:-}" ] && { echo '{"auditReportVersion":3,"something":{}}'; exit 0; }
+cat "$FIX/npm.json"; exit 1
 EOF
 cat > "$STUB/pnpm" <<EOF
 #!/bin/bash
@@ -138,7 +155,7 @@ EOF
 cat > "$STUB/pip-audit" <<EOF
 #!/bin/bash
 echo "pip-audit \$*" >> "$LOG"
-case "\$*" in *requirements.txt*) cat "$FIX/pip-a.json" ;; *requirements-dev.txt*) cat "$FIX/pip-b.json" ;; esac
+case "\$*" in *"requirements dev.txt"*) cat "$FIX/pip-b.json" ;; *requirements.txt*) cat "$FIX/pip-a.json" ;; *requirements-dev.txt*) cat "$FIX/pip-b.json" ;; esac
 exit 1
 EOF
 cat > "$STUB/govulncheck" <<EOF
@@ -150,6 +167,7 @@ cat > "$STUB/osv-scanner" <<EOF
 echo "osv-scanner \$*" >> "$LOG"
 [ -n "\${OSV_GARBAGE:-}" ] && { echo "Scanning... not json"; exit 1; }
 [ -n "\${OSV_EMPTY:-}" ] && { echo "No package sources found, --help for usage information." >&2; exit 128; }
+[ -n "\${OSV_CRED:-}" ] && { echo "fetching https://alice:s3cr3tT0ken@registry.example.test/x failed" >&2; exit 1; }
 cat "$FIX/osv.json"; exit 1
 EOF
 chmod +x "$STUB"/*
@@ -229,6 +247,12 @@ check "pip-audit: a dependency with no vulns adds nothing" '! printf "%s\n" "$OU
 L=$(line_for "vuln:go:golang.org/x/net:GO-2026-0100")
 check "govulncheck stream: one finding per advisory and module, reachable means high" '[ -n "$L" ] && [ "$(printf "%s\n" "$OUT" | grep -c "GO-2026-0100")" -eq 1 ] && [ "$(field "$L" severity)" = "high" ]'
 check "osv-scanner on the same advisory merges with govulncheck" '[ "$(field "$L" source)" = "govulncheck,osv-scanner" ]'
+check "govulncheck: a called symbol says so" 'case "$(field "$L" detail)" in *"called from this module"*) true ;; *) false ;; esac'
+L=$(line_for "vuln:go:golang.org/x/text:GO-2026-0200")
+check "govulncheck: a module that is only required is low, not reachable" '[ "$(field "$L" severity)" = "low" ] && case "$(field "$L" detail)" in *"required but not imported"*) true ;; *) false ;; esac'
+L=$(line_for "vuln:go:golang.org/x/crypto:GO-2026-0300")
+check "govulncheck: a package imported but not called is medium" '[ "$(field "$L" severity)" = "medium" ] && case "$(field "$L" detail)" in *"imported but not called"*) true ;; *) false ;; esac'
+check "secret scanning asks the API to hide the secret value" 'grep -q "secret-scanning/alerts?state=open&per_page=100&hide_secret=true" "$LOG"'
 
 check "GitHub sources use the repo parsed from origin" 'grep -q "gh api --paginate repos/acme/widget/dependabot/alerts?state=open&per_page=100" "$LOG"'
 check "no skip lines when every source is available" '! printf "%s" "$ERR" | grep -q "autocoder-security: skip"'
@@ -277,6 +301,17 @@ OSV_GARBAGE=1 run "$R" --sources osv-scanner
 check "output that is not JSON: skipped, exit 0" '[ "$RC" -eq 0 ] && [ -z "$OUT" ] && printf "%s" "$ERR" | grep -q "^autocoder-security: skip osv-scanner: output is not JSON"'
 OSV_EMPTY=1 run "$R" --sources osv-scanner
 check "no output: skipped with the scanner's stderr as the reason" 'printf "%s" "$ERR" | grep -q "^autocoder-security: skip osv-scanner: No package sources found"'
+
+NPM_ERROR=1 run "$R" --sources npm-audit
+check "an npm --json error object is a skip with its code, not a clean scan" '[ "$RC" -eq 0 ] && [ -z "$OUT" ] && printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: E401 Unable to authenticate"'
+NPM_ODD=1 run "$R" --sources npm-audit
+check "an audit report of an unknown shape is a skip, not a clean scan" 'printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: no audit report"'
+OSV_CRED=1 run "$R" --sources osv-scanner
+check "credentials in a URL are redacted from a skip reason" 'printf "%s" "$ERR" | grep -q "https://\*\*\*@registry.example.test" && ! printf "%s" "$ERR" | grep -q "s3cr3tT0ken"'
+R3="$TMP/spaced"; mkrepo "$R3" "https://gitlab.example/acme/widget.git"; : > "$R3/requirements dev.txt"
+: > "$LOG"
+OSV_EMPTY=1 run "$R3" --sources pip-audit
+check "a requirements file name with a space is audited as one file" '[ "$(grep -c "^pip-audit" "$LOG")" -eq 1 ] && [ -n "$(line_for "vuln:pypi:pyyaml:PYSEC-2020-96")" ] && ! printf "%s" "$ERR" | grep -q skip'
 
 # ── 6. --sources, arguments ──────────────────────────────────────────────────
 : > "$LOG"
