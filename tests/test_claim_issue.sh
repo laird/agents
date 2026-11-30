@@ -133,6 +133,21 @@ run_claim 41
 assert_eq "record: a gate-written record for the claimed issue is kept" "41 1700000000000 -" "$(cat "$STATE_FILE" 2>/dev/null)"
 rm -f "$STATE_FILE"
 
+# ── 6c. a closed issue named explicitly is refused before any write (#449)
+printf -- '---\nnumber: 45\ntitle: Issue 45\npriority: P2\nlabels: [bug, P2]\nstatus: closed\n---\nBody 45.\n' \
+  > "$ISSUES/closed/045.md"
+BRANCH_BEFORE=$(git branch --show-current)
+run_claim 45
+assert_eq "closed: exit 0" 0 "$RC"
+assert_eq "closed: status closed, not claimed" "closed" "$CLAIM_STATUS"
+case "$OUTPUT" in *"already closed"*) ok "closed: says the issue is already closed" ;;
+  *) bad "closed: no 'already closed' message in: $OUTPUT" ;; esac
+assert_file "closed: issue stays in closed/" "$ISSUES/closed/045.md"
+if grep -q "working" "$ISSUES/closed/045.md"; then bad "closed: 'working' was written to the closed issue"; else ok "closed: no 'working' label"; fi
+if grep -q "autocoder-claim\|Automated Fix Started" "$ISSUES/closed/045.md"; then bad "closed: a claim or start comment was posted"; else ok "closed: no claim or start comment"; fi
+if git show-ref --verify -q refs/heads/feature/issue-45; then bad "closed: feature/issue-45 was created"; else ok "closed: no feature branch"; fi
+assert_eq "closed: worktree branch unchanged" "$BRANCH_BEFORE" "$(git branch --show-current)"
+
 # ── 7. bad arguments
 OUTPUT=$(bash "$CLAIM" 2>&1); RC=$?
 assert_eq "no --out: exit 1" 1 "$RC"

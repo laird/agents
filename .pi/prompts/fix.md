@@ -372,6 +372,7 @@ echo ""
 
 - **0, claimed:** you hold the `working` lock, the worktree is on `feature/issue-$ISSUE_NUM`, and the work-started comment is posted. The block has set `ISSUE_NUM`, `ISSUE_TITLE`, `ISSUE_BODY`, `ISSUE_PRIORITY`, `RESUMING`, `FIX_BRANCH`, `INTEGRATION_BRANCH`; set the same values in every later block. `RESUMING=true` means this worktree resumed its own claim (#182): re-read the comments and `git log origin/$INTEGRATION_BRANCH..HEAD` and do not redo finished work.
 - **0 with `IDLE_NO_WORK_AVAILABLE`:** nothing is claimable. Stop; there is no issue to work.
+- **0 with `CLAIM_STATUS=closed`:** the issue you named is already closed (#449). Nothing was written; stop.
 - **1, refused or failed:** the message says why (issue not found, dependencies still open, another agent's remote branch or start marker, a lost claim race, a fetch or branch failure). Any lock this run took has been released, and a lock held by another agent is left alone. Do not work the issue.
 - **2, resumed claim with a rebase conflict:** the worktree is mid-rebase on `feature/issue-$ISSUE_NUM` and keeps `working`. Resolve the conflicting files keeping both sides' behaviour, run `git rebase --continue`, re-run the tests, and carry on with this issue (the variables are set as for exit 0).
 

@@ -23,7 +23,7 @@
 # Hand-back: FILE is a bash fragment of `NAME=value` lines quoted with
 # printf %q, so titles and bodies with quotes or newlines survive. The caller
 # runs `source FILE`. Written on every exit. Variables:
-#   CLAIM_STATUS      claimed | idle | refused | conflict
+#   CLAIM_STATUS      claimed | idle | closed | refused | conflict
 #   ISSUE_NUM ISSUE_TITLE ISSUE_BODY ISSUE_PRIORITY
 #   RESUMING          true when this worktree resumed its own claim (#182)
 #   FIX_BRANCH        feature/issue-<N>
@@ -33,6 +33,7 @@
 # Exit codes (and stdout messages) are the ones the inline block had:
 #   0  claimed: on FIX_BRANCH, `working` held, start comment posted
 #   0  idle: nothing claimable; prints IDLE_NO_WORK_AVAILABLE (CLAIM_STATUS=idle)
+#   0  closed: the named issue is already closed; nothing written (CLAIM_STATUS=closed, #449)
 #   1  refused or failed: not found, dependencies open, another agent's lock,
 #      lost race, fetch/branch failure. Any claim this run took is released.
 #   2  resumed claim whose rebase onto the integration branch conflicts: the
@@ -119,6 +120,16 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
   ISSUE_NUM=$(jq -r '.number' "$WORK/top-issue.json")
   ISSUE_TITLE=$(jq -r '.title' "$WORK/top-issue.json")
   ISSUE_BODY=$(jq -r '.body // ""' "$WORK/top-issue.json")
+
+  # A closed issue is finished work, even when named explicitly (#449): a relaunched
+  # `/fix N` after the merge job closed N must not put `working` back on it or post a
+  # claim marker. Refuse before any write. Every backend reports state OPEN|CLOSED.
+  ISSUE_STATE=$(jq -r '.state // "OPEN"' "$WORK/top-issue.json" | tr '[:lower:]' '[:upper:]')
+  if [ "$ISSUE_STATE" != "OPEN" ]; then
+    echo "ℹ️  Issue #$ISSUE_NUM is already closed (state: $ISSUE_STATE). Nothing to claim; not starting it."
+    CLAIM_STATUS="closed"
+    exit 0
+  fi
 
   # Dependencies first: an issue whose "Depends on" / "Blocked by" issues (or
   # GitHub's native blocked-by) are still open is not ready, even when named

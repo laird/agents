@@ -74,6 +74,10 @@ once (Version Management in `docs/maintaining.md`).
   dependency holds the item, and a check that exits non-zero plans nothing.
   This also holds READYs listed under `readyStates: working`, which were never
   dependency-filtered. A `decomposed` parent is still left out of the listing.
+- `/fix <N>` on a closed issue no longer claims it (#449). `claim-issue.sh`
+  stops before any write, prints that the issue is already closed and hands back
+  `CLAIM_STATUS=closed` (exit 0), so no `working` label or claim marker lands on
+  finished work.
 
 - The merge queue no longer takes a short READY listing as the whole queue
   (#452). Each ready state is listed twice, and again after a pause while two
