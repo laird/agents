@@ -155,19 +155,50 @@ WORKING_JSON=$(issue_list --state working --label working --limit 200) \
   && jq -r '.[] | "#\(.number): \(.title)"' <<<"$WORKING_JSON" \
   || echo "⚠️  Could not list working issues: the issue backend failed (not the same as none)"
 
-# GitHub: open unblocked issues (no blocking labels, no working)
-gh issue list --state open --json number,title,labels \
-  --jq '[.[] | select(.labels | map(.name) | (
-      contains(["needs-design"]) or contains(["needs-clarification"]) or
-      contains(["future"]) or contains(["proposal"]) or
-      contains(["needs-approval"]) or contains(["too-complex"]) or
-      contains(["working"])) | not)]
-    | sort_by(.labels | map(select(.name | test("^P[0-3]$"))) | .[0].name // "P9")
-    | .[] | "#\(.number) [\(.labels | map(.name) | join(","))]: \(.title)"'
+# Resolve SCRIPT_DIR — see scripts/README.md#script-dir
+SCRIPT_DIR=$(
+  for d in "$(pwd)/.agent/scripts" \
+           "$(pwd)/plugins/autocoder/scripts" \
+           "$(pwd)/.claude-plugin/plugins/autocoder/scripts"; do
+    if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"; exit 0; fi
+  done
+  # Fallback: the installed plugin. Only <ver>/scripts is a complete tree;
+  # <ver>/skills/autocoder/scripts is a subset that sorts after it (#142).
+  # Rank by the <ver> directory alone, not the whole path: with two marketplaces
+  # in the cache, a whole-path sort lets the marketplace name decide (#201).
+  found=$(
+  find "$HOME/.claude/plugins/cache" -type d -name "scripts" -path "*/autocoder/*" -not -path "*/skills/*" 2>/dev/null \
+    | while read -r d; do if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"; fi; done \
+    | awk -F/ '{print $(NF-1) "\t" $0}' | sort -V -t$'\t' -k1,1 | tail -1 | cut -f2-
+  )
+  if [ -n "$found" ]; then echo "$found"; exit 0; fi
+  # Grok installs to ~/.grok/installed-plugins/<name>-<hash>/. The hash is in
+  # the directory name, so the Claude cache glob */autocoder/* does not match.
+  find "$HOME/.grok/installed-plugins" -type d -name "scripts" -path "*/autocoder-*/*" -not -path "*/skills/*" 2>/dev/null \
+    | while read -r d; do if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"; fi; done \
+    | awk -F/ '{print $(NF-1) "\t" $0}' | sort -V -t$'\t' -k1,1 | tail -1 | cut -f2-
+)
+source "$SCRIPT_DIR/issue-fns.sh"   # issue_list and ISSUE_SOURCE for the queues below
 
-# GitHub: open PRs (live)
-gh pr list --state open --json number,title,mergeable,headRefName \
-  --jq '.[] | "#\(.number) [\(.mergeable)]: \(.title) (\(.headRefName))"'
+# Issue queues come from the configured backend (GitHub, file, Jira or Azure
+# DevOps), never raw `gh`, which lists nothing on the others (#477). Capture each
+# list before piping it: a backend failure is reported, not read as an empty queue.
+# Open unblocked issues: `issue_list --state open` is the claimable queue (no
+# blocking label, no `working`, dependencies met), highest priority first.
+if OPEN_JSON=$(issue_list --state open --limit 200); then
+  printf '%s' "$OPEN_JSON" | jq -r '
+    def names: [(.labels // [])[] | if type == "object" then .name else . end];
+    sort_by(names | map(select(test("^P[0-3]$"))) | .[0] // "P9")
+    | .[] | "#\(.number) [\(names | join(","))]: \(.title)"'
+else
+  echo "⚠️  could not list open issues from the ${ISSUE_SOURCE:-configured} backend"
+fi
+
+# Open PRs: pull requests are a GitHub concept; other backends have none to list.
+if [ "${ISSUE_SOURCE:-}" = "github" ]; then
+  gh pr list --state open --json number,title,mergeable,headRefName \
+    --jq '.[] | "#\(.number) [\(.mergeable)]: \(.title) (\(.headRefName))"'
+fi
 
 # Worktree state
 git worktree list --porcelain | grep -E "^worktree |^branch " | paste - -
