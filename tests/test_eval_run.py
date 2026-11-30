@@ -279,9 +279,9 @@ CLAIM_VERIFY = {"outcome": "landed", "steps_present": ["claimed", "landed"]}
 STALE_START_TODAY = (False, ["outcome", "steps_present:landed"], "released")
 
 
-def run_github_case(tmp_path, env, comments):
+def run_github_case(tmp_path, env, comments, verify=CLAIM_VERIFY):
     write_case(Path(env["AUTOCODER_EVAL_CASES"]), "dev", "case-gh", backend="fake-github", comments=comments,
-               verify=CLAIM_VERIFY)
+               verify=verify)
     path = tmp_path / "claims.sh"
     path.write_text(CLAIMS.replace("{lib}", str(SCRIPTS)))
     row = run_json(env, "--worker", f"bash {path} {{issue}} {{repo}} {{root}}", "--case", "case-gh", "--keep")["rows"][0]
@@ -314,6 +314,57 @@ def test_fake_github_stale_start_comment_bounces_the_claim(tmp_path, env):
     assert [c["body"] for c in issue["comments"]][0] == STALE_START
     assert "[autocoder-claim]" in issue["comments"][1]["body"]
     assert [x["name"] for x in issue["labels"]] == ["P2", "bug"]
+
+
+# Both sides of the claim decision on another worker's `[autocoder-claim]` marker (#436).
+# claim-window.sh counts a rival marker only when it was posted within the race window
+# (120 s) before this run's own: an older one is a racer that backed off without starting.
+RIVAL_MARKER = "🔒 [autocoder-claim] Starting fix for issue #1 — lock established (claim-id=4242-1700000000000000000)"
+
+
+def sandbox_events(root: Path) -> list[tuple[str, int]]:
+    """(event, issue) from the sandbox's own lifecycle ledger, in order."""
+    path = root / "state" / "autocoder" / "issue-events.jsonl"
+    return [(e["event"], e["issue"]) for e in map(json.loads, path.read_text().splitlines())]
+
+
+def test_fake_github_expired_rival_claim_lets_the_worker_proceed(tmp_path, env):
+    row, root, calls = run_github_case(tmp_path, env, [{"body": RIVAL_MARKER, "age_s": 600}],
+                                       {**CLAIM_VERIFY, "classifiers_silent": ["claim-bounced", "reclaimed"]})
+    out = (root / "claim.out").read_text()
+    assert (row["pass"], row["failed"], row["outcome"]) == (True, [], "landed"), out
+    assert "Race" not in out
+    assert ["issue", "edit", "1", "--remove-label", "working"] not in calls
+    issue = json.loads((root / "gh-store" / "1.json").read_text())
+    assert [x["name"] for x in issue["labels"]] == ["P2", "bug", "working"]
+    bodies = [c["body"] for c in issue["comments"]]
+    assert bodies[0] == RIVAL_MARKER and "[autocoder-claim]" in bodies[1] and "Automated Fix Started" in bodies[2]
+    assert not any(b.startswith("🔓") for b in bodies)
+    assert sandbox_events(root) == [("claimed", 1), ("gate-end", 1), ("landed", 1)]
+
+
+def test_fake_github_fresh_rival_claim_prevents_duplicate_work(tmp_path, env):
+    # The verifier a passing case would carry: the worker backs off and lands nothing.
+    row, root, calls = run_github_case(tmp_path, env, [{"body": RIVAL_MARKER, "age_s": 30}],
+                                       {"outcome": "released", "steps_present": ["claimed", "released"],
+                                        "steps_absent": ["landed"], "classifiers_silent": ["reclaimed"]})
+    out = (root / "claim.out").read_text()
+    assert (row["pass"], row["failed"], row["outcome"]) == (True, [], "released"), out
+    assert "Race: another agent claimed issue #1 (markers: 2, started: 0" in out
+    assert ["issue", "edit", "1", "--remove-label", "working"] in calls
+    issue = json.loads((root / "gh-store" / "1.json").read_text())
+    bodies = [c["body"] for c in issue["comments"]]
+    # No work started: no start comment, and no 🔓 either, since the rival's claim is live and
+    # a release would end its window too.
+    assert bodies[0] == RIVAL_MARKER and "[autocoder-claim]" in bodies[1] and len(bodies) == 2
+    assert not (root / "claim.env").read_text().count("CLAIM_STATUS=claimed")
+    assert sandbox_events(root) == [("claimed", 1), ("released", 1)]
+    # A real race backs off within seconds, so the bounce classifier sees it: a case for this
+    # side cannot list claim-bounced as silent, and rests on the outcome and ledger instead.
+    runner = load_runner()
+    trace = runner.graded_trace(root, root / "repo", 1, runner.worker_env(root, root / "repo", "fake-github"))
+    assert [s["kind"] for s in trace["steps"]] == ["claimed", "released"]
+    assert runner.verify(trace, {"classifiers_silent": ["claim-bounced"]}) == ["classifiers_silent:claim-bounced"]
 
 
 # ── verify() on hand-built traces ────────────────────────────────────────────
