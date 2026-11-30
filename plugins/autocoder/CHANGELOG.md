@@ -43,7 +43,8 @@ once (Version Management in `docs/maintaining.md`).
   `gh repo view`, a page with errors) fails the open-issue listing (exit 1,
   nothing listed) instead of dropping every native blocker, so a claim finds
   no work and the test-failure dedupe errors instead of filing a duplicate. A
-  server without issue dependencies still reads as no blockers. A failed final
+  server without issue dependencies, or an origin that is not a GitHub
+  repository, still reads as no blockers. A failed final
   pass of the queue filter fails the listing the same way, where it listed
   every issue as ready, and `issue_any_claimable` reports it as a backend
   error (exit 2), where it read any failed listing as work. `issue_unmet_dependencies`

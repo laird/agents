@@ -166,6 +166,12 @@ rc=0"
 mkdir -p "$TMP/noorigin" && git -C "$TMP/noorigin" init -q
 NATIVE=$(cd "$TMP/noorigin" && bash -c "gh() { return 1; }; source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers")
 check "no origin: nothing to ask, no blockers" "$NATIVE" "{}"
+# An origin gh does not know as GitHub (a local bare repo) has nothing to ask either: gh says so plainly.
+# Under pipefail, as fix-loop-gate.sh runs it: gh exits 1 while saying so.
+NATIVE=$(cd "$TMP/noorigin" && git remote add origin /nowhere.git 2>/dev/null; bash -c "set -o pipefail; gh() { echo 'none of the git remotes configured for this repository point to a known GitHub host.' >&2; return 1; }
+  source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?")
+check "an origin that is not a GitHub repository: no blockers" "$NATIVE" "{}
+rc=0"
 # A page with data AND errors (a field-level error nulls that node's blockedBy) is a failed scan, not "unblocked".
 NATIVE=$(bash -c "gh() { echo '{\"data\":{\"repository\":{\"issues\":{\"nodes\":[{\"number\":5,\"blockedBy\":null}]}}},\"errors\":[{\"message\":\"timeout\"}]}'; return 1; }
   source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_repo() { echo acme/shop; }; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)

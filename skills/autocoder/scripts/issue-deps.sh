@@ -88,6 +88,14 @@ _ideps_gh_blockers() {
     echo '{}'; return 0
   fi
   if ! repo=$(_ideps_gh_repo); then
+    # An origin that is not a GitHub repository (a local bare repo, another host) has nothing
+    # to ask: gh says so plainly. Any other failure (a rate limit, an outage) is a failed scan.
+    # Text first, then match: a caller under pipefail (fix-loop-gate.sh) would read gh's exit 1 as no match.
+    local why
+    why=$(gh repo view --json nameWithOwner 2>&1 >/dev/null) || true
+    if printf '%s' "$why" | grep -qiE 'known GitHub host|no git remotes|not a git repository'; then
+      echo '{}'; return 0
+    fi
     echo "⏳ GitHub's blocked-by relationships could not be read (gh repo view failed: a rate limit, an outage, or no auth) (#462)" >&2
     return 1
   fi
