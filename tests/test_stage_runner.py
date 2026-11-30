@@ -301,8 +301,11 @@ def test_host_exclusive_is_listed(tmp_path):
 
 
 def test_host_exclusive_stages_of_two_runners_never_overlap_and_the_wait_is_reported_apart(tmp_path):
-    order = tmp_path / "order"
-    stage = f"echo start-$AUTOCODER_STAGE_NAME-$RUNNER_TAG >> {order}; sleep 0.8; echo end-$AUTOCODER_STAGE_NAME-$RUNNER_TAG >> {order}"
+    order, go_file = tmp_path / "order", tmp_path / "go"
+    lock_dir = tmp_path / "budget" / "exclusive"
+    # Runner one holds the lock until go_file exists, so the test decides how long runner two waits.
+    stage = (f"echo start-$AUTOCODER_STAGE_NAME-$RUNNER_TAG >> {order}; until [ -e {go_file} ]; do sleep 0.05; done; "
+             f"sleep 0.3; echo end-$AUTOCODER_STAGE_NAME-$RUNNER_TAG >> {order}")
     results = {}
 
     def go(tag, name):
@@ -311,18 +314,19 @@ def test_host_exclusive_stages_of_two_runners_never_overlap_and_the_wait_is_repo
 
     t1 = threading.Thread(target=go, args=("one", "r1"))
     t2 = threading.Thread(target=go, args=("two", "r2"))
-    # Runner two starts only once runner one is inside its stage (holding the lock), so the order is decided.
-    t1.start(); wait_until(lambda: order.exists() and "start-types-one" in order.read_text()); t2.start()
-    t1.join(); t2.join()
+    t1.start(); wait_until(lambda: order.exists() and "start-types-one" in order.read_text())
+    t2.start(); wait_until(lambda: list(lock_dir.glob("types.lock.wants.*")))   # runner two is in line
+    time.sleep(2.2)   # over 2 s, so runner two's whole-second wait (date +%s) is always >= 1
+    go_file.touch(); t1.join(); t2.join()
     lines = order.read_text().split()
     assert lines[0] == "start-types-one" and lines[1] == "end-types-one", lines   # never interleaved
     assert lines[2] == "start-types-two" and lines[3] == "end-types-two", lines
     waited = results["two"].timings["stages"]["types"]["host_exclusive_wait_s"]
-    assert waited is not None and waited >= 0, results["two"].stdout
+    assert waited is not None and waited >= 1, results["two"].stdout
     # The helper counts whole seconds (date +%s), so a lock taken at once still reads 1 when a second
     # boundary falls between its start and the take (#469): runner one waited behind nothing, at most one tick.
     assert results["one"].timings["stages"]["types"]["host_exclusive_wait_s"] <= 1
-    assert "waited" in results["two"].stdout or waited == 0   # the summary names a wait when there was one
+    assert "waited" in results["two"].stdout and "for the host lock" in results["two"].stdout, results["two"].stdout
     assert "stage types: PASS" in results["two"].stdout
 
 
