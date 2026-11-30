@@ -15,6 +15,11 @@
 # fresh private directory. A test with a herdr stub sets its own values after
 # sourcing the prelude (tests/lib/fake-herdr-socket.sh does).
 unset HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_BIN_PATH
+# Under the suite the runner already did this: keep its directory rather than leave
+# one more empty one per test file.
+case "${HERDR_SOCKET_PATH:-}" in
+  */test-no-herdr.*/herdr.sock) [ -d "${HERDR_SOCKET_PATH%/herdr.sock}" ] && [ ! -e "$HERDR_SOCKET_PATH" ] && return 0 ;;
+esac
 _nrh_dir=$(mktemp -d "${TMPDIR:-/tmp}/test-no-herdr.XXXXXX" 2>/dev/null || mktemp -d "/tmp/test-no-herdr.XXXXXX") \
   || { echo "no-real-herdr.sh: cannot create a private herdr socket directory; refusing to run against the real herdr" >&2; exit 1; }
 export HERDR_SOCKET_PATH="$_nrh_dir/herdr.sock"
