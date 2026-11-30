@@ -132,7 +132,8 @@ esac
 # reading as "none open", which would file a duplicate.
 find_ci_issue() {
   local rows
-  rows=$(issue_list --state open --label test-failure 2>/dev/null) || return 1
+  # Not the claim queue: a test-failure issue with an open dependency still counts (#466).
+  rows=$(AUTOCODER_IGNORE_DEPENDENCIES=1 issue_list --state open --label test-failure 2>/dev/null) || return 1
   printf '%s' "$rows" | python3 -c '
 import json, sys
 t = sys.argv[1]

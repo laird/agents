@@ -60,6 +60,13 @@ once (Version Management in `docs/maintaining.md`).
 
 ### Fixed
 
+- Label lookups no longer go through the claim queue's dependency filter
+  (#466). The post-merge sentinel's parked, merging and test-failure lookups
+  and `ci-watch.sh`'s CI-issue dedupe list with `AUTOCODER_IGNORE_DEPENDENCIES=1`,
+  so an issue with an open `Depends on:` is still found: a parked issue keeps
+  its tip ref, and a red run updates the open CI issue instead of filing a
+  duplicate. When the parked listing fails, the sentinel's prune keeps every
+  tip ref for that tick instead of deleting ones a parked issue still needs.
 - Dependency checks fail closed (#462). An issue whose own record cannot be read
   is not free to start (`issue_unmet_dependencies`, used by `claim-issue.sh`);
   a GitHub blocked-by scan that fails (a rate limit, an outage, a failed

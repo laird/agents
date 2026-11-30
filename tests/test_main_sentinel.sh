@@ -324,6 +324,28 @@ OUT=$(sentinel_default --report-only); RC=$?
 check "explicit --report-only: same tip is idle, nothing filed twice" '[ "$RC" -eq 0 ] && grep -q idle <<< "$OUT" && [ "$(grep -l "test-failure" "$ISSUES"/open/*.md | wc -l)" -eq 1 ]'
 check "the default never pushed to main" '[ "$(pushes_to main)" -eq "$MAIN_PUSHES" ]'
 
+echo "── 13. prune keeps a parked issue's tip ref (#466) ──"
+fixture prunes
+sentinel >/dev/null
+make_issue 61
+make_issue 60 awaiting-integration
+sed -i 's/^Body 60\.$/Depends on: #61/' "$ISSUES/open/060.md"   # hidden from the claim queue
+make_issue 62
+S60=$(land 60 f60); S62=$(land 62 f62)
+R60=$(tip_ref "$S60"); R62=$(tip_ref "$S62")
+git -C "$REPO" fetch -q origin; git -C "$REPO" checkout -q "$BR"; git -C "$REPO" reset -q --hard "origin/$BR"
+for i in $(seq 1 201); do git -C "$REPO" commit -q --allow-empty -m "filler $i"; done
+git -C "$REPO" push -q origin "$BR" 2>/dev/null
+# A tracker whose every call fails: the parked listing cannot be read.
+mkdir -p "$TMP/failgh"; printf '#!/bin/sh\nexit 1\n' > "$TMP/failgh/gh"; chmod +x "$TMP/failgh/gh"
+OUT=$(PATH="$TMP/failgh:$PATH" ISSUE_SOURCE=github CLAUDE_CODE_SHIP_BRANCH=release sentinel); RC=$?
+check "setup: both tip refs exist, 201 commits behind the new green tip" '[ -n "$R60" ] && [ -n "$R62" ] && [ "$(origin_sha main-green)" = "$(origin_sha main)" ]'
+check "parked listing fails: says so, prunes nothing" '[ "$RC" -eq 0 ] && grep -q "could not list parked issues" <<< "$OUT" && [ -n "$(origin_sha "$R60")" ] && [ -n "$(origin_sha "$R62")" ]'
+OUT=$(CLAUDE_CODE_SHIP_BRANCH=release sentinel); RC=$?
+check "the parked issue with an open dependency keeps its tip ref" '[ "$RC" -eq 0 ] && [ -n "$(origin_sha "$R60")" ]'
+check "an unparked issue's old tip ref is pruned" 'grep -q "pruned 1 old tip ref" <<< "$OUT" && [ -z "$(origin_sha "$R62")" ]'
+check "the parked issue is still parked" 'grep -q "^labels: \[awaiting-integration\]" "$ISSUES/open/060.md"'
+
 echo "── 12. config errors ──"
 sentinel --loop 2>&1 >/dev/null; RC=$?
 check "a flag without a value exits 1" '[ "$RC" -eq 1 ]'

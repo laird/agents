@@ -234,8 +234,14 @@ issue_is_open()   { issue_get "$1" 2>/dev/null | grep -q '"state": *"OPEN"'; }
 issue_has_label() { issue_get "$1" 2>/dev/null | grep -q "\"name\": *\"$2\""; }
 issue_mentions()  { issue_get "$1" 2>/dev/null | grep -q "$2"; }
 issue_ref()       { if [[ "$1" =~ ^[0-9]+$ ]]; then echo "#$1"; else echo "an unrecorded push"; fi; }
+# Label lookups are not the claim queue: an issue whose dependency is still open is still
+# parked, merging or a test failure, so they list without the dependency filter (#466).
+# A failed listing fails the call rather than reading as "none".
+labelled_open() { AUTOCODER_IGNORE_DEPENDENCIES=1 issue_list --state open --label "$1" 2>/dev/null; }
 open_issues_with_label() {
-  issue_list --state open --label "$1" 2>/dev/null | python3 -c '
+  local rows
+  rows=$(labelled_open "$1") || return 1
+  printf '%s' "$rows" | python3 -c '
 import json, sys
 try:
     rows = json.load(sys.stdin)
@@ -248,7 +254,7 @@ for r in rows:
 # An open test-failure issue whose title starts with $1, so a crash between filing and
 # saving state, or a second sentinel, never files a duplicate.
 find_open_p0() {
-  issue_list --state open --label test-failure 2>/dev/null | python3 -c '
+  labelled_open test-failure | python3 -c '
 import json, sys
 p = sys.argv[1]
 try:
@@ -599,8 +605,13 @@ prune() {
   local sha name issue
   local -a del=()
   declare -A parked=()
-  if [ -n "$last_green" ]; then
-    while read -r issue; do parked["$issue"]=1; done < <(open_issues_with_label awaiting-integration)
+  local parked_list
+  # A parked issue's tip ref is how close_parked_on_green finds what it landed. Without the
+  # parked list, keep every ref this tick rather than delete one a parked issue needs (#466).
+  if [ -n "$last_green" ] && ! parked_list=$(open_issues_with_label awaiting-integration); then
+    echo "⚠️  could not list parked issues; keeping every tip ref this tick"
+  elif [ -n "$last_green" ]; then
+    while read -r issue; do [ -n "$issue" ] && parked["$issue"]=1; done <<< "$parked_list"
     while read -r sha name; do
       [ "$sha" = "$last_green" ] && continue
       issue="${name##*-}"

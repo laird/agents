@@ -191,6 +191,32 @@ cp "$FIX/runs-$F2.json" "$FIX/runs-$F4.json"
 OUT=$(ISSUE_SOURCE=github ciw "$F4" 2>&1); RC=$?
 check "listing failure: exit 0, nothing filed, sha not done" '[ "$RC" -eq 0 ] && grep -q "^issue list" "$GHLOG" && ! grep -q "^issue create" "$GHLOG" && [ -z "$(open_ci)" ] && ! grep -q "^done_sha=$F4" "$TMP"/state/*.ci'
 
+echo "── 8f. an open CI issue with an open dependency is still found (#466) ──"
+# The claim queue hides an issue whose dependency is open; the dedupe must not.
+cat > "$ISSUES/open/077.md" <<'EOF'
+---
+number: 77
+title: Unrelated open work
+labels: [P2]
+status: open
+---
+Body.
+EOF
+cat > "$ISSUES/open/078.md" <<'EOF'
+---
+number: 78
+title: CI red on main
+labels: [P0, test-failure]
+status: open
+---
+Depends on: #77
+EOF
+F5=$(commit f5)
+cp "$FIX/runs-$F2.json" "$FIX/runs-$F5.json"
+OUT=$(ciw "$F5"); RC=$?
+check "the dependent CI issue is updated, no duplicate filed" '[ "$RC" -eq 0 ] && [ "$(open_ci)" = "$ISSUES/open/078.md" ] && grep -q "$F5" "$ISSUES/open/078.md" && grep -q "updated" <<< "$OUT"'
+rm -f "$ISSUES/open/077.md" "$ISSUES/open/078.md"
+
 echo "── 8c. an integration branch with a slash keeps its state ──"
 : > "$GHLOG"
 ciw --integration release/1.0 "$E" >/dev/null 2>&1
