@@ -29,8 +29,9 @@
 # a 5xx) is UNMET and said so (#380): under a rate limit every lookup fails, and
 # "unreadable counts as met" let gated issues read as claimable and woke managers
 # for work that could not start. A clean "no such issue" (a typo'd number) still
-# counts as met: a typo must never wedge the queue. AUTOCODER_IGNORE_DEPENDENCIES=1
-# turns the filter off.
+# counts as met: a typo must never wedge the queue. The same holds for the issue's
+# own record and for GitHub's blocked-by scan (#462): a read that could not be made
+# is waiting, never free. AUTOCODER_IGNORE_DEPENDENCIES=1 turns the filter off.
 #
 # Issues that wait on each other can never start. They stay gated (which one
 # goes first is a human call), but the cycle is reported on stderr every time
@@ -75,12 +76,17 @@ _ideps_parents() {
 }
 
 # Native GitHub blockers that are still open: {"<number>": [blocker, ...]}.
-# Fails open to {} (no gh, no repo, or a server without issue dependencies).
+# {} when there is nothing to ask (no origin, no gh) or the server has no issue
+# dependencies (its schema has no `blockedBy`). A scan that was made and failed
+# (a rate limit, an outage, a 5xx, a page with no data) prints nothing and exits
+# 1 (#462): every open issue's blockers are then unknown, and the callers count
+# that as waiting, never as "no blockers".
 _ideps_gh_blockers() {
-  local repo
+  local repo out
   # No origin (a scratch repo, a test fixture) or no gh: nothing to ask GitHub about.
-  repo=$(_ideps_gh_repo) || { echo '{}'; return; }
-  gh api graphql --paginate -f owner="${repo%%/*}" -f name="${repo#*/}" -f query='
+  repo=$(_ideps_gh_repo) || { echo '{}'; return 0; }
+  # gh prints the error body on stdout and exits 1: read the output whatever the exit.
+  out=$(gh api graphql --paginate -f owner="${repo%%/*}" -f name="${repo#*/}" -f query='
     query($owner: String!, $name: String!, $endCursor: String) {
       repository(owner: $owner, name: $name) {
         issues(states: OPEN, first: 100, after: $endCursor) {
@@ -88,12 +94,22 @@ _ideps_gh_blockers() {
           nodes { number blockedBy(first: 50) { nodes { number state } } }
         }
       }
-    }' 2>/dev/null \
-    | jq -s -c '[ .[].data.repository.issues.nodes[]
-                  | { key: (.number | tostring),
-                      value: [ .blockedBy.nodes[] | select(.state == "OPEN") | .number ] } ]
-                | from_entries' 2>/dev/null \
-    || echo '{}'
+    }' 2>/dev/null) || true
+  # A server without issue dependencies rejects the field itself: nothing to read there.
+  if printf '%s' "$out" | jq -s -e 'any(.[]; any((.errors // [])[]; (.message // "") | test("blockedBy"; "i") and test("doesn.t exist|undefined|not exist"; "i")))' >/dev/null 2>&1; then
+    echo '{}'; return 0
+  fi
+  # Every page must carry its node list; one that does not is a failed scan.
+  printf '%s' "$out" \
+    | jq -s -c -e '. as $pages
+                   | if length > 0 and all(.[]; (.data.repository.issues.nodes | type) == "array")
+                     then [ $pages[].data.repository.issues.nodes[]
+                                 | { key: (.number | tostring),
+                                     value: [ (.blockedBy.nodes // [])[] | select(.state == "OPEN") | .number ] } ]
+                               | from_entries
+                     else error("no data") end' 2>/dev/null && return 0
+  echo "⏳ GitHub's blocked-by relationships could not be read (a rate limit, an outage, or a failed request): every open issue is counted as waiting until they can be (#462)" >&2
+  return 1
 }
 
 # _ideps_state_is_met <state> — true (exit 0) for a closed state, or none.
@@ -242,8 +258,11 @@ _ideps_filter() {
   [ -n "$body_deps" ] || body_deps='{}'
   parents=$(printf '%s' "$issues" | _ideps_parents 2>/dev/null) || parents='{}'
   [ -n "$parents" ] || parents='{}'
+  local native_failed=false
   native='{}'
-  case "$_ifns_BACKEND_BIN" in *issues-gh.sh) native=$(_ideps_gh_blockers) ;; esac
+  case "$_ifns_BACKEND_BIN" in
+    *issues-gh.sh) native=$(_ideps_gh_blockers) || { native='{}'; native_failed=true; } ;;
+  esac
   # Resolve each distinct body dependency once. One that is itself in this
   # (open) list is unmet without asking the backend; one outside it is read
   # once, for its state and for its parent (a sub-task being worked must not
@@ -299,21 +318,25 @@ _ideps_filter() {
       unmet=$(printf '%s\n' "${unmet_add[@]}" | jq -R -s -c --argjson u "$unmet" '$u + (split("\n") | map(select(test("^[0-9]+$")) | tonumber)) | unique' 2>/dev/null) || unmet="$prev"
     fi
   fi
+  # An unread blocked-by scan (#462) adds a "GitHub blocked-by (unreadable)" entry to every
+  # issue's wait list: a string, so it names no issue in the cycle graph.
   result=$(printf '%s' "$issues" | jq -c --argjson deps "$body_deps" --argjson native "$native" \
-                                        --argjson unmet "$unmet" --argjson parents "$parents" '
+                                        --argjson unmet "$unmet" --argjson parents "$parents" \
+                                        --argjson nativefail "$native_failed" '
     [ .[] | (.number | tostring) as $k | (.number | tonumber? // .) as $self
       | { issue: .,
           waiting: ( ((($deps[$k] // []) | map(select(IN($unmet[])))) + ($native[$k] // []))
                      | map(select(. != $self and . != $parents[$k] and $parents[tostring] != $self))
-                     | unique ) } ]
+                     | unique
+                     | if $nativefail then . + ["GitHub blocked-by (unreadable)"] else . end ) } ]
     | { ready: [ .[] | select(.waiting | length == 0) | .issue ],
-        waiting: [ .[] | select(.waiting | length > 0) | "⏳ #\(.issue.number) waits on \(.waiting | map("#\(.)") | join(", "))" ],
+        waiting: [ .[] | select(.waiting | length > 0) | "⏳ #\(.issue.number) waits on \(.waiting | map(if type == "number" then "#\(.)" else . end) | join(", "))" ],
         graph: ( [ .[] | (.issue.number | tostring) ] as $open
                  | [ .[] | select(.waiting | length > 0)
                      | { key: (.issue.number | tostring),
-                         value: [ .waiting[] | select((tostring) | IN($open[])) ] } ]
+                         value: [ .waiting[] | select(type == "number") | select((tostring) | IN($open[])) ] } ]
                  | from_entries ) }') \
-    || { printf '%s\n' "$issues"; return 0; }
+    || { echo "⏳ the dependency filter failed: no open issue is counted as ready until it can run (#462)" >&2; echo '[]'; return 0; }
   printf '%s' "$result" | jq -r '.waiting[]' >&2
   printf '%s' "$result" | jq -c '.graph' | _ideps_cycles >&2
   printf '%s' "$result" | jq -c '.ready'
@@ -326,7 +349,12 @@ _ideps_filter() {
 issue_unmet_dependencies() {
   local n="$1" issue deps native parent waiting=() d state dparent back
   [ "${AUTOCODER_IGNORE_DEPENDENCIES:-}" = "1" ] && return 0
-  issue=$("$_ifns_BACKEND_BIN" get "$n" 2>/dev/null) || return 0
+  # The issue itself could not be read (#462): its dependencies are unknown, so it waits.
+  if ! issue=$("$_ifns_BACKEND_BIN" get "$n" 2>/dev/null) || ! printf '%s' "$issue" | jq -e 'type == "object"' >/dev/null 2>&1; then
+    _ideps_say_unreadable "$n"
+    echo "#$n's own record (unreadable)"
+    return 1
+  fi
   deps=$(printf '%s' "$issue" | jq -c '[.]' | _ideps_body_deps 2>/dev/null | jq -r --arg k "$n" '.[$k] // [] | .[]' 2>/dev/null)
   parent=$(printf '%s' "$issue" | jq -r "$_IDEPS_JQ_DEFS"'parent_num // empty' 2>/dev/null)
   for d in $deps; do
@@ -342,7 +370,12 @@ issue_unmet_dependencies() {
   done
   case "$_ifns_BACKEND_BIN" in
     *issues-gh.sh)
-      native=$(_ideps_gh_blockers | jq -r --arg k "$n" '.[$k] // [] | .[]' 2>/dev/null)
+      local blockers
+      if ! blockers=$(_ideps_gh_blockers); then
+        waiting+=("GitHub blocked-by (unreadable)")
+        blockers='{}'
+      fi
+      native=$(printf '%s' "$blockers" | jq -r --arg k "$n" '.[$k] // [] | .[]' 2>/dev/null)
       for d in $native; do
         { [ "$d" = "$n" ] || [ "$d" = "$parent" ]; } && continue
         case " ${waiting[*]} " in *" #$d "*) continue ;; esac

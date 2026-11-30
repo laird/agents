@@ -37,6 +37,14 @@ once (Version Management in `docs/maintaining.md`).
 
 ### Fixed
 
+- Dependency checks fail closed (#462). An issue whose own record cannot be read
+  is not free to start (`issue_unmet_dependencies`, used by `claim-issue.sh`);
+  a GitHub blocked-by scan that fails (a rate limit, an outage) leaves every
+  open issue waiting, "waits on GitHub blocked-by (unreadable)", instead of
+  dropping every native blocker. A server without issue dependencies still
+  reads as no blockers. A failed final pass of the queue filter lists no issue
+  as ready instead of every one.
+
 - The merge train lists a READY whose dependency is still open (#458). It used
   to vanish: `issue_list --state open` is the claimable queue, which drops
   such an issue, so it had no queue row and no train planned it. The planner
@@ -47,6 +55,7 @@ once (Version Management in `docs/maintaining.md`).
   dependency holds the item, and a check that exits non-zero plans nothing.
   This also holds READYs listed under `readyStates: working`, which were never
   dependency-filtered. A `decomposed` parent is still left out of the listing.
+
 - The merge queue no longer takes a short READY listing as the whole queue
   (#452). Each ready state is listed twice, and again after a pause while two
   listings differ; when none agree the plan takes their union. Every item the
