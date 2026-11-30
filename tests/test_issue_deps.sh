@@ -303,7 +303,6 @@ NB=$(run_gh "out=\$(issue_list --state open); echo rc=\$? n=\${#out}")
 check "a failed blocked-by scan fails the open listing and lists nothing" "$NB" "rc=1 n=0"
 grep -q "blocked-by relationships could not be read" "$TMP/gh-batch-err" && ok "the failed scan is said" || bad "blockers stderr: $(cat "$TMP/gh-batch-err")"
 NB=$(run_gh "issue_any_claimable; echo rc=\$?")
-NB=$(run_gh "issue_any_claimable; echo rc=\$?")
 check "issue_any_claimable reports the failed listing as a backend error, not as work" "$NB" "rc=2"
 UNB=$(run_gh "issue_unmet_dependencies 11; echo rc=\$?")
 check "explicit dispatch waits on a failed blocked-by scan" "$UNB" "GitHub blocked-by (unreadable)
