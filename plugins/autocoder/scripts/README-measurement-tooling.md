@@ -141,6 +141,7 @@ landing-report.py [--since DATE | --week [DATE|last]] [--until DATE] [--bucket d
                   [--ci auto|off] [--ci-runs-cmd CMD] [--ci-workflow NAME ...] [--integration BRANCH]
                   [--issue-events PATH] [--merge-events PATH]
                   [--loop on|off] [--eval-results PATH] [--eval-decisions PATH]
+                  [--harness-track PATH] [--harness-repo DIR]
                   [--history ...]
 ```
 
@@ -216,11 +217,30 @@ which shows whether the loop ran this week and what it kept:
   `${AUTOCODER_EVAL_DECISIONS:-$XDG_STATE_HOME/autocoder/eval-decisions.jsonl}`, which
   `eval-decide.py` writes) whose `ts` is in the week, counted as accepted, rejected or inconclusive,
   each with the findings it names.
+- **Accepted changes** (#440): every change accepted in the week or the four weeks before it,
+  followed through four stages the line keeps apart. *Accepted* is the decision row. *Merged* is
+  the `merged` row `eval-track.py` wrote for the accepted sha, with the pull request and the commit
+  it landed as. *Deployed* is the first `deployed` row after the acceptance whose commit is the
+  merged one, or contains it in `--harness-repo` (default `$AUTOCODER_HARNESS_REPO`, else the
+  report's own checkout). *Observed* runs the analyst over the attempts started in the seven days
+  before the deployment and the seven after it (cut at the week's end), and gives the attempts
+  failing the decision's finding (`id`, or `id:key` for one key) out of the attempts eligible on
+  each side. A stage with no row says `not recorded`; a deployment with no attempt after it yet
+  says the after-count is not a result yet. The rows live in `--harness-track` (default
+  `${AUTOCODER_HARNESS_TRACK:-$XDG_STATE_HOME/autocoder/harness-track.jsonl}`):
+
+  ```
+  eval-track.py merged   --after SHA [--pr REF] [--sha MERGED_SHA] [--finding F] [--ts ISO]
+  eval-track.py deployed --sha SHA [--version V] [--ts ISO]
+  ```
+
+  Nothing infers them: the merged commit can differ from the evaluated one after a rebase, and
+  only the operator knows when a harness version went live where the workers run.
 
 A figure the report cannot read prints n/a with the reason, never 0: `n/a (trace tooling not
 installed)` when a trace script is not beside the report, `n/a (no eval results file)`, `n/a (no
 eval run in the week)` or `n/a (no eval decisions file)`. `--loop off` drops the block. The JSON
-carries it as `loop`, with `findings`, `evals` and `changes`; a figure that is n/a is
+carries it as `loop`, with `findings`, `evals`, `changes` and `tracked`; a figure that is n/a is
 `{"na": "<reason>"}`.
 
 **Landing to CI verdict.** The gate is not the last word on a landing: the integration branch's own

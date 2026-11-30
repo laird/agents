@@ -1263,3 +1263,119 @@ def test_week_page_shows_per_case_decision_evidence(tmp_path):
     result = report(*args, "--json", env=loop_env(tmp_path))
     evidence, = json.loads(result.stdout)["loop"]["changes"]["reject"]["case_outcomes"]
     assert evidence["cases"] == row["cases"]
+
+
+# ── accepted changes through deployment (#440) ──────────────────────────────
+TRACK = SCRIPTS / "eval-track.py"
+
+
+def track(ledger, *args):
+    r = subprocess.run([sys.executable, str(TRACK), *args, "--track", str(ledger)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def accepted(ts, finding, after, verdict="accept"):
+    return {**decision(ts, finding, verdict), "after": after}
+
+
+def tracked_lines(out):
+    lines = out.splitlines()
+    i = next(n for n, x in enumerate(lines) if x.startswith("  - Accepted changes"))
+    return lines[i], [x for x in lines[i + 1:] if x.startswith("    - ")]
+
+
+def test_eval_track_writes_merged_and_deployed_rows(tmp_path):
+    ledger = tmp_path / "t.jsonl"
+    m = track(ledger, "merged", "--after", "bbbb2222", "--pr", "#12", "--ts", "2026-11-19T01:02:03+01:00")
+    d = track(ledger, "deployed", "--sha", "cccc3333", "--version", "v9.1.0")
+    assert m == {"ts": "2026-11-19T00:02:03Z", "event": "merged", "after": "bbbb2222", "sha": "bbbb2222", "pr": "#12", "finding": None}
+    assert d["event"] == "deployed" and d["sha"] == "cccc3333" and d["version"] == "v9.1.0" and d["ts"].endswith("Z")
+    assert rows_of(ledger) == [m, d]
+    bad = subprocess.run([sys.executable, str(TRACK), "deployed", "--sha", "x", "--ts", "soon", "--track", str(ledger)], capture_output=True, text=True)
+    assert bad.returncode == 2 and len(rows_of(ledger)) == 2
+
+
+def test_week_page_follows_each_accepted_change_through_merge_deployment_and_observation(tmp_path):
+    decisions = jsonl(tmp_path / "d.jsonl", [
+        accepted("2026-11-18T12:00:00Z", "reclaimed", "bbbb2222"),
+        accepted("2026-11-19T12:00:00Z", "reclaimed", "bbbb2222"),          # the same change accepted again: one entry
+        accepted("2026-11-19T12:00:00Z", "red-base", "eeee5555"),
+        accepted("2026-11-19T13:00:00Z", "verdict-nudged", "ffff6666"),
+        accepted("2026-11-19T14:00:00Z", "claim-bounced", "9999aaaa", "reject"),   # not accepted: not followed
+        accepted("2026-10-01T12:00:00Z", "older", "77778888"),              # before the lookback
+        accepted("2026-11-24T12:00:00Z", "later", "66667777")])             # after the week
+    ledger = tmp_path / "t.jsonl"
+    track(ledger, "merged", "--after", "bbbb2222", "--pr", "#12", "--sha", "cccc3333", "--ts", "2026-11-19T00:00:00Z")
+    track(ledger, "merged", "--after", "eeee5555", "--ts", "2026-11-19T13:00:00Z")
+    track(ledger, "deployed", "--sha", "cccc3333", "--version", "v9.1.0", "--ts", "2026-11-20T20:00:00Z")
+    args = [*LOOP_LEDGERS, "--eval-decisions", str(decisions), "--harness-track", str(ledger)]
+    r = report(*args, env=loop_env(tmp_path))
+    assert r.returncode == 0, r.stderr
+    head, items = tracked_lines(r.stdout)
+    assert head == "  - Accepted changes (the week and the 4 weeks before it): 3"
+    assert items == [
+        "    - reclaimed (bbbb2222): accepted 2026-11-18 12:00Z; merged 2026-11-19 00:00Z via #12 as cccc3333; "
+        "deployed 2026-11-20 20:00Z as v9.1.0 (cccc3333); observed (attempts started within 7 days of the deployment): "
+        "before 1 failing of 11 attempts, after 4 failing of 12 attempts",
+        "    - red-base (eeee5555): accepted 2026-11-19 12:00Z; merged 2026-11-19 13:00Z (no pull request recorded) as eeee5555; "
+        "deployed: not recorded; observed: n/a (not deployed)",
+        "    - verdict-nudged (ffff6666): accepted 2026-11-19 13:00Z; merged: not recorded; deployed: not recorded; observed: n/a (not deployed)"]
+    tracked = json.loads(report(*args, "--json", env=loop_env(tmp_path)).stdout)["loop"]["tracked"]["changes"]
+    first = tracked[0]
+    assert first["merged"] == {"ts": "2026-11-19T00:00:00Z", "pr": "#12", "sha": "cccc3333"}
+    assert first["deployed"] == {"ts": "2026-11-20T20:00:00Z", "version": "v9.1.0", "sha": "cccc3333"}
+    assert first["observed"]["before"] == {"since": "2026-11-13T20:00:00Z", "until": "2026-11-20T20:00:00Z", "failures": 1, "eligible": 11}
+    assert first["observed"]["after"] == {"since": "2026-11-20T20:00:00Z", "until": "2026-11-23T00:00:00Z", "failures": 4, "eligible": 12}
+    assert [c["merged"] for c in tracked[1:]] == [{"ts": "2026-11-19T13:00:00Z", "pr": None, "sha": "eeee5555"}, None]
+    assert all(c["deployed"] is None and c["observed"] is None for c in tracked[1:])
+
+
+def test_week_page_finding_key_narrows_the_observed_failure(tmp_path):
+    decisions = jsonl(tmp_path / "d.jsonl", [accepted("2026-11-18T12:00:00Z", "gate-red-suite:tests/test_y.sh", "bbbb2222")])
+    ledger = tmp_path / "t.jsonl"
+    track(ledger, "deployed", "--sha", "bbbb2222", "--ts", "2026-11-20T15:30:00Z")   # the evaluated sha itself, no merge row
+    out = report(*LOOP_LEDGERS, "--eval-decisions", str(decisions), "--harness-track", str(ledger), env=loop_env(tmp_path)).stdout
+    _, (item,) = tracked_lines(out)
+    # test_y.sh's red is the 17:00 attempt, after the deployment; test_x.sh's (11:00) is a different key
+    assert "merged: not recorded; deployed 2026-11-20 15:30Z as an unnamed version (bbbb2222)" in item
+    assert item.endswith("before 0 failing of 6 attempts, after 1 failing of 17 attempts")
+
+
+def test_week_page_a_deployment_before_any_attempt_is_not_a_result_yet(tmp_path):
+    decisions = jsonl(tmp_path / "d.jsonl", [accepted("2026-11-18T12:00:00Z", "reclaimed", "bbbb2222")])
+    ledger = tmp_path / "t.jsonl"
+    track(ledger, "deployed", "--sha", "bbbb2222", "--ts", "2026-11-22T23:00:00Z")
+    _, (item,) = tracked_lines(report(*LOOP_LEDGERS, "--eval-decisions", str(decisions), "--harness-track", str(ledger), env=loop_env(tmp_path)).stdout)
+    assert item.endswith("after: no attempt observed, so the after-count is not a result yet")
+
+
+def test_week_page_a_deployment_counts_when_the_harness_history_contains_the_merge(tmp_path):
+    repo = tmp_path / "harness"
+    repo.mkdir()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=env)
+    shas = []
+    for n in range(2):
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", f"c{n}"], check=True, env=env)
+        shas.append(subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, capture_output=True, text=True, env=env).stdout.strip())
+    decisions = jsonl(tmp_path / "d.jsonl", [accepted("2026-11-18T12:00:00Z", "reclaimed", "bbbb2222")])
+    ledger = tmp_path / "t.jsonl"
+    track(ledger, "merged", "--after", "bbbb2222", "--sha", shas[0], "--ts", "2026-11-19T00:00:00Z")
+    track(ledger, "deployed", "--sha", shas[1], "--version", "v2", "--ts", "2026-11-20T20:00:00Z")
+    args = [*LOOP_LEDGERS, "--eval-decisions", str(decisions), "--harness-track", str(ledger)]
+    _, (item,) = tracked_lines(report(*args, "--harness-repo", str(repo), env=loop_env(tmp_path)).stdout)
+    assert f"deployed 2026-11-20 20:00Z as v2 ({shas[1][:10]})" in item
+    _, (item,) = tracked_lines(report(*args, "--harness-repo", str(tmp_path / "nowhere"), env=loop_env(tmp_path)).stdout)
+    assert "deployed: not recorded" in item
+
+
+def test_week_page_says_na_when_nothing_was_accepted_or_there_is_no_track(tmp_path):
+    out = report(*LOOP_LEDGERS, "--eval-decisions", str(tmp_path / "none.jsonl"), env=loop_env(tmp_path)).stdout
+    assert tracked_lines(out)[0] == "  - Accepted changes: n/a (no eval decisions file)"
+    decisions = jsonl(tmp_path / "d.jsonl", [accepted("2026-11-18T12:00:00Z", "reclaimed", "bbbb2222", "reject")])
+    out = report(*LOOP_LEDGERS, "--eval-decisions", str(decisions), env=loop_env(tmp_path)).stdout
+    assert tracked_lines(out)[0] == "  - Accepted changes: n/a (no change accepted in the week or the 4 weeks before it)"
+    decisions = jsonl(tmp_path / "d2.jsonl", [accepted("2026-11-18T12:00:00Z", "reclaimed", "bbbb2222")])
+    out = report(*LOOP_LEDGERS, "--eval-decisions", str(decisions), "--harness-track", str(tmp_path / "no-track.jsonl"), env=loop_env(tmp_path)).stdout
+    assert tracked_lines(out)[1] == ["    - reclaimed (bbbb2222): accepted 2026-11-18 12:00Z; merged: not recorded; deployed: not recorded; observed: n/a (not deployed)"]

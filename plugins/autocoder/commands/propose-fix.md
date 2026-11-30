@@ -259,7 +259,16 @@ Print: the finding, the change in one sentence with the files, the baseline and 
 for dev, the held-out counts for both shas, what each side's runs and the proposal spent (the
 `spent:` lines eval-decide printed, a figure not measured said so), the verdict with its reason, and the pull request
 URL when accepted. Then remove the worktree unless the proposal was accepted and its branch is
-still needed:
+still needed. When the pull request of an accepted change merges, and again when a harness version
+that carries it goes live, record it, so the week page can follow the change to the failure it
+targets (#440):
+
+```bash
+python3 "$SCRIPT_DIR/eval-track.py" merged --after "$AFTER" --pr "<pull request>" --sha "<merged commit>" --finding "$FINDING"
+python3 "$SCRIPT_DIR/eval-track.py" deployed --sha "<harness commit now running>" --version "<version>"
+```
+
+To remove the worktree:
 
 ```bash
 git -C "$HARNESS" worktree remove --force "$WT"
@@ -275,6 +284,7 @@ git -C "$HARNESS" worktree remove --force "$WT"
 | Results and decisions | `${AUTOCODER_EVAL_RESULTS:-$XDG_STATE_HOME/autocoder/eval-results.jsonl}`, `${AUTOCODER_EVAL_DECISIONS:-$XDG_STATE_HOME/autocoder/eval-decisions.jsonl}` |
 | Rejected candidates' patches | `${AUTOCODER_EVAL_ARCHIVE:-$XDG_STATE_HOME/autocoder/eval-rejected}` |
 | Proposal cost (`eval-decide.py --proposal-*`) | elapsed always; `PROPOSAL_COST`, `PROPOSAL_TOKENS`, `PROPOSAL_TOOL_CALLS` when the runtime reports them, else recorded as not measured |
+| Merges and deployments of accepted changes | `${AUTOCODER_HARNESS_TRACK:-$XDG_STATE_HOME/autocoder/harness-track.jsonl}` |
 | Confirmation suite, results and verdicts | `${AUTOCODER_EVAL_CONFIRM:-$XDG_STATE_HOME/autocoder/eval-confirm}`, `…/eval-confirm-results.jsonl`, `…/eval-confirmations.jsonl` |
 
 The accept rule and the week page that counts these decisions: `scripts/README-measurement-tooling.md`

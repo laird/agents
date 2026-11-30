@@ -10,6 +10,7 @@ merge-events.jsonl, so a project can reproduce its baseline.
                     [--log PATH] [--json] [--repo DIR] [--repo-id ID | --all-repos] [--train-gate-issue N]
                     [--ci auto|off] [--ci-runs-cmd CMD] [--ci-workflow NAME ...] [--integration BRANCH]
                     [--issue-events PATH] [--merge-events PATH] [--loop on|off] [--eval-results PATH] [--eval-decisions PATH]
+                    [--harness-track PATH] [--harness-repo DIR]
                     [--history [--integration BRANCH]
                                [--batch-subject-regex RE] [--skip-subject-regex RE] [--ready-regex RE] [--claim-regex RE]
                                [--rules JSON] [--export-rows PATH] [--limit N]]
@@ -54,7 +55,13 @@ numbers" ends with three figures. Findings: trace-build.py over the same ledgers
 --json: the finding classes, the traces they cover and the top three. Evals: the rows of `--eval-results`
 (the eval runner's) dated in the week, per split, passes of runs over distinct cases. Changes: the rows of
 `--eval-decisions` (eval-decide.py's) dated in the week, accepted, rejected and inconclusive, each with
-the findings it names. A missing script or file reads n/a, never 0; `--loop off` drops the block.
+the findings it names. Accepted changes (#440): each change accepted in the week or the four weeks
+before it, through four stages kept apart: accepted (the decision), merged (eval-track.py's `merged` row
+for its sha, with the pull request), deployed (the first `deployed` row after the acceptance whose commit
+is, or in `--harness-repo` contains, the merged commit) and observed (the target finding's failing
+attempts, and the attempts eligible, in the seven days before the deployment and the seven after, cut at
+the week's end). A stage with no row says "not recorded".
+A missing script or file reads n/a, never 0; `--loop off` drops the block.
 
 LANDING TO CI VERDICT. The gate is not the last word on a landing: the integration branch's own CI
 runs on the landed commit, and when its runners queue, a red surfaces hours after the landing while
@@ -1121,12 +1128,12 @@ SPLIT_LABELS = (("dev", "dev"), ("heldout", "held-out"))
 DECISIONS = ("accept", "reject", "inconclusive")
 
 
-def loop_findings(ledgers, since, until, repo_id):
-    """The analyst's findings over the week's attempts: {classes, traces (covered), corpus, top: [{id, key, count}]},
-    or {na: reason} when the trace tooling is missing or fails."""
+def analyst_report(ledgers, since, until, repo_id):
+    """analyze-traces.py --json over trace-build.py's traces of the attempts started in [since, until):
+    (report, None), or (None, reason) when the trace tooling is missing or fails."""
     build, analyst = HERE / "trace-build.py", HERE / "analyze-traces.py"
     if not build.is_file() or not analyst.is_file():
-        return {"na": "trace tooling not installed"}
+        return None, "trace tooling not installed"
     with tempfile.TemporaryDirectory() as tmp:
         traces = Path(tmp) / "traces.jsonl"
         steps = (("trace-build", [build, *(x for name, path in ledgers.items() for x in (f"--{name}", path)),
@@ -1135,18 +1142,27 @@ def loop_findings(ledgers, since, until, repo_id):
         for name, argv in steps:
             r = subprocess.run([sys.executable, *map(str, argv)], capture_output=True, text=True)
             if r.returncode != 0:
-                return {"na": f"{name} failed: " + (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1][:200]}
+                return None, f"{name} failed: " + (r.stderr.strip().splitlines() or [f"exit {r.returncode}"])[-1][:200]
     try:
         report = json.loads(r.stdout)
     except json.JSONDecodeError:
-        return {"na": "analyze-traces printed no JSON"}
+        return None, "analyze-traces printed no JSON"
+    return (report, None) if isinstance(report, dict) else (None, "analyze-traces printed no JSON")
+
+
+def loop_findings(ledgers, since, until, repo_id):
+    """The analyst's findings over the week's attempts: {classes, traces (covered), corpus, top: [{id, key, count}]},
+    or {na: reason} when the trace tooling is missing or fails."""
+    report, na = analyst_report(ledgers, since, until, repo_id)
+    if report is None:
+        return {"na": na}
     findings = report.get("findings") or []
     return {"classes": len(findings), "traces": len({t for f in findings for t in f.get("traces") or []}),
             "corpus": report.get("corpus"), "top": [{"id": f["id"], "key": f.get("key"), "count": f["count"]} for f in findings[:3]]}
 
 
-def week_rows(path, since, until):
-    """The JSON rows of `path` whose `ts` is in [since, until), or None when the file is missing."""
+def dated_rows(path):
+    """(ts, row) for every JSON object line of `path` with a parseable `ts`, or None when the file is missing."""
     if not Path(path).is_file():
         return None
     rows = []
@@ -1156,9 +1172,19 @@ def week_rows(path, since, until):
         except json.JSONDecodeError:
             continue
         t = parse_ts(r.get("ts")) if isinstance(r, dict) else None
-        if t and since <= t < until:
-            rows.append(r)
+        if t:
+            rows.append((t, r))
     return rows
+
+
+def week_rows(path, since, until):
+    """The JSON rows of `path` whose `ts` is in [since, until), or None when the file is missing."""
+    rows = dated_rows(path)
+    return None if rows is None else [r for t, r in rows if since <= t < until]
+
+
+def decision_of(r):
+    return r.get("decision") if r.get("decision") in DECISIONS else ("accept" if r.get("accepted") is True else "reject")
 
 
 def loop_evals(path, since, until):
@@ -1200,7 +1226,7 @@ def loop_changes(path, since, until):
         return {"na": "no eval decisions file"}
     out = {d: {"n": 0, "findings": []} for d in DECISIONS}
     for r in rows:
-        d = r.get("decision") if r.get("decision") in DECISIONS else ("accept" if r.get("accepted") is True else "reject")
+        d = decision_of(r)
         out[d]["n"] += 1
         cases = decision_cases(r.get("cases"))
         if cases:
@@ -1214,6 +1240,111 @@ def loop_changes(path, since, until):
             })
         if r.get("finding") and r["finding"] not in out[d]["findings"]:
             out[d]["findings"].append(r["finding"])
+    return out
+
+
+# An accepted change, followed through merge and deployment to the failure it targets (#440).
+TRACK_LOOKBACK_WEEKS = 4
+OBSERVE_WINDOW = timedelta(days=7)
+
+
+def same_sha(a, b):
+    """One sha names the other: equal, or one a prefix (of at least 7 characters) of the other."""
+    a, b = str(a or "").lower(), str(b or "").lower()
+    return min(len(a), len(b)) >= 7 and (a.startswith(b) or b.startswith(a))
+
+
+def git_contains(repo, ancestor, descendant):
+    """True when the harness checkout `repo` has `ancestor` in `descendant`'s history; False when it can tell it does not."""
+    if not repo:
+        return False
+    r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", str(ancestor), str(descendant)],
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def finding_matches(target, f):
+    """A decision's finding (`id` or `id:key`) names this analyst finding."""
+    fid, sep, key = str(target or "").partition(":")
+    return f.get("id") == fid and (not sep or str(f.get("key")) == key)
+
+
+def observe(finding, ledgers, deployed, until, repo_id):
+    """The target failure in the attempts started in the OBSERVE_WINDOW before the deployment and in the one after
+    it (cut at the report's end): {before|after: {since, until, failures, eligible}}, or {na: reason}."""
+    out = {}
+    for side, lo, hi in (("before", deployed - OBSERVE_WINDOW, deployed), ("after", deployed, min(deployed + OBSERVE_WINDOW, until))):
+        report, na = analyst_report(ledgers, lo, hi, repo_id)
+        if report is None:
+            return {"na": na}
+        failed = {t for f in report.get("findings") or [] if finding_matches(finding, f) for t in f.get("traces") or []}
+        out[side] = {"since": iso(lo), "until": iso(hi), "failures": len(failed),
+                     "eligible": (report.get("corpus") or 0) - (report.get("ticks") or 0)}
+    return out
+
+
+def loop_tracked(decisions_path, track_path, ledgers, since, until, repo_id, harness_repo):
+    """Every change accepted in the week or the TRACK_LOOKBACK_WEEKS before it, with the stages it reached:
+    {changes: [{finding, after, accepted, merged, deployed, observed}]}, a stage not recorded being None; or {na: reason}."""
+    rows = dated_rows(decisions_path)
+    if rows is None:
+        return {"na": "no eval decisions file"}
+    start = since - timedelta(weeks=TRACK_LOOKBACK_WEEKS)
+    accepted = {}
+    for t, r in rows:
+        if decision_of(r) == "accept" and start <= t < until:
+            key = (r.get("finding"), str(r.get("after") or ""))
+            if key not in accepted or t < accepted[key]:
+                accepted[key] = t
+    if not accepted:
+        return {"na": f"no change accepted in the week or the {TRACK_LOOKBACK_WEEKS} weeks before it"}
+    track = [(t, r) for t, r in (dated_rows(track_path) or []) if t < until]
+    merges = sorted(((t, r) for t, r in track if r.get("event") == "merged"), key=lambda x: x[0])
+    deploys = sorted(((t, r) for t, r in track if r.get("event") == "deployed" and r.get("sha")), key=lambda x: x[0])
+    out = []
+    for (finding, after), t in sorted(accepted.items(), key=lambda kv: kv[1]):
+        item = {"finding": finding, "after": after or None, "accepted": iso(t), "merged": None, "deployed": None, "observed": None}
+        merged = next(((mt, mr) for mt, mr in merges if after and same_sha(mr.get("after"), after)), None)
+        if merged:
+            item["merged"] = {"ts": iso(merged[0]), "pr": merged[1].get("pr"), "sha": merged[1].get("sha") or merged[1].get("after")}
+        shas = [x for x in ((item["merged"] or {}).get("sha"), after) if x]
+        deployed = next(((dt, dr) for dt, dr in deploys if dt >= t
+                         and any(same_sha(dr["sha"], x) or git_contains(harness_repo, x, dr["sha"]) for x in shas)), None)
+        if deployed:
+            item["deployed"] = {"ts": iso(deployed[0]), "version": deployed[1].get("version"), "sha": deployed[1]["sha"]}
+            item["observed"] = observe(finding, ledgers, deployed[0], until, repo_id)
+        out.append(item)
+    return {"changes": out}
+
+
+def short_ts(s):
+    return s[:16].replace("T", " ") + "Z" if s else "n/a"
+
+
+def tracked_text(tr):
+    if "na" in tr:
+        return [f"  - Accepted changes: n/a ({tr['na']})"]
+    out = [f"  - Accepted changes (the week and the {TRACK_LOOKBACK_WEEKS} weeks before it): {len(tr['changes'])}"]
+    for c in tr["changes"]:
+        stages = [f"accepted {short_ts(c['accepted'])}"]
+        m, d, o = c["merged"], c["deployed"], c["observed"]
+        stages.append("merged: not recorded" if m is None else
+                      f"merged {short_ts(m['ts'])}" + (f" via {m['pr']}" if m.get("pr") else " (no pull request recorded)") + f" as {str(m['sha'])[:10]}")
+        stages.append("deployed: not recorded" if d is None else
+                      f"deployed {short_ts(d['ts'])} as " + (d["version"] or "an unnamed version") + f" ({str(d['sha'])[:10]})")
+        if o is None:
+            stages.append("observed: n/a (not deployed)")
+        elif "na" in o:
+            stages.append(f"observed: n/a ({o['na']})")
+        else:
+            sides = []
+            for side in ("before", "after"):
+                x = o[side]
+                sides.append(f"{side} {x['failures']} failing of {x['eligible']} attempts" if x["eligible"]
+                             else f"{side}: no attempt observed")
+            stages.append(f"observed (attempts started within {OBSERVE_WINDOW.days} days of the deployment): " + ", ".join(sides)
+                          + ("" if o["after"]["eligible"] else ", so the after-count is not a result yet"))
+        out.append(f"    - {c['finding'] or 'Unnamed finding'} ({str(c['after'] or 'no sha')[:10]}): " + "; ".join(stages))
     return out
 
 
@@ -1334,6 +1465,8 @@ def render_week(a):
     if "loop" in a:
         out += ["- Self-improvement loop:", "  - Findings: " + findings_text(a["loop"]["findings"]),
                 "  - Evals: " + evals_text(a["loop"]["evals"]), "  - Changes: " + changes_text(a["loop"]["changes"])]
+        if "tracked" in a["loop"]:
+            out += tracked_text(a["loop"]["tracked"])
     out.append("- Hotfix READY to landed (the lane's lead time): " + hotfix_text(a))
     return out + [""]
 
@@ -1618,6 +1751,9 @@ def main(argv=None):
     p.add_argument("--loop", choices=("on", "off"), default="on", help="--week: the self-improvement loop's figures (findings, evals, changes)")
     p.add_argument("--eval-results", default=state_file("AUTOCODER_EVAL_RESULTS", "eval-results.jsonl"), help="the eval runner's result rows")
     p.add_argument("--eval-decisions", default=state_file("AUTOCODER_EVAL_DECISIONS", "eval-decisions.jsonl"), help="eval-decide.py's decision rows")
+    p.add_argument("--harness-track", default=state_file("AUTOCODER_HARNESS_TRACK", "harness-track.jsonl"), help="eval-track.py's merged and deployed rows")
+    p.add_argument("--harness-repo", default=os.environ.get("AUTOCODER_HARNESS_REPO") or str(HERE),
+                   help="the harness checkout that tells whether a deployed commit contains a merged one")
     p.add_argument("--issue-events", default=state_file("AUTOCODER_ISSUE_EVENTS", "issue-events.jsonl"),
                    help="the lifecycle ledger (issue-events-lib.sh): its `claimed` events name the worker, for the worker idle gap; its `verdict` and `verdict-nudged` events (worker-verdict-watchdog.sh, #7134) for the idle time after a verdict")
     p.add_argument("--hotfix-label", default="hotfix", help="the tracker label that marks a hotfix landing (beside a lifecycle `landed` event from a hotfix/ branch); empty: the branch alone")
@@ -1718,7 +1854,9 @@ def main(argv=None):
                        "merge-events": a.merge_events or state_file("AUTOCODER_MERGE_EVENTS", "merge-events.jsonl")}
             res["loop"] = {"findings": loop_findings(ledgers, since, until, None if a.all_repos else (a.repo_id or row_repo)),
                            "evals": loop_evals(a.eval_results, since, until),
-                           "changes": loop_changes(a.eval_decisions, since, until)}
+                           "changes": loop_changes(a.eval_decisions, since, until),
+                           "tracked": loop_tracked(a.eval_decisions, a.harness_track, ledgers, since, until,
+                                                   None if a.all_repos else (a.repo_id or row_repo), a.harness_repo)}
     sys.stdout.write(json.dumps(res, indent=1) + "\n" if a.json else render(res, week=week, batches=a.batches))
     return 0
 

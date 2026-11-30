@@ -8,6 +8,16 @@ once (Version Management in `docs/maintaining.md`).
 
 ### Added
 
+- The weekly landing report follows each accepted self-improvement change
+  through merge and deployment to the failure it targets (#440). The new
+  `eval-track.py` records a `merged` row (the pull request and the commit the
+  accepted sha landed as) and a `deployed` row (the harness commit and version
+  that went live). The week page lists every change accepted in the week or the
+  four weeks before it, with its acceptance, merge, deployment and observed
+  results kept apart. The observed results are the target finding's failing
+  attempts out of the attempts eligible in the seven days either side of the
+  deployment. A stage with no row says "not recorded".
+
 - `eval-benchmark.py` compares the self-improvement loop with the fixed
   harness and an equal-budget retry baseline (#437). It reads one
   `--comparison` from the eval ledgers, holds worker, cases, grader and

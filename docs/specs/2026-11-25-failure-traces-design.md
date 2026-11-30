@@ -377,6 +377,11 @@ stale start comment (`age_s: 600`) with
   distinct cases (`dev 12/16 passing over 4 cases; held-out 5/8 over 2`), `n/a` when no row.
 - **Changes**: rows of `eval-decisions.jsonl` in the week: accepted, rejected, inconclusive, each
   with the findings they name.
+- **Accepted changes** (#440): each change accepted in the week or the four weeks before it, as
+  four stages: accepted, merged (an `eval-track.py merged` row: pull request and landed commit),
+  deployed (an `eval-track.py deployed` row whose commit contains the merged one) and observed (the
+  finding's failing attempts out of the eligible attempts in the seven days either side of the
+  deployment). A stage with no row says `not recorded`.
 
 The paths follow the writers' defaults and environment overrides (`AUTOCODER_TRACES`,
 `AUTOCODER_EVAL_RESULTS`, `AUTOCODER_EVAL_DECISIONS`), with `--eval-results` and `--eval-decisions`
