@@ -139,6 +139,8 @@ cat > "$STUB/npm" <<EOF
 #!/bin/bash
 echo "npm \$*" >> "$LOG"
 [ -n "\${NPM_ERROR:-}" ] && { echo '{"error":{"code":"E401","summary":"Unable to authenticate, need: Basic realm"}}'; exit 1; }
+[ -n "\${NPM_CREDERR:-}" ] && { echo '{"error":{"code":"E403","summary":"403 Forbidden - GET https://bob:hunter2@reg.example.test/-/npm/v1/security/audits"}}'; exit 1; }
+[ -n "\${NPM_BLANK:-}" ] && { printf '\\n  \\n'; exit 0; }
 [ -n "\${NPM_ODD:-}" ] && { echo '{"auditReportVersion":3,"something":{}}'; exit 0; }
 cat "$FIX/npm.json"; exit 1
 EOF
@@ -304,6 +306,10 @@ check "no output: skipped with the scanner's stderr as the reason" 'printf "%s" 
 
 NPM_ERROR=1 run "$R" --sources npm-audit
 check "an npm --json error object is a skip with its code, not a clean scan" '[ "$RC" -eq 0 ] && [ -z "$OUT" ] && printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: E401 Unable to authenticate"'
+NPM_CREDERR=1 run "$R" --sources npm-audit
+check "credentials in an npm error summary are redacted too" '! printf "%s" "$ERR" | grep -q "hunter2" && printf "%s" "$ERR" | grep -q "https://\\*\\*\\*@reg.example.test"'
+NPM_BLANK=1 run "$R" --sources npm-audit
+check "whitespace-only output is a skip, not a clean scan" 'printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: no output"'
 NPM_ODD=1 run "$R" --sources npm-audit
 check "an audit report of an unknown shape is a skip, not a clean scan" 'printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: no audit report"'
 OSV_CRED=1 run "$R" --sources osv-scanner

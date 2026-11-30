@@ -213,7 +213,10 @@ ECOSYSTEMS = {"rust": "cargo", "crates.io": "cargo", "cargo": "cargo",
               "nuget": "nuget", "composer": "composer", "packagist": "composer"}
 GHSA = re.compile(r"GHSA(-[0-9a-z]{4}){3}", re.I)
 
+CRED = re.compile(r"://[^/@\s]*@")
+
 def skip(src, why):
+    why = CRED.sub("://***@", str(why))[:200]  # a scanner's own error text may hold a URL with credentials
     print(f"autocoder-security: skip {src}: {why}", file=sys.stderr)
 
 def documents(path):
@@ -421,7 +424,7 @@ def govulncheck(docs):
 
 def osv_scanner(docs):
     for d in docs:
-        if not isinstance(d, dict) or not isinstance(d.get("results", []), list):
+        if not isinstance(d, dict) or not isinstance(d.get("results") or [], list):
             raise Unrecognised("no scan report")
         for res in ((d or {}).get("results") or []):
             for p in res.get("packages") or []:
@@ -448,6 +451,9 @@ for path in sorted(glob.glob(os.path.join(work, "*.json"))):
         docs = documents(path)
     except ValueError:
         skip(src, "output is not JSON")
+        continue
+    if not docs:  # whitespace only: no report, so not a clean scan either
+        skip(src, "no output")
         continue
     try:
         MAPPERS[src](docs)
