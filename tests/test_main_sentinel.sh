@@ -324,7 +324,7 @@ OUT=$(sentinel_default --report-only); RC=$?
 check "explicit --report-only: same tip is idle, nothing filed twice" '[ "$RC" -eq 0 ] && grep -q idle <<< "$OUT" && [ "$(grep -l "test-failure" "$ISSUES"/open/*.md | wc -l)" -eq 1 ]'
 check "the default never pushed to main" '[ "$(pushes_to main)" -eq "$MAIN_PUSHES" ]'
 
-echo "── 13. prune keeps a parked issue's tip ref (#466) ──"
+echo "── 11p. prune keeps a parked issue's tip ref (#466) ──"
 fixture prunes
 sentinel >/dev/null
 make_issue 61
