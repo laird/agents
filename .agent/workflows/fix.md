@@ -994,7 +994,7 @@ Before attempting to work on an issue, assess whether it can be handled autonomo
 | `future` | Idea for future consideration, not ready for implementation | "Expose data via MCP server", research spikes, long-term ideas |
 | `decomposed` | Complex issue broken into sub-tasks (automatically applied, not blocking) | Parent issue tracking sub-task completion |
 | `subtask` | Part of a larger decomposed issue (informational, not blocking) | Individual actionable task from decomposition |
-| `awaiting-integration` | Applied automatically when a PR is opened in `pr` merge mode. Suppresses the issue from the claimable queue so the loop does not redo finished work while review is pending. Not a human-judgement gate, so `/review-blocked` ignores it. | Merging the PR closes the issue and retires the label. If a PR is closed **without** merging, remove the label by hand (`gh issue edit <n> --remove-label awaiting-integration`) or the issue stays invisible to the loop. |
+| `awaiting-integration` | Applied automatically when a PR is opened in `pr` merge mode. Suppresses the issue from the claimable queue so the loop does not redo finished work while review is pending. Not a human-judgement gate, so `/review-blocked` ignores it. | Merging the PR closes the issue and retires the label. If a PR is closed **without** merging, the label stays and the issue is invisible to the loop: `reconcile-issue-labels.sh` lists every open issue whose label nothing is waiting on any more (no open PR, no merge job, nothing landed), and `--apply` removes it. |
 
 ### Detection Process
 

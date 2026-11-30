@@ -638,6 +638,25 @@ and an issue left open from before no longer switches landing. `revert-breaker.s
 --active` exits 0 and prints the open issue's number, or exits 1 when none is open or
 the breaker is off.
 
+## Stale `awaiting-integration`: `reconcile-issue-labels.sh` (#79)
+
+`awaiting-integration` keeps an open issue out of the claimable queue while its work waits
+on an open PR, a merge job, or a landed commit the sentinel will close. Nothing removes the
+label when that wait ends and the issue stays open, most often a PR closed without
+merging, so the issue drops out of every worker's queue. `reconcile-issue-labels.sh` lists
+each open issue with the label and says whether it can lose it. Removal needs all of: no
+`working` or `merging` label, no open PR naming the issue (head branch `issue-<N>` or
+`hotfix/<N>`, `#<N>` in the title, or a closing keyword in the body), no merge job recorded
+on this host (a live one, or a dead one with no exit code, keeps the label), nothing landed
+(no `refs/autocoder/tips/<integration>/<sha>-<N>` and no `#<N>:` commit on the integration
+branch), and no revert-breaker "pushed for review" park. Anything it cannot read keeps the
+label: an unreadable issue list, PR list, remote or integration branch stops the run with
+exit 1 and no changes.
+
+It is a dry run by default. `--apply` comments on each issue and then removes the label.
+Only the GitHub backend has PRs to observe; other backends exit 0 without changes. Merge
+jobs are visible only on the host that launched them, so run it where the merge jobs run.
+
 ## Issue lifecycle: `issue-events.jsonl` (#190)
 
 The verbs that move an issue through its life append one JSON line each, at the moment
