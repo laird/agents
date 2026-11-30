@@ -8,6 +8,13 @@ once (Version Management in `docs/maintaining.md`).
 
 ### Added
 
+- Crew/fleet handoff for decomposed issues (#148). Decomposition posts a
+  **Parent design note** on the parent (shared decisions, interfaces,
+  conventions) before creating sub-tasks. The sub-task template links to it
+  and gains an `## Interfaces / constraints from siblings` section. `/fix`
+  tells a sub-task worker to start from both, and to raise
+  `needs-clarification` naming the conflict when the spec and the code
+  disagree, instead of improvising.
 - The weekly landing report follows each accepted self-improvement change
   through merge and deployment to the failure it targets (#440). The new
   `eval-track.py` records a `merged` row (the pull request and the commit the

@@ -30,7 +30,29 @@ if [ "$SUPERPOWERS_AVAILABLE" = "true" ] || [ "$THOROUGH_SKILLS_AVAILABLE" = "tr
   # every other sub-task so they can run in parallel worktrees without merge conflicts,
   # (c) be independently testable. List any sub-tasks that must run after another
   # (sequential dependencies). For each, provide: title, description, files affected,
-  # acceptance criteria, priority, and dependencies."
+  # the interfaces it shares with siblings (what it provides, what it consumes),
+  # acceptance criteria, priority, and dependencies. Also list the decisions every
+  # sub-task must share: names, data formats, contracts, conventions."
+
+  # Parent design note (#148): the decisions every sub-task shares, written ONCE,
+  # on the parent, before any sub-task exists. Each sub-task links to it, so sibling
+  # workers start from the same interfaces instead of re-deriving them separately.
+  # Freeform markdown; keep it short (what is decided, not how to implement it).
+  issue_comment "$ISSUE_NUM" --body "📐 **Parent design note**
+
+Shared decisions for every sub-task of #${ISSUE_NUM}. A sub-task worker starts from
+this note and its own spec; when the code disagrees with either, the worker raises
+\`needs-clarification\` on its sub-task instead of improvising.
+
+## Decisions
+[The cross-cutting choices: the approach, and the alternatives ruled out]
+
+## Interfaces
+[Each interface between sub-tasks: its name, signature or format, and which
+sub-task provides it and which consume it]
+
+## Conventions
+[Naming, file layout, error handling, test placement, anything siblings must match]"
 
   # After decomposition analysis is complete, create GitHub issues for each sub-task
   # Store sub-task numbers for linking
@@ -55,6 +77,15 @@ with the files listed in sibling sub-tasks unless those sub-tasks have a sequent
 dependency (listed below). Overlapping file lists = merge conflict in the worktree swarm.]
 
 Touches: [comma-separated files, directories (trailing /) or globs from the list above]
+
+## Parent design note
+Start from the **Parent design note** comment on #${ISSUE_NUM}: it holds the decisions,
+interfaces and conventions every sibling shares.
+
+## Interfaces / constraints from siblings
+[What this sub-task provides to siblings (names, signatures, formats) and what it
+consumes from them, with the sibling that owns each. Copy each interface exactly as
+the parent design note states it. "None" if this sub-task stands alone.]
 
 ## Acceptance Criteria
 - [ ] Criterion 1
