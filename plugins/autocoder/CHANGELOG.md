@@ -60,6 +60,11 @@ once (Version Management in `docs/maintaining.md`).
 
 ### Fixed
 
+- `tests/test_reboot_boot.sh` passes when run on its own on a host with
+  autocoder installed for Grok (#463). The shim's fallback case found the
+  real `~/.grok/installed-plugins` copy of `reboot-recover.sh` and ran it; the
+  test now points `AUTOCODER_GROK_PLUGINS` at an empty directory.
+
 - Dependency checks fail closed (#462). An issue whose own record cannot be read
   is not free to start (`issue_unmet_dependencies`, used by `claim-issue.sh`);
   a GitHub blocked-by scan that fails (a rate limit, an outage, a failed
