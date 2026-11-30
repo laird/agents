@@ -609,7 +609,7 @@ class Cycle:
                 self.plan_dropped_event(i, r["state"] if r else "missing", r["note"] if r else "not in the plan's listing and no row", cycle, previous_cycle)
                 dropped.append(i)
         for i, r in by.items():
-            if r["state"] in (*T.SKIP_ROW_STATES, "held") and i not in dropped:
+            if r["state"] in (*T.SKIP_ROW_STATES, "held", "dep-held") and i not in dropped:
                 self.plan_dropped_event(i, r["state"], r["note"], cycle, previous_cycle)
                 dropped.append(i)
         return dropped
@@ -764,6 +764,8 @@ class Cycle:
           conflict         the tip conflicts with the integration branch before any train (the merge-tree
                            prefilter); never planned at that tip; a rebased tip is judged, and told, afresh
           followed         a rebased or fast-forwarded tip was taken in the named sha's place (same patches)
+        `held` (a red master) and `dep-held` (an open dependency, #458) are told once per tip and red or
+        dependency set.
         The queue state keeps the first four out of the plan; the record only stops a second comment."""
         for r in rows:
             issue, tip = r["issue"], r["tip"]
@@ -791,6 +793,11 @@ class Cycle:
                 self.say.say(issue, f"held: red master {', '.join('#' + str(n) for n in r.get('red') or [])}: `{r['branch']}` @ `{tip}` {r['note']}.")
                 self.state.tell(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip)
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is held: told once, not planned while the red is open")
+            elif r["state"] == "dep-held" and not self.state.told(f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}", issue, tip):
+                # #458: once per tip AND dependency set, like `held`: a READY with an open dependency is listed, never planned.
+                self.say.say(issue, f"held: `{r['branch']}` @ `{tip}` {r['note']}.")
+                self.state.tell(f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}", issue, tip)
+                self.log(f"#{issue} ({r['branch']} @ {tip}) is dep-held: told once, not planned while its dependency is open")
             elif r.get("followed") and not self.state.told("followed-tip", issue, tip):
                 self.say.say(issue, f"`{r['branch']}`: {r['followed']}. No new READY is needed for a rebase or fast-forward of the same work.")
                 self.state.tell("followed-tip", issue, tip)

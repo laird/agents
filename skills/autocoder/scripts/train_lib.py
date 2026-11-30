@@ -345,15 +345,16 @@ TRACKER_TRANSPORT_ERROR = re.compile(
 TRACKER_RETRY_PAUSES = (2, 8, 30)
 
 
-def tracker(cfg: Config, *args, check=True, sleep=time.sleep):
-    """Run one `issue_*` function of issue-fns.sh from the repo (so issue-config.sh finds its config).
+def tracker(cfg: Config, *args, check=True, sleep=time.sleep, env=None):
+    """Run one `issue_*` function of issue-fns.sh from the repo (so issue-config.sh finds its config);
+    `env` adds variables to that call's environment.
 
     A transport error is retried after each pause of TRACKER_RETRY_PAUSES, whatever `check` says (a
     transport error is never the tracker's answer); the last attempt's result is what `check` judges."""
     attempt = 0
     while True:
         r = subprocess.run(["bash", "-c", 'source "$1" || exit 99; shift; "$@"', "_", str(ISSUE_FNS), *args],
-                           capture_output=True, text=True, cwd=str(cfg.repo))
+                           capture_output=True, text=True, cwd=str(cfg.repo), env={**os.environ, **env} if env else None)
         out = (r.stderr or r.stdout).strip()
         if r.returncode != 0 and attempt < len(TRACKER_RETRY_PAUSES) and TRACKER_TRANSPORT_ERROR.search(out):
             pause = TRACKER_RETRY_PAUSES[attempt]
@@ -1223,7 +1224,12 @@ LISTING_SHORT_NOTE = "listing short: {n} of {m} listed (state {state}, label {la
 
 
 def _listing(cfg: Config, state):
-    r = tracker(cfg, "issue_list", "--state", state, "--label", cfg.ready_labels[0], "--limit", "500")
+    # issue-fns.sh's `issue_list --state open` is the CLAIMABLE queue, which leaves out an issue whose
+    # dependency is open (#458): right for a worker picking work, wrong for a planner listing landings, where
+    # the READY then had no row at all. The planner lists without that filter and holds such an item itself
+    # (unmet_dependencies, `dep-held`).
+    r = tracker(cfg, "issue_list", "--state", state, "--label", cfg.ready_labels[0], "--limit", "500",
+                env={"AUTOCODER_IGNORE_DEPENDENCIES": "1"})
     return {int(it["number"]): it for it in json.loads(r.stdout or "[]")}
 
 
@@ -1328,6 +1334,19 @@ def list_items(cfg: Config, log=None, record=None, sleep=None):
             seen.add(number)
             items.append({"number": number, "labels": labels, "createdAt": it.get("createdAt")})
     return items
+
+
+def unmet_dependencies(cfg: Config, issue) -> list:
+    """The open dependencies of <issue> (issue-fns.sh `issue_unmet_dependencies`: body `Depends on:` lines and
+    the backend's native blockers), as issue numbers; [] when none, or when the check itself could not run.
+    AUTOCODER_IGNORE_DEPENDENCIES=1 in the planner's environment makes every item free, as it does for a claim."""
+    r = tracker(cfg, "issue_unmet_dependencies", str(issue), check=False)
+    if r.returncode != 1:
+        return []
+    return [int(n) for n in re.findall(r"#(\d+)", r.stdout or "")]
+
+
+DEP_HELD_NOTE = "depends on {deps} (open): not planned until {close}; a `first {issue}` override admits it now"
 
 
 def red_master_open(cfg: Config) -> list:
@@ -1623,7 +1642,7 @@ def _landed_fix_sha(cfg: Config, number, commits, covered, lane) -> str:
     return ""
 
 
-def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_check=False, now=None, gates=(), hold_note=""):
+def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_check=False, now=None, gates=(), hold_note="", dep_note=""):
     """(state, tip, note, named) of one item; `named` is followed_tip()'s (kind, text) for a tip that is not
     the sha the READY named (("", "") when there is nothing to say); plan_queue appends the text to the note. States:
 
@@ -1651,6 +1670,9 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     conflict    master does not merge cleanly into it (prefilter in an unowned path, else a real merge)
     driver-fault / generator-failed   the project's mergeFault hook classified the real merge
     launched    this queue already launched this tip and no `retry <issue>` row says again
+    dep-held    the issue has an open dependency (`dep_note`, computed by plan_queue from unmet_dependencies, #458)
+                and no `first` override: listed with the dependency named, never planned; told once per tip and
+                dependency set. The dependency closing admits it
     held        a `redMaster` issue is open and this item is neither its fix, a lane-labelled item nor a documents-only
                 diff (`hold_note`, computed by plan_queue): waits, told once per tip and red set, never planned.
                 `redHold.releaseOn: landed` drops a red from that set once its fix is on the tip with a green gate,
@@ -1671,6 +1693,8 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     lane = gate_carrying(gates, issue, branch, cfg.remote)
     if lane:
         return ("in-lane", tip, lane, ("", ""))
+    if dep_note:
+        return ("dep-held", tip, dep_note, ("", ""))
     if hold_note:
         return ("held", tip, hold_note, ("", ""))
     ts = train_state(cfg, issue, tip)
@@ -1850,7 +1874,11 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
             hold_note = hold_note.replace(
                 "until its fix is on the integration tip with a green gate",
                 "until CI on that landed tip is green")
-        state, tip, note, (named_kind, named_text) = classify(cfg, ov, issue, picked, in_flight, skip_merge_check=skip, now=now, gates=gates, hold_note=hold_note)
+        deps = [] if str(issue) in ov.first or not picked.get("branch") else unmet_dependencies(cfg, issue)
+        dep_note = DEP_HELD_NOTE.format(deps=", ".join(f"#{d}" for d in deps), close="it closes" if len(deps) == 1 else "they close",
+                                        issue=issue) if deps else ""
+        state, tip, note, (named_kind, named_text) = classify(cfg, ov, issue, picked, in_flight, skip_merge_check=skip, now=now, gates=gates,
+                                                              hold_note=hold_note, dep_note=dep_note)
         if not skip and state in ("queue", "launched"):
             found += 1
         basis = picked.get("basis") or "ready"
@@ -1860,7 +1888,7 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
                      "named": (picked.get("named") or "-"),
                      "followed": named_text if named_kind == "taken" and state in ("queue", "launched") else "",
                      "readyAt": ledger_ts(picked.get("createdAt")) or "", "red": [red["number"] for red in holding],
-                     "lifted": lifted_shas, "ciBack": ci_backs, "ciGreen": ci_greens})
+                     "lifted": lifted_shas, "ciBack": ci_backs, "ciGreen": ci_greens, "deps": deps})
     if expected is not None:
         want = {int(x) for x in expected}
         listed = {it["number"] for it in items}
@@ -1920,7 +1948,7 @@ def repo_id(cfg: Config):
 
 def status_line(rows, when=None):
     when = when or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
-    counts, nxt, named, preflight, reds, lifted, backs, greens = {}, None, {"no-branch": [], "in-lane": [], "held": [], "unread": [], "unlisted": []}, 0, [], [], [], []
+    counts, nxt, named, preflight, reds, lifted, backs, greens = {}, None, {"no-branch": [], "in-lane": [], "held": [], "dep-held": [], "unread": [], "unlisted": []}, 0, [], [], [], []
     for r in rows:
         reds = r.get("red") or reds
         for sha in r.get("lifted") or []:
@@ -1938,7 +1966,7 @@ def status_line(rows, when=None):
             nxt = f"#{r['issue']} {r['branch']} @ {r['tip']}"
         if r["state"] in named:
             named[r["state"]].append(f"#{r['issue']}")
-    order = ["queue", "in-flight", "in-lane", "in-train", "launched", "hold", "held", "conflict", "generator-failed", "driver-fault",
+    order = ["queue", "in-flight", "in-lane", "in-train", "launched", "hold", "held", "dep-held", "conflict", "generator-failed", "driver-fault",
              "stale", "train-dropped", "tip-moved", "on-master", "regenerate-only", "unchecked", "no-branch", "unread", "unlisted"]
     line = f"{when} merge-train: {len(rows)} ready | next {nxt or 'none'}"
     if reds:

@@ -787,7 +787,10 @@ other and its note says which tip was taken),
 tracker issue carrying the configured label whose title starts with the configured prefix, a red integration branch,
 holds every READY that is not that issue's own fix (the branch its READY names), a lane-labelled item or a
 documents-only diff; the note and the status line name the red, a cycle tells the issue once per tip and red set,
-and the hold lifts the moment the red closes), `unchecked`
+and the hold lifts the moment the red closes), `dep-held` (#458: the issue has an open dependency, a body
+`Depends on:` line or a native blocker; the planner lists READYs without the claimable queue's dependency filter so
+the item still has a row, and the note names the dependency; never planned, told once per tip and dependency set; the
+dependency closing, or a `first <issue>` override, admits it), `unchecked`
 (`classifyLimit` launchable items were already found), `no-branch` (the READY names nothing on the remote),
 `foreign-branch` (the READY names a branch that EXISTS but does not belong to the issue, where `no-branch` names none that exists: no `issue-<n>` or `<n>-`
 in its name and no `stack:` line naming it with `#<n>`; never planned; a cycle tells the issue once per tip, naming

@@ -1959,3 +1959,42 @@ def test_adjacent_replacement_proof_checks_removed_line_counts(fx):
     fx.commit_on("master", {path: "unchanged\nnew label\nadjacent edit\nseparator\nold label\n"})
     assert T.landing_proof(cfg, tip).startswith("lines (")
     assert T.landing_gap(cfg, tip) == ""
+
+
+# ── a READY with an open dependency has a row (#458) ──────────────────────────────────────────────────────
+def test_a_ready_with_an_open_dependency_is_listed_held_and_never_planned(fx):
+    """issue_list's open state is the claimable queue, which drops an issue whose dependency is open; the planner
+    lists without that filter, so the READY gets a `dep-held` row naming the dependency instead of no row at all."""
+    blocker = fx.issue("the dependency", labels=())
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.issue("depends on an open issue", body=f"Depends on: #{blocker}\n")
+    fx.comment(a, "READY on `feature/a`")
+    rows = fx.queue()
+    assert rows[a]["state"] == "dep-held"
+    assert rows[a]["note"] == (f"depends on #{blocker} (open): not planned until it closes; "
+                               f"a `first {a}` override admits it now")
+    assert rows[a]["deps"] == [blocker]
+    assert f"1 dep-held (#{a})" in T.status_line(list(rows.values()), when="W")
+    out, fault = fx.plan()
+    assert fault is None and not [ln for ln in out if ln.startswith("train\t")]
+
+
+def test_a_dep_held_ready_is_planned_once_the_dependency_closes(fx):
+    blocker = fx.issue("the dependency", labels=())
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.issue("depends on an open issue", body=f"Depends on: #{blocker}\n")
+    fx.comment(a, "READY on `feature/a`")
+    assert fx.queue()[a]["state"] == "dep-held"
+    sh(sys.executable, str(ISSUES_FILE), "close", str(blocker), cwd=fx.work)
+    row = fx.queue()[a]
+    assert row["state"] == "queue" and row["deps"] == []
+
+
+def test_a_first_override_admits_a_dep_held_ready(fx):
+    blocker = fx.issue("the dependency", labels=())
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.issue("depends on an open issue", body=f"Depends on: #{blocker}\n")
+    fx.comment(a, "READY on `feature/a`")
+    fx.cfg().overrides.parent.mkdir(parents=True, exist_ok=True)
+    fx.cfg().overrides.write_text(f"first {a}\n")
+    assert fx.queue()[a]["state"] == "queue"

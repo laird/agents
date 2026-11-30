@@ -36,6 +36,7 @@ once (Version Management in `docs/maintaining.md`).
   and a hold put back by a red run says it is waiting on CI on that tip.
 
 ### Fixed
+- The merge train lists a READY whose dependency is still open (#458). It used to vanish: `issue_list --state open` is the claimable queue, which drops such an issue, so it had no queue row and no train planned it. The planner now lists without that filter and gives the item a `dep-held` row naming the dependency. It is told once per tip and dependency set, and is planned when the dependency closes or a `first <issue>` override is set.
 
 - The merge queue no longer takes a short READY listing as the whole queue
   (#452). Each ready state is listed twice, and again after a pause while two
