@@ -197,18 +197,23 @@ on cases from a later window or another repository. It lives outside this reposi
 read it, and never copy it into `$WT`. Run it only after an accept, on both shas:
 
 ```bash
+RUN_RC=0
 for SHA in "$BEFORE" "$AFTER"; do
   git -C "$WT" checkout -q "$SHA"
-  AUTOCODER_HARNESS_SHA="$SHA" python3 "$SCRIPT_DIR/eval-run.py" --split confirm --workspace "$WT" \
+  AUTOCODER_HARNESS_SHA="$SHA" python3 "$SCRIPT_DIR/eval-run.py" --cases "$CASES" --split confirm --workspace "$WT" \
     --repeat "$REPEAT" --worker "$WORKER" --spec "$SPEC" --comparison "$CMP" --json | jq -c 'del(.rows) + {sha: "'"$SHA"'"}'
+  RC=${PIPESTATUS[0]}; [ "$RC" -eq 0 ] || { RUN_RC=$RC; break; }
 done
 git -C "$WT" checkout -q "fix/${FINDING%%:*}-${STAMP}"
+[ "$RUN_RC" -eq 0 ] || { echo "propose-fix: the confirm run refused (exit $RUN_RC); not confirming" >&2; exit 1; }
 python3 "$SCRIPT_DIR/eval-confirm.py" --finding "$FINDING" --before "$BEFORE" --after "$AFTER" --min-runs "$REPEAT" --comparison "$CMP"
 CONFIRMED=$?
 ```
 
-Exit 2 from `eval-run.py` means the suite, the spec or the grading scripts are inside `$WT`:
-stop and report it, because a proposer that can edit its grader cannot be confirmed. No confirm
+A non-zero `eval-run.py` exit stops the step before any verdict. Exit 2 means the suite, the
+spec or the grading scripts are inside `$WT`, or a confirm case is malformed (its stderr names
+which): stop, do not push, and report it, because a proposer that can edit its grader cannot be
+confirmed. No confirm
 case on disk prints `No cases to run.` and the verdict is `inconclusive no confirm run before`;
 open the pull request anyway and say that the change is unconfirmed.
 

@@ -38,6 +38,8 @@ def test_new_confirm_case_needs_a_source_and_lands_outside_the_cases(tmp_path, e
     assert r.returncode == 2 and "--source-repo or --source-after" in r.stderr
     r = py("eval-author.py", env, "new", "--finding", FINDING, "--split", "dev", "--source-repo", "x")
     assert r.returncode == 2
+    r = py("eval-author.py", env, "new", "--finding", FINDING, "--split", "confirm", "--source-after", "2026-11-25")
+    assert r.returncode == 2 and "not later than the newest dev/heldout case (2026-11-25)" in r.stderr
     r = py("eval-author.py", env, "new", "--finding", FINDING, "--split", "confirm", "--source-after", "2026-12-01")
     assert r.returncode == 0, r.stderr
     made = Path(r.stdout.strip())
@@ -56,6 +58,10 @@ def test_check_refuses_confirm_cases_without_a_fresh_source(tmp_path, env):
     confirm_case(confirm, "c-later", source={"after": "2026-11-26"})
     confirm_case(confirm, "c-repo", source={"repo": "other-repo", "after": "2026-01-01"})
     RUN_TESTS.write_case(Path(env["AUTOCODER_EVAL_CASES"]), "confirm", "c-leaked")
+    # A dev case written after the confirm cases does not make their window stale.
+    later = RUN_TESTS.write_case(Path(env["AUTOCODER_EVAL_CASES"]), "dev", "case-later")
+    data = json.loads((later / "case.json").read_text())
+    (later / "case.json").write_text(json.dumps({**data, "authored": "2026-12-05"}))
     r = py("eval-author.py", env, "check")
     assert r.returncode == 1
     bad = {line.split(":")[0] for line in r.stdout.splitlines()}

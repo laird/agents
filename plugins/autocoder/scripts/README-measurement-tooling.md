@@ -603,14 +603,16 @@ them. The confirmation suite (#438) is a second check kept out of that cycle.
   another repository, and says which in `case.json` `source`: `repo` and/or `after` (the window's
   start date, `YYYY-MM-DD`). `eval-author.py new --split confirm --source-repo NAME` or
   `--source-after DATE` scaffolds one. `check` refuses a confirm case with no source, and one whose
-  `after` is not later than the newest dev or held-out case's `authored` date when it names no
-  other repository.
+  `after` is not later than the newest dev or held-out case authored on or before it, when it
+  names no other repository (a dev case written later does not make it stale); `new` refuses
+  such a window up front.
 - **Where they live.** `<confirm>/confirm/<id>/`, with `<confirm>` from `--confirm-cases`, else
   `AUTOCODER_EVAL_CONFIRM`, else `$XDG_STATE_HOME/autocoder/eval-confirm`: outside the repository,
   so outside a proposal worktree. `check` refuses a `confirm/` directory under `<cases>`.
   `eval-run.py --split confirm --workspace DIR` (repeatable, one per tree the proposer can edit)
   exits 2 before any worker runs when the suite, `--spec` or the grading scripts
-  (`trace-build.py`, `analyze-traces.py`, `eval-run.py`, `eval-author.py`) are inside one.
+  (`trace-build.py`, `analyze-traces.py`, `eval-run.py`, `eval-author.py`, `fake-gh.py`,
+  `eval-decide.py`, `eval-confirm.py`) are inside one.
 - **How they run.** `--split confirm` only; `all` never includes it. Rows go to their own ledger,
   `--results`, else `${AUTOCODER_EVAL_CONFIRM_RESULTS:-$XDG_STATE_HOME/autocoder/eval-confirm-results.jsonl}`,
   so `eval-decide.py` never reads them. Each row carries `suite`: `version` (the manifest of every

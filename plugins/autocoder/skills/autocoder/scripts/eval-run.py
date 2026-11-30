@@ -348,7 +348,8 @@ def grader_id(spec: Path) -> str:
 
 
 # What grades a run besides the spec: the trace compiler, the classifiers, the verifier and the case checks.
-GRADER_SCRIPTS = ("trace-build.py", "analyze-traces.py", "eval-run.py", "eval-author.py")
+GRADER_SCRIPTS = ("trace-build.py", "analyze-traces.py", "eval-run.py", "eval-author.py", "fake-gh.py",
+                  "eval-decide.py", "eval-confirm.py")
 
 
 def full_grader_id(spec: Path) -> str:
@@ -446,9 +447,9 @@ def main(argv: list[str] | None = None) -> int:
     missing = sorted(set(args.cases_wanted) - {d.name for _, d in selected})
     rules, known = set(AUTHOR.read_rules(args.spec)), AUTHOR.classifier_ids()
     bad = [f"no such case: {m}" for m in missing]
-    newest = AUTHOR.newest_authored(cases)
+    dates = AUTHOR.authored_dates(cases)
     bad += [f"{s}/{d.name}: {problem}" for s, d in selected
-            for problem in AUTHOR.case_problems(d, s, rules, known, newest)]
+            for problem in AUTHOR.case_problems(d, s, rules, known, dates)]
     if args.split == AUTHOR.CONFIRM:
         bad += workspace_problems(args.workspace, confirm, args.spec)
     if bad:

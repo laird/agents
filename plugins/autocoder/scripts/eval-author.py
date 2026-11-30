@@ -20,8 +20,8 @@ CONFIRMATION (#438): <confirm>/confirm/<id>/, a suite kept out of the dev/held-o
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-confirm}. A confirm case names where it was
   drawn from in `source`: `repo` (another repository) and/or `after` (an ISO date that begins its
   time window). `check` refuses a confirm case without a source, a confirm case under <cases>, and
-  an `after` that is not later than the newest dev or held-out case's `authored` date when the case
-  names no other repository.
+  an `after` that is not later than the newest dev or held-out case authored on or before the
+  confirm case, when it names no other repository.
 
 USAGE
   eval-author.py new (--finding JSON | --findings-file PATH --index N) [--split dev|heldout|confirm]
@@ -142,13 +142,17 @@ def inside(path: Path, tree: Path) -> bool:
     return path == tree or tree in path.parents
 
 
-def newest_authored(cases: Path) -> str | None:
+def authored_dates(cases: Path) -> list[str]:
     dates = [str((read_case(c) or {}).get("authored") or "") for _, c in case_dirs(cases)]
-    return max((d for d in dates if DATE_RE.match(d)), default=None)
+    return [d for d in dates if DATE_RE.match(d)]
 
 
-def source_problems(data: dict, newest: str | None) -> list[str]:
-    """A confirm case is drawn from another repository or from a later time window."""
+def source_problems(data: dict, dates: list[str]) -> list[str]:
+    """A confirm case is drawn from another repository or from a later time window.
+
+    The window must start after every dev/held-out case that existed when the confirm case was
+    authored; a dev case written later does not make an older confirm case stale.
+    """
     source = data.get("source")
     if not isinstance(source, dict) or not (source.get("repo") or source.get("after")):
         return ["a confirm case needs source.repo (another repository) or source.after (its window's start date)"]
@@ -156,6 +160,8 @@ def source_problems(data: dict, newest: str | None) -> list[str]:
     if source.get("repo") is not None and (not isinstance(source["repo"], str) or not source["repo"].strip()):
         out.append("source.repo is not a non-empty string")
     after = source.get("after")
+    authored = str(data.get("authored") or "")
+    newest = max((d for d in dates if not DATE_RE.match(authored) or d <= authored), default=None)
     if after is not None and (not isinstance(after, str) or not DATE_RE.match(after)):
         out.append(f"source.after {after!r} is not a YYYY-MM-DD date")
     elif after and not source.get("repo") and newest and after <= newest:
@@ -222,7 +228,7 @@ def backend_problems(data: dict) -> list[str]:
 
 
 def case_problems(case_dir: Path, split: str, rules: set[str], known: set[str],
-                  newest: str | None = None) -> list[str]:
+                  dates: list[str] | None = None) -> list[str]:
     """Every defect of one case; an empty list is a case the runner can run."""
     try:
         data = json.loads((case_dir / "case.json").read_text())
@@ -253,7 +259,7 @@ def case_problems(case_dir: Path, split: str, rules: set[str], known: set[str],
     out += backend_problems(data)
     out += verify_problems(data.get("verify"), known)
     if split == CONFIRM:
-        out += source_problems(data, newest)
+        out += source_problems(data, dates or [])
     try:
         task = (case_dir / "task.md").read_text()
     except OSError:
@@ -345,6 +351,11 @@ def cmd_new(args) -> int:
     if split == CONFIRM and not source:
         print("eval-author: a confirm case needs --source-repo or --source-after", file=sys.stderr)
         return 2
+    if split == CONFIRM:
+        stale = source_problems({"source": source}, authored_dates(args.cases))
+        if stale:
+            print(f"eval-author: {stale[0]}", file=sys.stderr)
+            return 2
     if split != CONFIRM and source:
         print("eval-author: --source-repo and --source-after are for --split confirm", file=sys.stderr)
         return 2
@@ -378,8 +389,8 @@ def cmd_list(args) -> int:
 def cmd_check(args) -> int:
     rules, known = set(read_rules(args.spec)), classifier_ids()
     found = case_dirs(args.cases) + confirm_dirs(args.confirm_cases)
-    newest = newest_authored(args.cases)
-    bad = [f"{split}/{d.name}: {p}" for split, d in found for p in case_problems(d, split, rules, known, newest)]
+    dates = authored_dates(args.cases)
+    bad = [f"{split}/{d.name}: {p}" for split, d in found for p in case_problems(d, split, rules, known, dates)]
     # A confirmation case the proposer can open is a dev case by another name.
     bad += [f"{CONFIRM}/{d.name}: a confirm case inside {args.cases}, where the proposer can read it"
             for _, d in case_dirs(args.cases, CONFIRM, (CONFIRM,))]
