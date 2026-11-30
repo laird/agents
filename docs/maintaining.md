@@ -115,6 +115,14 @@ versions behind because only the Claude one was bumped.
 Both root marketplace versions must match; the update mechanism keys on them. Run
 `bash tests/test_manifest_versions.sh` after any bump.
 
+In the same release commit, fold the changelog fragments (#465):
+`python3 scripts/fold-changelog.py --release <new autocoder version>`. Issue
+branches add `plugins/autocoder/changelog.d/<issue>.md` instead of editing
+`CHANGELOG.md`, so every branch adds its own file and none conflict on a shared
+section. The script files each fragment's entries under their sections, closes
+`## [Unreleased]` as the new version, opens an empty one, and deletes the folded
+fragments. `--dry-run` prints the result without changing anything.
+
 **Example workflow:**
 ```bash
 # When updating autocoder from 3.5.0 to 3.6.0:

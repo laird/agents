@@ -143,7 +143,10 @@ master
   If the merge job reports one, rebase again, re-test and relaunch, and put the
   issue's label back to `working`. Escalate only if the same conflict comes back twice.
 - **Don't bump plugin versions in an issue branch.** Every manifest version is
-  a line all branches would edit, so parallel bumps always conflict. Note the
-  change under `## [Unreleased]` in the plugin's CHANGELOG, if there is one, and
-  leave the version alone. The manager bumps every manifest once (Version
-  Management in `docs/maintaining.md`) when it releases a batch.
+  a line all branches would edit, so parallel bumps always conflict. Leave the
+  version alone. The manager bumps every manifest once (Version Management in
+  `docs/maintaining.md`) when it releases a batch.
+- **Record the change in a fragment, not in CHANGELOG.md.** Add
+  `plugins/autocoder/changelog.d/<issue>.md` with `### Added` / `### Fixed` /
+  ... headings and the entries (format: `changelog.d/README.md`). The release
+  step folds the fragments into `CHANGELOG.md`; no issue branch edits it (#465).
