@@ -77,8 +77,9 @@ for f in plugins/autocoder/commands/retro.md .agent/workflows/retro.md \
          .pi/skills/autocoder-references/command-mapping.md; do
   grep -qF '/retro-apply' "$ROOT/$f" && ok "$f mentions /retro-apply" || bad "$f does not mention /retro-apply"
 done
-awk '/^## \[Unreleased\]/ {on=1; next} on && /^## \[/ {exit} on' "$ROOT/plugins/autocoder/CHANGELOG.md" | grep -qF '#150' \
-  && ok "CHANGELOG [Unreleased] notes #150" || bad "CHANGELOG [Unreleased] has no #150 entry"
+# The change is recorded in a changelog fragment, not CHANGELOG.md (#465).
+grep -qF '#150' "$ROOT/plugins/autocoder/changelog.d/150.md" 2>/dev/null \
+  && ok "changelog fragment 150.md notes #150" || bad "no changelog fragment notes #150"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
