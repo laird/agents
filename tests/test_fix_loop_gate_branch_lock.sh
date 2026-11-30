@@ -30,6 +30,10 @@ WORK_JSON="$TMP/work.json"
 
 reset_issues() {
   rm -rf "$ISSUE_DIR_PATH" "$WORK_JSON"
+  # Each scenario is a fresh worker: drop the record the previous scenario's claim left.
+  # The issue it names is gone with the directory, and a record whose issue cannot be
+  # read holds the gate (#362), so it would idle every scenario after the first claim.
+  rm -f "$(git rev-parse --absolute-git-dir)/autocoder-worker-state"
   mkdir -p "$ISSUE_DIR_PATH"/{open,working,blocked,closed}
 }
 add_issue() {  # add_issue <num> <labels>
