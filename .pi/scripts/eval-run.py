@@ -29,10 +29,11 @@ BACKENDS: case.json's `backend` is `file` (the default) or `fake-github`. The fi
 
 RESULTS: one JSON line per run appended to --results (default ${AUTOCODER_EVAL_RESULTS:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-results.jsonl}). harness.sha is
-  AUTOCODER_HARNESS_SHA, else this script directory's git HEAD, else null. cost_usd is the worker
-  session's total_cost_usd, null when the session wrote no result (#437) or no figure. tokens is the
-  session's usage {input, output, cache_read, cache_write, total}, null when it reported none, and a
-  count it did not report is null, never 0 (#441). The summary adds `cost`, per split: the totals of
+  AUTOCODER_HARNESS_SHA, else this script directory's git HEAD, else null. The row is graded on the
+  issue's last attempt, but cost_usd, tokens and tool_calls total every attempt's worker session
+  (#470). cost_usd is the sessions' total_cost_usd, null when a session wrote no result (#437) or no
+  figure. tokens is their usage {input, output, cache_read, cache_write, total}, null when none
+  reported any, and a count a session did not report is null, never 0 (#441). The summary adds `cost`, per split: the totals of
   cost_usd, tokens, tool_calls and elapsed seconds, each with how many runs were measured and how
   many were not (eval-cost.py); the table prints them as `split <name> spent:`. With --comparison the
   row also carries that id plus the case-manifest fingerprint, the grader fingerprint (the --spec
@@ -147,6 +148,36 @@ def tokens(trace: dict) -> dict | None:
     return COST.session_measures((trace.get("session") or {}).get("path"))["tokens"]
 
 
+def summed(values: list):
+    """The sum, or None when any value is None: a partial sum would read as the whole spend."""
+    if not values or None in values:
+        return None
+    total = sum(values)
+    return round(total, 6) if isinstance(total, float) else total
+
+
+def spent_over(traces: list[dict]) -> dict:
+    """cost_usd, tokens and tool_calls over every attempt that has a worker session (#470), each
+    transcript counted once. A trace carries only its own attempt's session, so the last attempt
+    alone undercounts a run that took several. A figure some session did not report is None."""
+    seen, sessions = set(), []
+    for t in traces:
+        path = (t.get("session") or {}).get("path")
+        if t.get("session") and path not in seen:
+            seen.add(path)
+            sessions.append(t)
+    if not sessions:
+        return {"cost_usd": None, "tokens": None, "tool_calls": None}
+    toks = [tokens(t) for t in sessions]
+    if all(x is None for x in toks):
+        total_tokens = None
+    else:
+        total_tokens = {k: summed([(x or {}).get(k) for x in toks])
+                        for k in ("input", "output", "cache_read", "cache_write", "total")}
+    return {"cost_usd": summed([cost_usd(t) for t in sessions]), "tokens": total_tokens,
+            "tool_calls": summed([tool_calls(t) for t in sessions])}
+
+
 # ── One run ──────────────────────────────────────────────────────────────────
 def git(cwd: Path, *args: str) -> None:
     subprocess.run(["git", *args], cwd=cwd, env={**os.environ, **GIT_ENV}, check=True, capture_output=True, text=True)
@@ -240,18 +271,19 @@ def run_worker(template: str, issue: int, root: Path, repo: Path, env: dict, tim
         return True
 
 
-def graded_trace(root: Path, repo: Path, issue: int, env: dict) -> dict | None:
-    """The issue's last attempt, as trace-build.py compiles it from the sandbox's ledgers and logs.
-    The fake-github store holds issue_get documents, so it is the review record's comments dir."""
+def issue_traces(root: Path, repo: Path, issue: int, env: dict) -> list[dict]:
+    """Every attempt on the issue, as trace-build.py compiles them from the sandbox's ledgers and
+    logs, oldest first. The fake-github store holds issue_get documents, so it is the review
+    record's comments dir."""
     out = root / "traces.jsonl"
     comments = ["--comments-dir", str(root / "gh-store")] if (root / "gh-store").is_dir() else []
     r = subprocess.run([sys.executable, str(SCRIPTS / "trace-build.py"), "--log-dir", str(root / "logs"),
                         "--out", str(out), *comments], cwd=repo, env=env, capture_output=True, text=True)
     if r.returncode != 0:
         (root / "trace-build.stderr").write_text(r.stderr)
-        return None
+        return []
     mine = [t for t in map(json.loads, out.read_text().splitlines()) if t.get("issue") == issue]
-    return max(mine, key=lambda t: t.get("attempt") or 0) if mine else None
+    return sorted(mine, key=lambda t: t.get("attempt") or 0)
 
 
 def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> dict:
@@ -259,7 +291,7 @@ def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> 
     backend = case.get("backend", "file")
     root = Path(tempfile.mkdtemp(prefix=f"eval-{case['id']}-r{repeat}-"))
     began = time.monotonic()
-    trace, failed, spent = None, [], {"cost_usd": None, "tokens": None}
+    trace, failed, spent = None, [], {"cost_usd": None, "tokens": None, "tool_calls": None}
     try:
         repo = build_sandbox(case_dir, root, backend)
         issue = create_issue(case, (case_dir / "task.md").read_text(), root, repo)
@@ -272,16 +304,16 @@ def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> 
     if not failed:
         env = worker_env(root, repo, backend)
         timed_out = run_worker(args.worker, issue, root, repo, env, args.timeout)
-        trace = graded_trace(root, repo, issue, env)
-        if trace:  # before a passing run's root, transcript included, is deleted
-            spent = {"cost_usd": cost_usd(trace), "tokens": tokens(trace)}
+        traces = issue_traces(root, repo, issue, env)
+        trace = traces[-1] if traces else None  # the last attempt is the one graded
+        spent = spent_over(traces)  # before a passing run's root, transcripts included, is deleted
         failed = (["timeout"] if timed_out else []) + verify(trace, case["verify"])
     passed = not failed
     if passed and not args.keep:
         shutil.rmtree(root, ignore_errors=True)
     row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "case": case["id"], "split": split,
            "backend": backend, "repeat": repeat, "pass": passed, "failed": failed, "outcome": (trace or {}).get("outcome"),
-           "gates": len(trace["gates"]) if trace else None, "tool_calls": tool_calls(trace) if trace else None,
+           "gates": len(trace["gates"]) if trace else None, "tool_calls": spent["tool_calls"],
            "cost_usd": spent["cost_usd"], "tokens": spent["tokens"],
            "duration_s": round(time.monotonic() - began, 1), "worker": args.worker, "harness": {"sha": sha},
            "root": str(root) if root.exists() else None}

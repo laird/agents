@@ -388,3 +388,44 @@ def test_a_figure_the_session_did_not_report_is_null_not_zero(tmp_path, env):
     assert rows["cost"]["dev"]["tokens"] == {"total": None, "measured": 0, "missing": 1}
     silent = run_json(env, "--worker", fake(tmp_path, "silent", ESCALATES), "--case", "case-b")["rows"][0]
     assert (silent["cost_usd"], silent["tokens"]) == (None, None)  # no transcript at all
+
+
+def session_file(tmp_path, name: str, result: dict | None) -> str:
+    path = tmp_path / name
+    lines = ['{"type":"system","subtype":"init","model":"model-a"}']
+    if result is not None:
+        lines.append(json.dumps({"type": "result", "is_error": False, **result}))
+    path.write_text("\n".join(lines) + "\n")
+    return str(path)
+
+
+def attempt(path, calls, n):
+    return {"attempt": n, "session": {"path": path, "tools": {"calls": calls}} if path else None}
+
+
+USAGE = {"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 50}
+
+
+def test_spent_totals_every_attempt_not_only_the_last(tmp_path):
+    """#470: a run that took two attempts spent both sessions' cost, tokens and tool calls."""
+    mod = load_runner()
+    first = session_file(tmp_path, "a.jsonl", {"total_cost_usd": 0.25, "usage": USAGE})
+    second = session_file(tmp_path, "b.jsonl", {"total_cost_usd": 0.5, "usage": USAGE})
+    spent = mod.spent_over([attempt(first, 4, 1), attempt(None, None, 2), attempt(second, 6, 3)])
+    assert spent["cost_usd"] == 0.75
+    assert spent["tokens"] == {"input": 200, "output": 20, "cache_read": 2000, "cache_write": 100, "total": 2320}
+    assert spent["tool_calls"] == 10
+    # The same transcript joined to two attempts is counted once.
+    assert mod.spent_over([attempt(first, 4, 1), attempt(first, 4, 2)])["cost_usd"] == 0.25
+
+
+def test_spent_is_null_when_any_session_lacks_the_figure(tmp_path):
+    """A partial sum would read as the whole spend (#441), so one unreported figure nulls the total."""
+    mod = load_runner()
+    costed = session_file(tmp_path, "a.jsonl", {"total_cost_usd": 0.25, "usage": USAGE})
+    bare = session_file(tmp_path, "b.jsonl", {"usage": {"input_tokens": 7}})
+    spent = mod.spent_over([attempt(costed, 4, 1), attempt(bare, None, 2)])
+    assert spent["cost_usd"] is None and spent["tool_calls"] is None
+    assert spent["tokens"] == {"input": 107, "output": None, "cache_read": None, "cache_write": None, "total": None}
+    assert mod.spent_over([]) == mod.spent_over([attempt(None, None, 1)]) == \
+        {"cost_usd": None, "tokens": None, "tool_calls": None}

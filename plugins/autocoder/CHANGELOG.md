@@ -89,6 +89,12 @@ once (Version Management in `docs/maintaining.md`).
   its tip ref, and a red run updates the open CI issue instead of filing a
   duplicate. When the parked listing fails, the sentinel's prune keeps every
   tip ref for that tick instead of deleting ones a parked issue still needs.
+- `eval-run.py` totals cost, tokens and tool calls over every attempt on the case's issue, not
+  only the last one (#470). A trace carries only its own attempt's worker session, so a run
+  that took several attempts undercounted the per-split spend. A figure one session did not
+  report leaves that total null. `issue-metrics.py` no longer reads a missing
+  `total_cost_usd` as $0: the session's cost is null, the totals count it in `cost_missing`,
+  and the table and comments say how many sessions reported no cost.
 - Dependency checks fail closed (#462). An issue whose own record cannot be read
   is not free to start (`issue_unmet_dependencies`, used by `claim-issue.sh`);
   a GitHub blocked-by scan that fails (a rate limit, an outage, a failed

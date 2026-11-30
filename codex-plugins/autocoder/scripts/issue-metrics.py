@@ -27,6 +27,9 @@ numbers are otherwise easy to over-read:
   * A session still in flight has no `result` event. It is counted separately as
     `in_flight` and never folded into the totals, so a running fix cannot
     inflate (or, worse, silently zero) an issue's cost.
+  * A finished session whose result carries no total_cost_usd has no cost, not a
+    cost of 0 (#470): read_session reports it as null, and the totals count it in
+    `cost_missing` and print how many sessions reported none.
 
 USAGE
   issue-metrics.py                        # table for every issue with transcripts
@@ -73,7 +76,7 @@ MARKER_PREFIX = "<!-- autocoder-metrics"
 
 EMPTY = {
     "sessions": 0, "in_flight": 0, "errors": 0,
-    "duration_ms": 0, "duration_api_ms": 0, "num_turns": 0, "cost_usd": 0.0,
+    "duration_ms": 0, "duration_api_ms": 0, "num_turns": 0, "cost_usd": 0.0, "cost_missing": 0,
     "input_tokens": 0, "output_tokens": 0, "cache_read": 0, "cache_write": 0,
 }
 
@@ -83,6 +86,23 @@ def new_agg():
     a.update({"models": set(), "providers": set(), "first": None, "last": None,
               "files": []})
     return a
+
+
+def cost_of(value):
+    """A reported cost as a float, or None when the result carries none (#470)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
+        return None
+    return float(value)
+
+
+def cost_cell(a):
+    """`$4.00`, `$1.50 (1 of 2 sessions reported no cost)`, or `not reported`."""
+    if a["sessions"] and a["cost_missing"] == a["sessions"]:
+        return "not reported"
+    cell = f"${a['cost_usd']:,.2f}"
+    if a["cost_missing"]:
+        cell += f" ({a['cost_missing']} of {a['sessions']} sessions reported no cost)"
+    return cell
 
 
 def read_session(path):
@@ -114,7 +134,7 @@ def read_session(path):
         "duration_ms": result.get("duration_ms") or 0,
         "duration_api_ms": result.get("duration_api_ms") or 0,
         "num_turns": result.get("num_turns") or 0,
-        "cost_usd": result.get("total_cost_usd") or 0.0,
+        "cost_usd": cost_of(result.get("total_cost_usd")),
         "input_tokens": u.get("input_tokens") or 0,
         "output_tokens": u.get("output_tokens") or 0,
         "cache_read": u.get("cache_read_input_tokens") or 0,
@@ -137,7 +157,11 @@ def fold(agg, s, path):
         agg["errors"] += 1
     if s.get("provider"):
         agg["providers"].add(s["provider"])
-    for k in ("duration_ms", "duration_api_ms", "num_turns", "cost_usd",
+    if s["cost_usd"] is None:
+        agg["cost_missing"] += 1
+    else:
+        agg["cost_usd"] += s["cost_usd"]
+    for k in ("duration_ms", "duration_api_ms", "num_turns",
               "input_tokens", "output_tokens", "cache_read", "cache_write"):
         agg[k] += s[k]
 
@@ -311,7 +335,7 @@ def markdown(issue, a, session_file=None):
         ("Agent wall-clock", hms(a["duration_ms"])),
         ("Model API time", hms(a["duration_api_ms"])),
         ("Turns", f"{a['num_turns']:,}"),
-        ("Cost", f"${a['cost_usd']:,.2f}"),
+        ("Cost", cost_cell(a)),
         ("Input tokens (fresh)", f"{a['input_tokens']:,}"),
         ("Output tokens", f"{a['output_tokens']:,}"),
         ("Cache read / write", f"{a['cache_read']:,} / {a['cache_write']:,}"),
@@ -418,16 +442,20 @@ def main():
           f"{'COST':>9} {'OUT_TOK':>10} {'CACHE_RD':>12}"
           + ("  REVIEW" if args.reviews else ""))
     tc = tt = 0.0
+    missing = 0
     for issue in sorted(data):
         a = data[issue]
         tc += a["cost_usd"]
+        missing += a["cost_missing"]
         tt += a["duration_ms"]
         print(f"{issue:>7} {a['sessions']:>5} {a['in_flight']:>4} "
               f"{hms(a['duration_ms']):>9} {a['num_turns']:>7,} "
-              f"${a['cost_usd']:>8,.2f} {a['output_tokens']:>10,} "
+              f"${a['cost_usd']:>8,.2f}{'*' if a['cost_missing'] else ' '}{a['output_tokens']:>10,} "
               f"{a['cache_read']:>12,}"
               + (f"  {review_summary(a['review'])}" if args.reviews else ""))
-    print(f"{'TOTAL':>7} {'':>5} {'':>4} {hms(tt):>9} {'':>7} ${tc:>8,.2f}")
+    print(f"{'TOTAL':>7} {'':>5} {'':>4} {hms(tt):>9} {'':>7} ${tc:>8,.2f}{'*' if missing else ''}")
+    if missing:
+        print(f"* {missing} finished session(s) reported no cost; the totals leave them out (#470)")
     return 0
 
 

@@ -98,6 +98,29 @@ rc=0; python3 "$PY" --session "$LOGS/worker-333-fix-902-120000.jsonl" --markdown
 [ "$rc" = "3" ] && ok "--session on an unfinished transcript exits 3, not 0" \
                 || bad "--session on an unfinished transcript exits 3" "got exit $rc"
 
+# ── A finished session with no total_cost_usd has no cost, not $0 (#470) ──
+NC="$LOGS/nocost"; mkdir -p "$NC"
+finished worker-555-fix-905-090000.jsonl 1.50 60000 10 1000
+mv "$LOGS/worker-555-fix-905-090000.jsonl" "$NC/"
+{
+  printf '{"type":"system","subtype":"init","model":"claude-sonnet-5"}\n'
+  printf '{"type":"result","is_error":false,"duration_ms":1000,"num_turns":2,"usage":{"output_tokens":5}}\n'
+} > "$NC/worker-555-fix-905-100000.jsonl"
+one_nc=$(python3 "$PY" --session "$NC/worker-555-fix-905-100000.jsonl" 2>&1)
+nc_cost=$(printf '%s' "$one_nc" | python3 -c 'import json,sys; print(json.load(sys.stdin)["cost_usd"])' 2>/dev/null)
+[ "$nc_cost" = "None" ] && ok "read_session reports a missing cost as null, not 0.0" \
+                        || bad "read_session reports a missing cost as null" "got '$nc_cost'"
+nc=$(python3 "$PY" --log-dir "$NC" --json 2>&1)
+nc_agg=$(printf '%s' "$nc" | python3 -c 'import json,sys; d=json.load(sys.stdin)["905"]; print(d["sessions"], d["cost_missing"], round(d["cost_usd"],2))' 2>/dev/null)
+[ "$nc_agg" = "2 1 1.5" ] && ok "the unreported session is counted in cost_missing, not summed as \$0" \
+                         || bad "the unreported session is counted in cost_missing" "got '$nc_agg'"
+assert_contains "aggregate comment says a session reported no cost" \
+  '| Cost | $1.50 (1 of 2 sessions reported no cost) |' "$(python3 "$PY" --log-dir "$NC" --markdown 905 2>&1)"
+assert_contains "session comment says the cost was not reported" \
+  '| Cost | not reported |' "$(python3 "$PY" --session "$NC/worker-555-fix-905-100000.jsonl" --markdown 2>&1)"
+assert_contains "table flags the issue whose total leaves a session out" \
+  'reported no cost; the totals leave them out' "$(python3 "$PY" --log-dir "$NC" 2>&1)"
+
 # ── Comment rendering ─────────────────────────────────────────────────────
 agg=$(run_py --markdown 900)
 assert_contains "aggregate comment carries the aggregate marker" '<!-- autocoder-metrics aggregate -->' "$agg"
