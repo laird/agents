@@ -682,10 +682,11 @@ def test_a_retry_row_offers_a_dropped_tip_again_and_says_so(fx):
     assert (q["state"], q["note"]) == ("queue", T.RETRY_DROPPED_NOTE)
     out, fault = fx.plan()
     assert fault is None and [r.split("\t")[1] for r in out if r.startswith("train\t")] == [str(a)]
-    # a train drops the tip again after the retry row was written: the row left in the file re-offers nothing
-    os.utime(cfg.overrides, (0, 0))
+    # a train drops the tip again after the retry: the row left in the file re-offers nothing, even after another
+    # write to the overrides file (the dependency-bot pass rewrites its `first` rows)
     with open(cfg.state_dir / "dropped.tsv", "a") as f:
         f.write(f"{a}\t{T.short_tip(cfg, 'feature/a')}\t2026-11-28T00:00:00Z\tdefect\n")
+    cfg.overrides.write_text(f"first 99\nretry {a}\n")
     assert fx.queue()[a]["state"] == "train-dropped"
     out, _ = fx.plan()
     assert not [r for r in out if r.startswith("train\t")]

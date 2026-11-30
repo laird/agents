@@ -2062,23 +2062,17 @@ def status_line(rows, when=None):
 
 # ── the planner ─────────────────────────────────────────────────────────────────────────
 def retry_clears_drop(cfg: Config, ov: Overrides, issue, tip) -> bool:
-    """True when a `retry <issue>` row re-offers the dropped <tip> (#450): the row is there and the overrides file was
-    written after the newest drop of that tip. A train that drops the tip again after the retry writes a newer row,
-    so a retry row left in the file never re-offers a tip a later train found guilty."""
+    """True when a `retry <issue>` row re-offers the dropped <tip> (#450): the row is there and the tip was dropped
+    once. A dropped tip is never planned again on its own, so a second drop row at the same tip is a train that took
+    it on the retry and dropped it again: a retry row left in the file never re-offers a tip a later train found
+    guilty, whatever else rewrites the overrides file. Re-bank (a new tip) to offer it after that."""
     if str(issue) not in ov.retry:
         return False
     f = cfg.state_dir / "dropped.tsv"
-    at = ""
-    if f.is_file():
-        for ln in f.read_text().splitlines():
-            p = ln.split("\t")
-            if len(p) > 2 and p[0] == str(issue) and p[1] == tip:
-                at = p[2]
-    try:
-        written = datetime.fromtimestamp(Path(cfg.overrides).stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    except OSError:
-        return False
-    return not at or at <= written
+    if not f.is_file():
+        return True
+    drops = sum(1 for ln in f.read_text().splitlines() if ln.split("\t")[:2] == [str(issue), tip])
+    return drops <= 1
 
 
 def dropped_tip(cfg: Config, issue):
