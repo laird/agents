@@ -172,6 +172,28 @@ NATIVE=$(cd "$TMP/noorigin" && git remote add origin /nowhere.git 2>/dev/null; b
   source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?")
 check "an origin that is not a GitHub repository: no blockers" "$NATIVE" "{}
 rc=0"
+# #479: with no gh login, gh fails its auth check before it reads the remote. A local-path
+# origin still has nothing to ask, and gh is not asked at all.
+GH_NOAUTH="gh() { echo gh-called >> '$TMP/gh-noauth-calls'; echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; return 4; }"
+rm -f "$TMP/gh-noauth-calls"
+NATIVE=$(cd "$TMP/noorigin" && bash -c "set -o pipefail; $GH_NOAUTH
+  source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
+check "no gh login, local-path origin: no blockers" "$NATIVE" "{}
+rc=0"
+check "no gh login, local-path origin: gh is not asked" "$([ -e "$TMP/gh-noauth-calls" ] && echo asked || echo not-asked)" "not-asked"
+mkdir -p "$TMP/fileorigin" && git -C "$TMP/fileorigin" init -q && git -C "$TMP/fileorigin" remote add origin "file:///nowhere.git"
+NATIVE=$(cd "$TMP/fileorigin" && bash -c "set -o pipefail; $GH_NOAUTH
+  source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
+check "no gh login, file:// origin: no blockers" "$NATIVE" "{}
+rc=0"
+# A GitHub origin with no login is still a failed scan (#462 fails closed), scp-style or https.
+for url in git@github.com:acme/shop.git https://github.com/acme/shop.git; do
+  mkdir -p "$TMP/ghorigin" && git -C "$TMP/ghorigin" init -q
+  git -C "$TMP/ghorigin" remote remove origin 2>/dev/null; git -C "$TMP/ghorigin" remote add origin "$url"
+  NATIVE=$(cd "$TMP/ghorigin" && bash -c "set -o pipefail; $GH_NOAUTH
+    source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
+  check "no gh login, GitHub origin $url: a failed scan, not no blockers" "$NATIVE" "rc=1"
+done
 # A page with data AND errors (a field-level error nulls that node's blockedBy) is a failed scan, not "unblocked".
 NATIVE=$(bash -c "gh() { echo '{\"data\":{\"repository\":{\"issues\":{\"nodes\":[{\"number\":5,\"blockedBy\":null}]}}},\"errors\":[{\"message\":\"timeout\"}]}'; return 1; }
   source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_repo() { echo acme/shop; }; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)

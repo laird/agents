@@ -87,6 +87,12 @@ _ideps_gh_blockers() {
   if ! git remote get-url origin >/dev/null 2>&1 || ! command -v gh >/dev/null 2>&1; then
     echo '{}'; return 0
   fi
+  # An origin that is a local path (a bare repo, a test fixture) is no GitHub repository,
+  # whatever gh says: without a login, gh fails its auth check before it looks at the
+  # remote, and that must not read as a failed scan (#479).
+  if _ideps_origin_is_local; then
+    echo '{}'; return 0
+  fi
   if ! repo=$(_ideps_gh_repo); then
     # An origin that is not a GitHub repository (a local bare repo, another host) has nothing
     # to ask: gh says so plainly. Any other failure (a rate limit, an outage) is a failed scan.
@@ -125,6 +131,18 @@ _ideps_gh_blockers() {
                      else error("no data") end' 2>/dev/null && return 0
   echo "⏳ GitHub's blocked-by relationships could not be read (a rate limit, an outage, or a failed request) (#462)" >&2
   return 1
+}
+
+# _ideps_origin_is_local — true when origin's URL names a path on this machine: a file://
+# URL, or no scheme and no scp-style "host:" (git reads such a URL as a path).
+_ideps_origin_is_local() {
+  local url
+  url=$(git remote get-url origin 2>/dev/null) || return 1
+  case "$url" in
+    file://*) return 0 ;;
+    *://*|*:*) return 1 ;;
+    *) return 0 ;;
+  esac
 }
 
 # _ideps_state_is_met <state> — true (exit 0) for a closed state, or none.
