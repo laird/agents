@@ -17,12 +17,13 @@
 #   3. under tmux, opens the session if it is gone, so the sentinel adds a
 #      manager window to it instead of bootstrapping a fresh, worker-less manifest;
 #   4. starts each worker slot that has no live agent, in its own worktree, through
-#      restart-worker.sh. The branch, uncommitted edits and claims stay. What it
+#      restart-worker.sh (under tmux, in a pane of the swarm's own session). The branch, uncommitted edits and claims stay. What it
 #      sends follows the reboot-recovery rules (manager-resume Step 4b,
 #      worktree-issue.sh): a `claimed` issue goes back to its worktree as a
 #      dispatch the loop's first tick resumes; an `open` or `unknown` one gets
-#      `/fix N` for that issue only, so an unanswered tracker never leads to a
-#      fresh claim; a `closed` or issue-less worktree gets the plain loop. A slot
+#      `/fix N` for that issue only (a shell-loop agent, which takes no typed
+#      prompt, gets a dispatch), so an unanswered tracker never leads to a fresh
+#      claim; a `closed` or issue-less worktree gets the plain loop. A slot
 #      whose worktree is gone, or that worktree-issue.sh does not list, is left
 #      stopped and reported as failed. A `paused` slot stays paused;
 #   5. starts the manager through `idle-sentinel.sh --once` (a wake file), which
@@ -52,16 +53,30 @@ _ctlr_pid_cwd() {
   else lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1; fi
 }
 
-# True when an agent process runs with its working directory in <dir>.
+# True when a worker runs with its working directory in <dir>. A worker is an agent
+# CLI, found by its command name or the first two words of its command line as
+# claim-owner.sh's _co_is_agent does (`node /…/bin/gemini`, a versioned claude
+# binary), or a shell-loop driver (`bash …/codex-fix-loop.sh`), which is alive
+# between agent runs when no agent process exists.
 _ctlr_agent_in() {  # <dir>
-  local dir="$1" pid name cwd names=" $AUTOCODER_CTL_AGENT_NAMES "
-  while read -r pid name; do
+  local dir="$1" pid comm args w n hit cwd names=" $AUTOCODER_CTL_AGENT_NAMES "
+  while read -r pid comm args; do
     [ -n "$pid" ] || continue
-    name=$(basename -- "$name")
-    case "$names" in *" $name "*) ;; *) continue ;; esac
+    hit=false
+    case "$names" in *" ${comm##*/} "*) hit=true ;; esac
+    if ! $hit; then
+      n=0
+      for w in $args; do
+        w="${w##*/}"
+        case "$w" in *-fix-loop.sh) hit=true; break ;; esac
+        if [ "$n" -lt 2 ]; then case "$names" in *" $w "*) hit=true; break ;; esac; fi
+        n=$((n + 1)); [ "$n" -ge 3 ] && break
+      done
+    fi
+    $hit || continue
     cwd=$(_ctlr_pid_cwd "$pid") || continue
     case "$cwd" in "$dir"|"$dir"/*) return 0 ;; esac
-  done < <(ps -eo pid=,comm= 2>/dev/null)
+  done < <(ps -eo pid=,comm=,args= 2>/dev/null)
   return 1
 }
 
@@ -140,8 +155,8 @@ _ctlr_run() {  # <dir> <cmd> [args...]
 _ctlr_tmux() { run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux "$@" 3>&- 8>&-; }
 
 # One worker slot. Appends a JSON object to _R_WORKERS.
-_ctlr_worker() {  # <number> <worktree> <state>
-  local n="$1" wt="$2" wstate="$3" row issue istate cmd prompt="" dispatched=false status reason="" pane=""
+_ctlr_worker() {  # <number> <worktree> <state> <commandMode>
+  local n="$1" wt="$2" wstate="$3" mode="$4" row issue istate cmd prompt="" dispatched=false status reason="" pane=""
   _ctlr_add() {  # <status> [reason]
     _R_WORKERS+=("$(jq -cn --argjson n "$n" --arg wt "$wt" --arg status "$1" --arg reason "${2:-}" \
       --arg issue "${issue:-}" --arg istate "${istate:-}" --arg pane "$pane" --argjson dispatched "$dispatched" \
@@ -167,18 +182,35 @@ _ctlr_worker() {  # <number> <worktree> <state>
       _ctlr_run "$_S_ROOT" "${AUTOCODER_CTL_RESUME_DISPATCH_CMD:-${_ctlr_DIR}/dispatch-issue.sh}" "$issue" --worktree "$wt"
       [ "$_R_RC" -eq 0 ] || { _ctlr_add failed "dispatch-issue.sh $issue failed: $_R_LAST"; return; }
       dispatched=true ;;
-    open|unknown) prompt="$cmd" ;;
+    open|unknown)
+      # The worker resumes that issue, never a fresh pick. An interactive agent is
+      # sent /fix N. A shell-loop agent takes no typed prompt (restart-worker.sh
+      # refuses --prompt for it), so the issue goes to its loop as a dispatch, which
+      # fails while the tracker cannot answer: the slot is then reported failed and a
+      # retry tries again.
+      if [ "$mode" = agent-input ]; then
+        prompt="$cmd"
+      else
+        _ctlr_run "$_S_ROOT" "${AUTOCODER_CTL_RESUME_DISPATCH_CMD:-${_ctlr_DIR}/dispatch-issue.sh}" "$issue" --worktree "$wt"
+        [ "$_R_RC" -eq 0 ] || { _ctlr_add failed "a shell-loop $_S_AGENT worker cannot be sent /fix $issue, and dispatch-issue.sh $issue failed: $_R_LAST"; return; }
+        dispatched=true
+      fi ;;
     closed|none) ;;
     *) _ctlr_add failed "worktree-issue.sh reported state '$istate'"; return ;;
   esac
 
-  if [ "$_S_MUX" = tmux ] && ! _ctlr_tmux list-panes -a -F '#{pane_current_path}' 2>/dev/null | grep -Fxq "$wt"; then
-    # restart-worker.sh relaunches the pane whose directory is the worktree.
-    _ctlr_tmux new-window -d -t "=$_S_SESSION:" -n "wt$n" -c "$wt" >/dev/null 2>&1 \
-      || { _ctlr_add failed "could not open a tmux window for worker $n"; return; }
-  fi
-
   local args=(--worktree "$wt" --mux "$_S_MUX" --agent "$_S_AGENT")
+  if [ "$_S_MUX" = tmux ]; then
+    # A pane of the swarm's own session in the worktree, else a new window there.
+    # Never another session's pane: after a stop, that is likely a person's own
+    # shell or editor in the worktree, and restart-worker.sh kills what a pane runs.
+    local tp
+    tp=$(_ctlr_tmux list-panes -s -t "=$_S_SESSION" -F '#{pane_current_path}|#{pane_id}' 2>/dev/null \
+      | awk -F'|' -v w="$wt" '$1 == w {print $2; exit}')
+    [ -n "$tp" ] || tp=$(_ctlr_tmux new-window -d -P -F '#{pane_id}' -t "=$_S_SESSION:" -n "wt$n" -c "$wt" 2>/dev/null)
+    [ -n "$tp" ] || { _ctlr_add failed "could not open a tmux window for worker $n"; return; }
+    args+=(--pane "$tp")
+  fi
   [ -n "$prompt" ] && args+=(--prompt "$prompt")
   _ctlr_run "$wt" "${AUTOCODER_CTL_RESTART_CMD:-${_ctlr_DIR}/restart-worker.sh}" "${args[@]}"
   if [ "$_R_RC" -ne 0 ]; then _ctlr_add failed "restart-worker.sh exited $_R_RC: $_R_LAST"; return; fi
@@ -255,17 +287,21 @@ ctl_verb_resume() {
     done <<<"$_R_ISSUES")
 
   _R_WORKERS=()
-  local n wt wstate
-  while IFS=$'\t' read -r n wt wstate; do
-    [ -n "$n" ] && _ctlr_worker "$n" "$wt" "$wstate"
-  done < <(jq -r '.workers | sort_by(.number)[] | [.number, .worktree, (.state // "")] | @tsv' "$_S_MANIFEST")
+  # A worker's command mode is in its entry; an entry without one gets its agent's
+  # usual mode (claude, gemini and grok take typed prompts).
+  local n wt wstate mode
+  while IFS=$'\t' read -r n wt wstate mode; do
+    [ -n "$n" ] && _ctlr_worker "$n" "$wt" "$wstate" "$mode"
+  done < <(jq -r '(.agent) as $a | .workers | sort_by(.number)[]
+      | [.number, .worktree, (.state // ""),
+         (.commandMode // (if ($a | IN("claude","gemini","grok")) then "agent-input" else "shell" end))] | @tsv' "$_S_MANIFEST")
 
   local manager reason_m=""
   if _ctlr_manager_alive; then
     manager=already_running
   else
     mkdir -p "$_S_ROOT/.autocoder" && : > "$_S_ROOT/.autocoder/wake"
-    _ctlr_run "$_S_ROOT" env AUTOCODER_SESSION="$_S_SESSION" AUTOCODER_AGENT="$_S_AGENT" AUTOCODER_REBOOT_RECOVER=1 \
+    _ctlr_run "$_S_ROOT" env AUTOCODER_SESSION="$_S_SESSION" AUTOCODER_AGENT="$_S_AGENT" AUTOCODER_MUX="$_S_MUX" AUTOCODER_REBOOT_RECOVER=1 \
       "${AUTOCODER_CTL_RESUME_SENTINEL_CMD:-${_ctlr_DIR}/idle-sentinel.sh}" --once --project "$_S_ROOT"
     if _ctlr_manager_alive; then
       manager=started

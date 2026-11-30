@@ -198,17 +198,19 @@ For each worker slot:
 
 | Slot | What happens | `status` |
 |---|---|---|
-| an agent process already runs in the worktree | nothing | `already_running` |
+| an agent already runs in the worktree (by command name or the first words of its command line, as `claim-owner.sh` checks), or a shell-loop driver (`*-fix-loop.sh`) | nothing | `already_running` |
 | `paused` in the manifest | nothing; it stays paused | `skipped` |
 | the worktree is gone | nothing; it is not recreated | `failed` |
 | the worktree holds a `claimed` issue | the issue goes back to the worktree as a dispatch (`dispatch-issue.sh`), then `restart-worker.sh` starts the loop, whose first tick resumes it | `started` |
-| an `open` or `unknown` issue | `restart-worker.sh --prompt "/autocoder:fix N"`, so the worker resumes that issue and never claims fresh work | `started` |
+| an `open` or `unknown` issue | `restart-worker.sh --prompt "/autocoder:fix N"`, so the worker resumes that issue and never claims fresh work. A shell-loop worker (`commandMode` other than `agent-input`; pi, droid, codex without goals) takes no typed prompt, so the issue goes to its loop as a dispatch instead; while the tracker cannot answer, that dispatch fails and the slot is `failed` until a retry | `started` |
 | a `closed` issue, or a branch naming none | `restart-worker.sh` with the plain loop | `started` |
 | not listed by `worktree-issue.sh` | nothing, since its claim cannot be checked | `failed` |
 
 These are the reboot-recovery rules (`worktree-issue.sh`, manager-resume Step 4b).
-Under tmux the verb first opens the session if it is gone, and a window in the
-worktree for each worker it starts. The started worker's new pane is written to
+Under tmux the verb first opens the session if it is gone. Each worker it starts
+gets a pane of the swarm's own session in its worktree (a new window when there is
+none), passed to `restart-worker.sh --pane`. A pane of another session in the
+worktree, such as a person's own shell after the stop, is never taken over. The started worker's new pane is written to
 the manifest.
 
 Then the manager: if none is alive (the manifest's `pid` with its start time, or

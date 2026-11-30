@@ -402,6 +402,21 @@ ctl_verb_stop_swarm() {
     [ "$(printf '%s' "$muxes" | grep -c .)" -eq 1 ] && mux="$muxes"
   fi
 
+  # A deliberate stop is kept in each stopped swarm's manifest (#457): the idle
+  # sentinel and reboot recovery leave a `stopped` swarm alone, and `resume` starts
+  # it again from the topology the manifest still holds. Marked BEFORE the panes
+  # close, so a sentinel tick in between cannot see a dead manager and bootstrap a
+  # worker-less manifest over it; put back as it was if the stop fails.
+  local marked=() was=() f prev
+  shopt -s nullglob
+  for f in "$_S_ROOT/$SWARM_STATE_DIR"/*.json; do
+    [ -z "$mux" ] || [ "$(jq -r '.mux // ""' "$f" 2>/dev/null)" = "$mux" ] || continue
+    jq -e 'type == "object"' "$f" >/dev/null 2>&1 || continue
+    prev=$(jq -r '.state // ""' "$f")
+    manifest_set_state "$f" stopped && { marked+=("$f"); was+=("$prev"); }
+  done
+  shopt -u nullglob
+
   local cmd="${AUTOCODER_CTL_STOP_SWARM_CMD:-${_ctls_DIR}/stop-parallel-agents.sh}"
   local args=()
   [ -n "$mux" ] && args+=(--mux "$mux")
@@ -413,7 +428,7 @@ ctl_verb_stop_swarm() {
   # stop-parallel-agents.sh only knows the claude- and gemini- tmux sessions. Close
   # any other tmux session a manifest names (codex-, droid-, pi-) that is still up.
   # Only when tmux is the multiplexer being stopped: --mux herdr leaves tmux alone.
-  local killed=() left=() f sess
+  local killed=() left=() sess
   if { [ -z "$mux" ] || [ "$mux" = tmux ]; } && command -v tmux >/dev/null 2>&1; then
     shopt -s nullglob
     for f in "$_S_ROOT/$SWARM_STATE_DIR"/*.json; do
@@ -428,24 +443,17 @@ ctl_verb_stop_swarm() {
     done
     shopt -u nullglob
   fi
-  # A deliberate stop is kept in each stopped swarm's manifest (#457): the idle
-  # sentinel and reboot recovery leave a `stopped` swarm alone, and `resume` starts
-  # it again from the topology the manifest still holds.
-  local marked=()
-  if [ "$_S_RC" -eq 0 ] && [ "${#left[@]}" -eq 0 ]; then
-    shopt -s nullglob
-    for f in "$_S_ROOT/$SWARM_STATE_DIR"/*.json; do
-      [ -z "$mux" ] || [ "$(jq -r '.mux // ""' "$f" 2>/dev/null)" = "$mux" ] || continue
-      jq -e 'type == "object"' "$f" >/dev/null 2>&1 || continue
-      manifest_set_state "$f" stopped && marked+=("$(basename "$f" .json)")
-    done
-    shopt -u nullglob
+  local i names=()
+  if [ "$_S_RC" -ne 0 ] || [ "${#left[@]}" -gt 0 ]; then
+    for i in "${!marked[@]}"; do manifest_set_state "${marked[$i]}" "${was[$i]:-running}" || true; done
+  else
+    for f in "${marked[@]+"${marked[@]}"}"; do names+=("$(basename "$f" .json)"); done
   fi
   local detail
   detail=$(jq -cn --arg repo "$_S_ROOT" --arg mux "$mux" --argjson stopped "$stopped" --argjson rc "$_S_RC" --arg out "$_S_LAST" \
     --argjson killed "$(printf '%s\n' "${killed[@]+"${killed[@]}"}" | jq -R . | jq -cs 'map(select(. != ""))')" \
     --argjson left "$(printf '%s\n' "${left[@]+"${left[@]}"}" | jq -R . | jq -cs 'map(select(. != ""))')" \
-    --argjson marked "$(printf '%s\n' "${marked[@]+"${marked[@]}"}" | jq -R . | jq -cs 'map(select(. != ""))')" \
+    --argjson marked "$(printf '%s\n' "${names[@]+"${names[@]}"}" | jq -R . | jq -cs 'map(select(. != ""))')" \
     '{repo: $repo, mux: (if $mux == "" then null else $mux end), stopped: $stopped,
       sessions_closed: $killed, sessions_still_running: $left, manifests_stopped: $marked,
       exit: $rc, output: $out}')

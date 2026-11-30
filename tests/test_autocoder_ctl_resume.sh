@@ -51,8 +51,8 @@ SH
 # idle-sentinel.sh --once: starts a manager unless $STUB/sentinel-fail exists.
 cat > "$STUB/sentinel" <<'SH'
 #!/bin/bash
-printf 'sentinel %s session=%s agent=%s recover=%s wake=%s\n' "$(IFS='|'; echo "$*")" "$AUTOCODER_SESSION" \
-  "$AUTOCODER_AGENT" "${AUTOCODER_REBOOT_RECOVER:-}" "$([ -e .autocoder/wake ] && echo present || echo absent)" \
+printf 'sentinel %s session=%s agent=%s mux=%s recover=%s wake=%s\n' "$(IFS='|'; echo "$*")" "$AUTOCODER_SESSION" \
+  "$AUTOCODER_AGENT" "${AUTOCODER_MUX:-}" "${AUTOCODER_REBOOT_RECOVER:-}" "$([ -e .autocoder/wake ] && echo present || echo absent)" \
   >> "$AUTOCODER_TEST_STUB/calls.log"
 [ -f "$AUTOCODER_TEST_STUB/sentinel-fail" ] && { echo "wake-failed:wake-file"; exit 0; }
 rm -f .autocoder/wake
@@ -153,7 +153,7 @@ has    "a claimed worktree gets its issue back as a dispatch" "dispatch 12|--wor
 has    "its worker runs the plain loop, in its worktree" "restart --worktree|$TMP/repo-wt-1|--mux|herdr|--agent|claude cwd=$TMP/repo-wt-1"
 has    "an open issue gets /fix for that issue only" "restart --worktree|$TMP/repo-wt-3|--mux|herdr|--agent|claude|--prompt|/autocoder:fix 15"
 hasnt  "an open issue is not dispatched" "dispatch 15"
-has    "the manager comes from the sentinel, for this session" "sentinel --once|--project|$REPO session=$SESSION agent=claude recover=1 wake=present"
+has    "the manager comes from the sentinel, for this session" "sentinel --once|--project|$REPO session=$SESSION agent=claude mux=herdr recover=1 wake=present"
 hasnt  "no slot 2 is started" "repo-wt-2"
 [ ! -e "$TMP/repo-wt-2" ] && ok "no worktree is created for the empty slot" || bad "repo-wt-2 was created"
 mf "new panes are recorded" '[.workers[] | .herdrPane] == ["p-repo-wt-1", "p-repo-wt-3"] and all(.workers[]; .state == "started")'
@@ -219,6 +219,53 @@ echo "Do you trust the files in this folder?" > "$STUB/screen-p-repo-wt-3"
 run 0 true "resume with a trust prompt on worker 3" -- resume --repo "$REPO"
 detail "the prompt is reported" '.detail.prompts_pending and .detail.prompts[0].worker == 3 and .detail.prompts[0].kind == "trust"'
 hasnt  "nothing is typed into the pane" "send"
+
+# ── a worker hosted by an interpreter, or a shell loop, counts as running ─────
+kill_all; manifest stopped; rm -f "$STUB/screen-p-repo-wt-3"
+printf '#!/usr/bin/env python3\nimport time\ntime.sleep(600)\n' > "$STUB/gemini"; chmod +x "$STUB/gemini"
+printf 'while :; do sleep 1; done\n' > "$STUB/codex-fix-loop.sh"
+(cd "$TMP/repo-wt-1" || exit 1; nohup bash -c 'exec -a node python3 "$1"' _ "$STUB/gemini" >/dev/null 2>&1 & echo $! >> "$STUB/pids")
+(cd "$TMP/repo-wt-3" || exit 1; nohup bash "$STUB/codex-fix-loop.sh" >/dev/null 2>&1 & echo $! >> "$STUB/pids")
+sleep 0.3
+run 0 true "resume with a node-hosted agent and a shell loop running" -- resume --repo "$REPO"
+detail "both count as already running" '.detail.already_running == [1,3] and .detail.started == []'
+hasnt  "neither is restarted" "restart"
+
+# ── a shell-loop worker gets its open issue as a dispatch, not a typed prompt ──
+kill_all; manifest stopped; rows claimed open
+jq '.agent = "codex" | .workers[1].commandMode = "shell"' "$MF" > "$MF.tmp" && mv "$MF.tmp" "$MF"
+run 0 true "resume a shell-loop worker on an open issue" -- resume --repo "$REPO"
+has    "its issue is dispatched" "dispatch 15|--worktree|$TMP/repo-wt-3"
+hasnt  "it is not sent a prompt" "--prompt"
+detail "the dispatch is reported" '(.detail.workers[] | select(.number == 3) | .dispatched)'
+
+# ── tmux: the session is reopened, and each worker gets a pane of its own ────
+# tmux stub: has-session fails until new-session ran; list-panes shows a person's
+# pane in the worktree in ANOTHER session, which resume must not take.
+cat > "$STUB/bin/tmux" <<'SH'
+#!/bin/bash
+printf 'tmux %s\n' "$(IFS='|'; echo "$*")" >> "$AUTOCODER_TEST_STUB/calls.log"
+case "$1" in
+  has-session) [ -f "$AUTOCODER_TEST_STUB/tmux-up" ] ;;
+  new-session) touch "$AUTOCODER_TEST_STUB/tmux-up" ;;
+  list-panes)  case " $* " in *" -a "*) printf '%s|mine:0.0\n' "$AUTOCODER_TEST_WT3" ;; esac ;;
+  new-window)  n=$(cat "$AUTOCODER_TEST_STUB/tmux-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$AUTOCODER_TEST_STUB/tmux-n"; echo "%$n" ;;
+  list-windows) printf 'resume\nwt1\nwt3\n' ;;
+esac
+SH
+chmod +x "$STUB/bin/tmux"
+export AUTOCODER_TEST_WT3="$TMP/repo-wt-3"
+kill_all; manifest stopped; rows claimed open; rm -f "$STUB/tmux-up" "$STUB/tmux-n"
+jq '.mux = "tmux" | del(.workers[].herdrPane)' "$MF" > "$MF.tmp" && mv "$MF.tmp" "$MF"
+sed -i 's/herdr pane p-/tmux pane %/' "$STUB/restart"
+run 0 true "resume a tmux swarm"                     -- resume --repo "$REPO"
+has    "the session is reopened under its own name" "tmux new-session|-d|-s|$SESSION|-n|resume|-c|$REPO"
+has    "worker 3 gets a new window in the swarm session" "tmux new-window|-d|-P|-F|#{pane_id}|-t|=$SESSION:|-n|wt3|-c|$TMP/repo-wt-3"
+has    "restart-worker is given that exact pane" "--mux|tmux|--agent|claude|--pane|%2|--prompt|/autocoder:fix 15"
+hasnt  "the person's pane in another session is not used" "mine:0.0"
+has    "the placeholder window is closed" "tmux kill-window|-t|=$SESSION:resume"
+has    "the sentinel is told the swarm's mux" "mux=tmux recover=1"
+mf "tmux panes are recorded" '[.workers[].tmuxTarget] == ["%repo-wt-1", "%repo-wt-3"]'
 
 echo ""
 echo "autocoder-ctl resume: $PASS passed, $FAIL failed"

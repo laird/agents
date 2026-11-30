@@ -11,7 +11,11 @@
 # worker-health.sh flags a worker as UNHEALTHY (stalled AND high memory).
 #
 # Usage:
-#   restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok] [--prompt TEXT]
+#   restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok] [--prompt TEXT] [--pane TARGET]
+#
+# --pane (tmux) names the pane to relaunch in, instead of the first pane in any
+# session whose directory is the worktree. autocoder-ctl resume passes a pane of the
+# swarm's own session, so a person's own pane in the worktree is never taken over.
 #
 # --prompt replaces the agent's usual loop command. Quota failover passes
 # /fix N or /autocoder:fix N so the new agent resumes that issue. The worktree
@@ -36,6 +40,7 @@ MUX=""
 AGENT=""
 WORKTREE=""
 PROMPT_OVERRIDE=""
+PANE_TARGET=""
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -43,8 +48,9 @@ while [[ $# -gt 0 ]]; do
     --agent)    AGENT="$2";    shift 2 ;;
     --worktree) WORKTREE="$2"; shift 2 ;;
     --prompt)   PROMPT_OVERRIDE="$2"; shift 2 ;;
+    --pane)     PANE_TARGET="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok] [--prompt TEXT]"
+      echo "Usage: restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok] [--prompt TEXT] [--pane TARGET]"
       exit 0
       ;;
     *)
@@ -142,7 +148,8 @@ if [ "$MUX" = "tmux" ]; then
   # Find the pane whose current path matches the worktree, in any session.
   # A quota failover changes the agent, so the live pane may still sit in the
   # previous agent's session (<old>-<project>) rather than $SESSION_NAME.
-  PANE=$(tmux list-panes -a \
+  case "$PANE_TARGET" in -*|*[[:cntrl:]]*) echo "❌ --pane '$PANE_TARGET' is not a pane target" >&2; exit 1 ;; esac
+  [ -n "$PANE_TARGET" ] && PANE="$PANE_TARGET" || PANE=$(tmux list-panes -a \
       -F '#{pane_current_path}|#{session_name}:#{window_index}.#{pane_index}' 2>/dev/null \
     | awk -F'|' -v w="$WORKTREE" '$1==w {print $2; exit}')
 
