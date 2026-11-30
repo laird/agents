@@ -55,6 +55,9 @@ else
   # cleanup's kill-server destroys their sessions. Agents run inside tmux, so this
   # is the common case, not the edge case.
   unset TMUX
+  # --agent claude must mean claude (#461): quota failover reads the host's real
+  # quota state and can swap in another installed agent.
+  export AUTOCODER_STRICT_AGENT=1
   mkdir -p "$TMUX_TMPDIR" "$TMPROOT/bin" "$TMPROOT/proj"
   # kill-server is unrecoverable, so never take the sandbox on faith: ask the server
   # we would actually reach where its socket lives, and refuse if it is not ours.

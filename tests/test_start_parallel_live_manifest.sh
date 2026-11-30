@@ -29,6 +29,10 @@ fi
 TMPROOT=$(mktemp -d /tmp/splm.XXXXXX)
 export TMUX_TMPDIR="$TMPROOT/s"
 unset TMUX
+# --agent claude must mean claude (#461): the launcher's quota failover reads the
+# host's real quota state and, with claude marked exhausted there, started the real
+# codex in the sandbox (session codex-proj) and failed every check.
+export AUTOCODER_STRICT_AGENT=1
 mkdir -p "$TMUX_TMPDIR" "$TMPROOT/bin" "$TMPROOT/proj"
 cleanup() {
   local sock

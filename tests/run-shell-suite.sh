@@ -41,6 +41,11 @@ unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE
 # shellcheck source=lib/merge-job-env.sh
 source "$ROOT/tests/lib/merge-job-env.sh"
 
+# The developer's herdr session (#461): a test must never launch, register or close
+# panes in the real herdr. Each test's prelude does this too; this covers pytest files.
+# shellcheck source=lib/no-real-herdr.sh
+source "$ROOT/tests/lib/no-real-herdr.sh"
+
 # Tests drive merge jobs, which append merge-attempt events (#184). Keep those out
 # of the real ~/.local/state/autocoder/merge-events.jsonl.
 SUITE_EVENTS=$(mktemp "${TMPDIR:-/tmp}/suite-merge-events.XXXXXX")

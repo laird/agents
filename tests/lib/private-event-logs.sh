@@ -41,6 +41,10 @@ export AUTOCODER_ISSUE_EVENTS AUTOCODER_MERGE_EVENTS AUTOCODER_LANDING_TIMINGS A
 # shellcheck source=merge-job-env.sh
 source "$(dirname "${BASH_SOURCE[0]}")/merge-job-env.sh"
 
+# The developer's herdr session (#461): HERDR_* dropped, the socket pointed nowhere.
+# shellcheck source=no-real-herdr.sh
+source "$(dirname "${BASH_SOURCE[0]}")/no-real-herdr.sh"
+
 # Merge/sentinel state (#272). autocoder_tmp_root now defaults to the persistent
 # ~/.local/state/autocoder/merge, so a test that launches or polls a merge
 # without choosing AUTOCODER_TMP would leave fake .pid/.exit/.run.sh files there

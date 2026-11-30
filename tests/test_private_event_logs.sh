@@ -70,6 +70,35 @@ got=$(env $(for v in $JOB_VARS; do printf '%s=leak ' "$v"; done) bash -c '
 grep -q '^source "$ROOT/tests/lib/merge-job-env.sh"' "$ROOT/tests/run-shell-suite.sh" \
   && ok "run-shell-suite.sh drops them for the whole suite (pytest files too)" || bad "run-shell-suite.sh does not source merge-job-env.sh"
 
+echo "=== the developer's herdr session is unreachable (#461) ==="
+HERDR_VARS="HERDR_ENV HERDR_PANE_ID HERDR_TAB_ID HERDR_WORKSPACE_ID HERDR_BIN_PATH"
+for lib in "$PRELUDE" "$ROOT/tests/lib/no-real-herdr.sh"; do
+  got=$(env HERDR_ENV=1 HERDR_PANE_ID=w1:p1 HERDR_TAB_ID=w1:t1 HERDR_WORKSPACE_ID=w1 HERDR_BIN_PATH=/x/herdr \
+        HERDR_SOCKET_PATH="$HOME/.config/herdr/herdr.sock" TMPDIR="$TMP" bash -c '
+    source "$1"; for v in $2; do [ -z "${!v+set}" ] || printf "%s " "$v"; done
+    printf "|%s" "$HERDR_SOCKET_PATH"' _ "$lib" "$HERDR_VARS")
+  left=${got%%|*}; sock=${got#*|}
+  [ -z "$left" ] && ok "$(basename "$lib") drops the herdr pane variables" || bad "$(basename "$lib") left: $left"
+  case "$sock" in
+    "$TMP"/test-no-herdr.*/herdr.sock) [ ! -e "$sock" ] && [ "$(stat -c %a "$(dirname "$sock")")" = 700 ] \
+        && ok "$(basename "$lib") points HERDR_SOCKET_PATH at a dead socket in a private dir" \
+        || bad "$(basename "$lib"): socket '$sock' exists or its dir is not 0700" ;;
+    *) bad "$(basename "$lib") left HERDR_SOCKET_PATH at '$sock'" ;;
+  esac
+done
+grep -q '^source "$ROOT/tests/lib/no-real-herdr.sh"' "$ROOT/tests/run-shell-suite.sh" \
+  && ok "run-shell-suite.sh cuts off herdr for the whole suite (pytest files too)" || bad "run-shell-suite.sh does not source no-real-herdr.sh"
+# The live check: when herdr answers on its default socket (a developer's session,
+# real HOME), the prelude must make it unreachable. This file's own prelude already
+# moved HERDR_SOCKET_PATH, so probe the default with the variable dropped.
+if command -v herdr >/dev/null 2>&1 && env -u HERDR_SOCKET_PATH timeout 5 herdr workspace list >/dev/null 2>&1; then
+  if bash -c 'source "$1"; timeout 5 herdr workspace list' _ "$PRELUDE" >/dev/null 2>&1; then
+    bad "a test still reaches the running herdr server after the prelude"
+  else
+    ok "the running herdr server is unreachable after the prelude"
+  fi
+fi
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
