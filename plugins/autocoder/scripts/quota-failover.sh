@@ -258,7 +258,10 @@ manager_resume_lines() {
 }
 
 plan_worker_switch() {
-  local wt="$1" mux="$2" agent="$3" issue="$4" prompt=""
+  local wt="$1" mux="$2" agent="$3" issue="$4" session="${5:-}" prompt=""
+  # The swarm the worker belongs to (#475), so restart-worker reads its manifest.
+  local sess=()
+  [ -n "$session" ] && sess=(--session "$session")
   if resolve_worker_launch "$agent" "$AGENTS_REPO_ROOT" "$mux" >/dev/null; then
     if [ "$WORKER_COMMAND_MODE" = "agent-input" ]; then
       prompt=$(worker_resume_prompt "$agent" "$issue")
@@ -266,16 +269,16 @@ plan_worker_switch() {
     [ -n "$AGENT_LAUNCH_CMD" ] && quota_log "LAUNCH $AGENT_LAUNCH_CMD"
   fi
   if [ -n "$prompt" ]; then
-    quota_log "CMD $RESTART --worktree $wt --mux $mux --agent $agent --prompt '$prompt'"
+    quota_log "CMD $RESTART --worktree $wt --mux $mux --agent $agent${session:+ --session $session} --prompt '$prompt'"
   else
-    quota_log "CMD $RESTART --worktree $wt --mux $mux --agent $agent"
+    quota_log "CMD $RESTART --worktree $wt --mux $mux --agent $agent${session:+ --session $session}"
     quota_log "RESUME shell-loop keeps the working claim"
   fi
   [ "$DRY" = true ] && return 0
   if [ -n "$prompt" ]; then
-    "$RESTART" --worktree "$wt" --mux "$mux" --agent "$agent" --prompt "$prompt"
+    "$RESTART" --worktree "$wt" --mux "$mux" --agent "$agent" "${sess[@]}" --prompt "$prompt"
   else
-    "$RESTART" --worktree "$wt" --mux "$mux" --agent "$agent"
+    "$RESTART" --worktree "$wt" --mux "$mux" --agent "$agent" "${sess[@]}"
   fi
 }
 
@@ -408,9 +411,10 @@ switch_manager() {
 }
 
 switch_worker() {
-  local from="$1" to="$2" mux="$3" wt="$4" issue="$5" reset_text="$6"
+  local from="$1" to="$2" mux="$3" wt="$4" issue="$5" reset_text="$6" manifest="${7:-}"
   quota_log "SWITCH worker worktree=$wt from=$from to=$to mux=$mux issue=${issue:-none}"
-  plan_worker_switch "$wt" "$mux" "$to" "$issue" || return 1
+  # restart-worker finds a manifest by session name, which is its file name.
+  plan_worker_switch "$wt" "$mux" "$to" "$issue" "${manifest:+$(basename "$manifest" .json)}" || return 1
   [ "$DRY" = true ] && return 0
   quota_state_set current "$wt" "$to"
   quota_state_set switched "$wt" "$(quota_now)"
@@ -482,7 +486,7 @@ tick() {
         switch_manager "$kind" "$best" "$mux" "$target" "$place" "$session" "$manifest" "$name" || true
       else
         issue=$(quota_issue_of_worktree "$place")
-        switch_worker "$kind" "$best" "$mux" "$place" "$issue" "$LAST_RESET" || true
+        switch_worker "$kind" "$best" "$mux" "$place" "$issue" "$LAST_RESET" "$manifest" || true
       fi
     elif quota_status_idle "$status"; then
       best=$(quota_best_usable || true)
@@ -497,7 +501,7 @@ tick() {
           switch_manager "$kind" "$best" "$mux" "$target" "$place" "$session" "$manifest" "$name" || true
         else
           issue=$(quota_issue_of_worktree "$place")
-          switch_worker "$kind" "$best" "$mux" "$place" "$issue" "" || true
+          switch_worker "$kind" "$best" "$mux" "$place" "$issue" "" "$manifest" || true
         fi
       fi
     fi

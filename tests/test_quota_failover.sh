@@ -310,7 +310,7 @@ rm -f "$T/watch-state.json"
 OUT=$(run_watch --once --repo "$REPO")
 assert_contains "once comments the issue" "COMMENT issue=419" "$OUT"
 assert_contains "once notifies" "NOTIFY Quota failover: claude → grok" "$OUT"
-assert_contains "once restart argv is the grok resume" "--worktree $WT --mux herdr --agent grok --prompt /fix 419" "$(cat "$T/restart-argv")"
+assert_contains "once restart argv is the grok resume" "--worktree $WT --mux herdr --agent grok --session claude-repo --prompt /fix 419" "$(cat "$T/restart-argv")"
 assert_contains "once raises a herdr notification" "notification show" "$(cat "$T/herdr-argv")"
 OUT=$(run_watch --once --repo "$REPO")
 assert_contains "cooldown skips a second worker restart" "SKIP worker" "$OUT"
@@ -338,7 +338,7 @@ write_manifest tmux running
 rm -f "$T/watch-state.json"
 : > "$T/tmux-argv"
 OUT=$(CODEX_AUTH_RC=1 TMUX_ARGV="$T/tmux-argv" TMUX_WT="$WT" TMUX_PANE="$T/tmux-pane" run_watch --dry-run --repo "$REPO")
-assert_contains "tmux pane text switches the worker" "--mux tmux --agent grok --prompt '/fix 419'" "$OUT"
+assert_contains "tmux pane text switches the worker" "--mux tmux --agent grok --session claude-repo --prompt '/fix 419'" "$OUT"
 
 # Failback: claude's recorded reset has passed and the grok pane is idle.
 python3 - "$T/watch-state.json" <<PY
@@ -542,7 +542,7 @@ PY
 rm -f "$T/watch-state.json"
 OUT=$(QUOTA_TEST_PATH="$T/goalsbin" CODEX_AUTH_RC=0 run_watch --dry-run --repo "$REPO")
 assert_contains "codex worker launch is approval-never" "LAUNCH codex --ask-for-approval never" "$OUT"
-assert_contains "codex worker restart carries the goal" "--agent codex --prompt '/goal" "$OUT"
+assert_contains "codex worker restart carries the goal" "--agent codex --session claude-repo --prompt '/goal" "$OUT"
 assert_contains "codex manager resumes with its goal" "PROMPT /goal Monitor and coordinate workers" "$OUT"
 assert_not_contains "codex manager is not given the claude resume command" "PROMPT /manager-resume" "$OUT"
 assert_not_contains "codex failover does not open a pull request" "gh pr create" "$OUT"
@@ -560,6 +560,38 @@ else
 fi
 assert_contains "tmux restart respawns the cwd pane" "respawn-pane -k -t claude-repo:0.1" "$(cat "$T/tmux-argv")"
 assert_not_contains "tmux restart error is not a missing session" "No tmux session" "$(cat "$T/restart.err" "$T/restart.out")"
+
+# #475: a swarm started under its own session name. restart-worker reads the
+# manifest the caller names, not <agent>-<project>.
+python3 - "$REPO/.autocoder/swarm/claude-repo.json" "$REPO/.autocoder/swarm/hand-swarm.json" "$T/issues" <<'PY2'
+import json, sys
+src, dst, issues = sys.argv[1:]
+m = json.load(open(src))
+m["session"] = "hand-swarm"; m["issueSource"] = "file"; m["issueDir"] = issues
+for w in m["workers"]:
+    w["state"] = "paused"
+json.dump(m, open(dst, "w"))
+PY2
+restart_in_wt() { (cd "$WT" && PATH="$T/bin:/usr/bin:/bin" HOME="$T/home" bash "$SCRIPTS/restart-worker.sh" "$@") >"$T/restart.out" 2>&1; }
+: > "$T/tmux-argv"
+restart_in_wt --worktree "$WT" --mux tmux --agent grok --session hand-swarm --prompt '/fix 419' \
+  && ok "restart with --session succeeds" || bad "restart with --session succeeds — $(cat "$T/restart.out")"
+assert_contains "--session exports the swarm's issue backend" "export ISSUE_SOURCE=file" "$(cat "$T/tmux-argv")"
+assert_contains "--session reads the worker's paused state" "Paused worker relaunched" "$(cat "$T/restart.out")"
+assert_not_contains "a paused worker is not sent the prompt" "/fix 419" "$(cat "$T/tmux-argv")"
+: > "$T/tmux-argv"
+restart_in_wt --worktree "$WT" --mux tmux --agent grok --prompt '/fix 419' \
+  && ok "restart without --session still works" || bad "restart without --session still works — $(cat "$T/restart.out")"
+assert_not_contains "without --session the derived name misses the hand-named swarm" "ISSUE_SOURCE" "$(cat "$T/tmux-argv")"
+: > "$T/tmux-argv"
+if restart_in_wt --worktree "$WT" --mux tmux --agent grok --session no-such-swarm; then
+  bad "a --session with no manifest is refused"
+else
+  assert_contains "a --session with no manifest is refused" "No swarm manifest for session 'no-such-swarm'" "$(cat "$T/restart.out")"
+fi
+[ ! -s "$T/tmux-argv" ] && ok "a refused --session kills nothing" || bad "a refused --session touched tmux — $(cat "$T/tmux-argv")"
+restart_in_wt --worktree "$WT" --session ../x && bad "a path is not a session name" || ok "a path is not a session name"
+rm -f "$REPO/.autocoder/swarm/hand-swarm.json"
 
 # --ensure installs one cron line and keeps the others.
 # PATH is this test's fakes plus the real PATH minus crontab, systemctl,

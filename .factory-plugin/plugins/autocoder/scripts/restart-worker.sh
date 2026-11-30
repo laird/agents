@@ -11,11 +11,18 @@
 # worker-health.sh flags a worker as UNHEALTHY (stalled AND high memory).
 #
 # Usage:
-#   restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok] [--prompt TEXT] [--pane TARGET]
+#   restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok]
+#                     [--session NAME] [--prompt TEXT] [--pane TARGET]
 #
 # --pane (tmux) names the pane to relaunch in, instead of the first pane in any
 # session whose directory is the worktree. autocoder-ctl resume passes a pane of the
 # swarm's own session, so a person's own pane in the worktree is never taken over.
+#
+# --session names the swarm the worker belongs to, whose manifest
+# (.autocoder/swarm/<NAME>.json) supplies the issue backend and the worker's
+# state (#475). Callers that know the swarm (autocoder-ctl restart, quota
+# failover) pass it, so a swarm started under another session name is found.
+# Without it the name is derived as <agent>-<project>.
 #
 # --prompt replaces the agent's usual loop command. Quota failover passes
 # /fix N or /autocoder:fix N so the new agent resumes that issue. The worktree
@@ -41,6 +48,7 @@ AGENT=""
 WORKTREE=""
 PROMPT_OVERRIDE=""
 PANE_TARGET=""
+SESSION_OVERRIDE=""
 
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -49,8 +57,12 @@ while [[ $# -gt 0 ]]; do
     --worktree) WORKTREE="$2"; shift 2 ;;
     --prompt)   PROMPT_OVERRIDE="$2"; shift 2 ;;
     --pane)     PANE_TARGET="$2"; shift 2 ;;
+    --session)  SESSION_OVERRIDE="$2"; shift 2
+                case "$SESSION_OVERRIDE" in
+                  */*|.*|"") echo "❌ --session: '$SESSION_OVERRIDE' is not a session name" >&2; exit 1 ;;
+                esac ;;
     -h|--help)
-      echo "Usage: restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok] [--prompt TEXT] [--pane TARGET]"
+      echo "Usage: restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok] [--session NAME] [--prompt TEXT] [--pane TARGET]"
       exit 0
       ;;
     *)
@@ -115,9 +127,15 @@ fi
 
 PROJECT_ROOT=$(resolve_main_worktree)
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
-SESSION_NAME="${AGENT}-${PROJECT_NAME}"
+SESSION_NAME="${SESSION_OVERRIDE:-${AGENT}-${PROJECT_NAME}}"
 CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
 MANIFEST_PATH=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")
+# A swarm the caller named must have a manifest: relaunching without it would
+# drop the swarm's issue backend and ignore a paused slot (#475).
+if [ -n "$SESSION_OVERRIDE" ] && [ ! -f "$MANIFEST_PATH" ]; then
+  echo "❌ No swarm manifest for session '$SESSION_OVERRIDE' ($MANIFEST_PATH)" >&2
+  exit 1
+fi
 WORKER_STATE=""
 WORKER_NUM=""
 if [ -f "$MANIFEST_PATH" ]; then

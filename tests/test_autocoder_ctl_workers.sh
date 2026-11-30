@@ -201,8 +201,8 @@ hasnt "the cmux workspace was not closed"        "close"
 
 # ── restart: restart-worker.sh with the manifest's mux and agent ──────────────
 run 0 true "restart a worker"                    -- restart "$TMP/wt-3"
-has  "restart passes the worktree, mux and agent, from the worktree" \
-     "restart --worktree|$TMP/wt-3|--mux|cmux|--agent|codex cwd=$TMP/wt-3"
+has  "restart passes the worktree, mux, agent and session, from the worktree" \
+     "restart --worktree|$TMP/wt-3|--mux|cmux|--agent|codex|--session|codex-proj cwd=$TMP/wt-3"
 detail "restart reports the script's last line"  '.detail.restarted and .detail.output == "✅ Worker restarted" and .detail.agent == "codex"'
 touch "$STUB/restart-fail"
 run 1 false "a failed restart is a failure"      -- restart "$TMP/wt-1"
@@ -220,7 +220,7 @@ JSON
 run 1 false "a worktree in two swarms is ambiguous" -- restart "$TMP/wt-3"
 detail "it asks for --session"                    '.detail | test("--session")'
 run 0 true "--session picks the swarm"            -- restart "$TMP/wt-3" --session droid-proj
-has  "the chosen swarm's mux and agent are used" "restart --worktree|$TMP/wt-3|--mux|tmux|--agent|droid cwd=$TMP/wt-3"
+has  "the chosen swarm's mux and agent are used" "restart --worktree|$TMP/wt-3|--mux|tmux|--agent|droid|--session|droid-proj cwd=$TMP/wt-3"
 echo '{not json' > "$SW/broken.json"
 run 0 true "an unreadable manifest is skipped"    -- restart "$TMP/wt-1"
 rm -f "$SW/broken.json" "$SW/droid-proj.json"

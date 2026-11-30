@@ -501,6 +501,9 @@ restart-worker --worktree <worktree_path> --mux cmux --agent codex
 kills the hung process (`tmux respawn-pane -k` / `cmux close-workspace`), and
 relaunches the agent's fix-loop in the same worktree. After restarting, re-read
 the worker's screen after a few seconds to confirm it came back up.
+Pass `--session <name>` for a swarm started under its own session name (by hand,
+or not as `<agent>-<project>`): the worker's issue backend and paused state come from
+`.autocoder/swarm/<name>.json`. `autocoder-ctl restart` and quota failover pass it.
 
 **herdr:** `worker-health` works unchanged (its memory/stall detection is cwd-based,
 no multiplexer calls), and `restart-worker --worktree <path>` auto-detects herdr

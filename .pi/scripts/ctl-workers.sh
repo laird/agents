@@ -19,8 +19,8 @@
 #       that worktree. The worktree, branch, claim and manifest entry stay as they are,
 #       so restart and remove-worker.sh work on it afterwards.
 #   restart <worktree> [--session <name>]
-#       restart-worker.sh for that worktree, with the manifest's mux and agent: the
-#       agent is relaunched in the same worktree and resumes its issue.
+#       restart-worker.sh for that worktree, with the manifest's mux, agent and
+#       session: the agent is relaunched in the same worktree and resumes its issue.
 
 _ctlw_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -267,6 +267,8 @@ ctl_verb_restart() {
   local args=(--worktree "$_W_WORKTREE")
   [ -n "$_W_MUX" ] && args+=(--mux "$_W_MUX")
   [ -n "$_W_AGENT" ] && args+=(--agent "$_W_AGENT")
+  # The swarm whose manifest holds this worker (#475): its session may not be <agent>-<project>.
+  [ -n "$_W_SESSION" ] && args+=(--session "$_W_SESSION")
 
   local log rc last
   log=$(mktemp "${TMPDIR:-/tmp}/autocoder-ctl-restart.XXXXXX") || { ctl_fail "$_W_WORKTREE" "cannot create a temp file"; return; }
