@@ -1,0 +1,121 @@
+#!/bin/bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+# quota_default_auth_probe (#453): for each probe shape (codex's `login status`,
+# the generic `auth status`, pi's `auth check --provider|--model`) the three
+# outcomes are authenticated, logged out, and a CLI without the subcommand,
+# which falls back to the credential check instead of "never usable".
+set -u
+PASS=0; FAIL=0
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
+LIB="$ROOT/plugins/autocoder/scripts/quota-failover-lib.sh"
+
+ok()  { echo "PASS: $1"; PASS=$((PASS + 1)); }
+bad() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+usable()     { if quota_default_auth_probe "$2" >/dev/null 2>&1; then ok "$1"; else bad "$1 — expected usable"; fi; }
+not_usable() { if quota_default_auth_probe "$2" >/dev/null 2>&1; then bad "$1 — expected not usable"; else ok "$1"; fi; }
+
+# shellcheck source=plugins/autocoder/scripts/quota-failover-lib.sh
+source "$LIB"
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/home" "$T/cwd"
+export HOME="$T/home"
+unset PI_CODING_AGENT_DIR XAI_API_KEY GROK_API_KEY CODEX_API_KEY OPENAI_API_KEY
+cd "$T/cwd" || exit 1
+
+# One stub for every agent. PROBE_MODE picks the answer:
+#   ok       — authenticated, exit 0
+#   out      — logged out (a definite "not logged in")
+#   unknown  — the CLI has no such subcommand
+# pi's stub records its argv and mimics pi 1.7: `auth status` is unknown,
+# `auth check` needs --provider/--model and prints ready/not_ready.
+cat > "$T/bin/agent" <<'STUB'
+#!/bin/bash
+base=$(basename "$0")
+printf '%s\n' "$*" >> "${PROBE_ARGV:-/dev/null}"
+if [ "$base" = pi ]; then
+  if [ "$1 $2" = "auth status" ]; then
+    echo 'Error: Unknown auth command "status". Use "pi auth login", "pi auth logout", "pi auth print-api-key", "pi auth print-bearer-token", or "pi auth check".'
+    exit 1
+  fi
+  if [ "$1 $2" = "auth check" ]; then
+    case "$PROBE_MODE" in
+      ok) echo ready; exit 0 ;;
+      out) echo not_ready; exit 1 ;;
+      unknown) echo 'Error: Unknown auth command "check".'; exit 1 ;;
+    esac
+  fi
+  exit 0
+fi
+case "$PROBE_MODE" in
+  ok) echo "Logged in"; exit 0 ;;
+  out) echo "Not logged in"; exit 1 ;;
+  unknown) echo "error: unrecognized subcommand '$2'"; exit 2 ;;
+esac
+STUB
+chmod +x "$T/bin/agent"
+for a in codex grok pi; do cp "$T/bin/agent" "$T/bin/$a"; done
+export PATH="$T/bin:/usr/bin:/bin"
+
+for agent in codex grok; do
+  PROBE_MODE=ok usable "$agent: authenticated is usable" "$agent"
+  PROBE_MODE=out not_usable "$agent: logged out is not usable" "$agent"
+  PROBE_MODE=unknown not_usable "$agent: unknown subcommand, no credential, is not usable" "$agent"
+done
+mkdir -p "$HOME/.codex" "$HOME/.grok"
+: > "$HOME/.codex/auth.json"; : > "$HOME/.grok/auth.json"
+for agent in codex grok; do
+  PROBE_MODE=unknown usable "$agent: unknown subcommand falls back to the credential file" "$agent"
+  PROBE_MODE=out not_usable "$agent: logged out stays not usable with a credential file" "$agent"
+done
+
+# ── pi ───────────────────────────────────────────────────────────────────────
+mkdir -p "$HOME/.pi/agent"
+printf '{"theme":"dark"}\n' > "$HOME/.pi/agent/settings.json"
+PROBE_MODE=ok not_usable "pi: no default provider or model is not usable" pi
+
+printf '{"defaultProvider":"anthropic"}\n' > "$HOME/.pi/agent/settings.json"
+: > "$T/argv"
+PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: ready provider is usable" pi
+grep -qx 'auth check --provider anthropic' "$T/argv" \
+  && ok "pi: probes auth check with the default provider" || bad "pi: probes auth check with the default provider — $(cat "$T/argv")"
+grep -q 'auth status' "$T/argv" && bad "pi: never calls auth status" || ok "pi: never calls auth status"
+PROBE_MODE=out not_usable "pi: not_ready provider is not usable" pi
+
+printf '{"defaultModel":"openai/gpt-5"}\n' > "$HOME/.pi/agent/settings.json"
+: > "$T/argv"
+PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: default model alone is usable" pi
+grep -qx 'auth check --model openai/gpt-5' "$T/argv" \
+  && ok "pi: probes auth check with the default model" || bad "pi: probes auth check with the default model — $(cat "$T/argv")"
+
+# Project settings override the agent directory; PI_CODING_AGENT_DIR moves it.
+mkdir -p "$T/cwd/.pi" "$T/altdir"
+printf '{"defaultProvider":"google"}\n' > "$T/cwd/.pi/settings.json"
+: > "$T/argv"
+PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: project settings are read" pi
+grep -qx 'auth check --provider google' "$T/argv" \
+  && ok "pi: project defaultProvider overrides the agent dir" || bad "pi: project defaultProvider overrides the agent dir — $(cat "$T/argv")"
+rm -rf "$T/cwd/.pi"
+printf '{"defaultProvider":"xai"}\n' > "$T/altdir/settings.json"
+: > "$T/argv"
+PI_CODING_AGENT_DIR="$T/altdir" PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: PI_CODING_AGENT_DIR is honoured" pi
+grep -qx 'auth check --provider xai' "$T/argv" \
+  && ok "pi: reads settings from PI_CODING_AGENT_DIR" || bad "pi: reads settings from PI_CODING_AGENT_DIR — $(cat "$T/argv")"
+
+# An older pi without `auth check` degrades to the credential check.
+printf '{"defaultProvider":"anthropic"}\n' > "$HOME/.pi/agent/settings.json"
+: > "$HOME/.pi/agent/auth.json"
+PROBE_MODE=unknown usable "pi: unknown auth command falls back to the credential file" pi
+
+# The fallback regex recognises pi's own wording.
+for msg in 'Error: Unknown auth command "status".' 'unknown subcommand' 'error: unrecognized subcommand' 'Unknown command: auth'; do
+  printf '%s' "$msg" | grep -qiE 'unknown ([a-z-]+ )?(sub)?command|unrecognized|unexpected argument|invalid choice|no such (sub)?command' \
+    && ok "fallback regex matches: $msg" || bad "fallback regex matches: $msg"
+done
+grep -qF 'unknown ([a-z-]+ )?(sub)?command' "$LIB" \
+  && ok "library carries the widened fallback regex" || bad "library carries the widened fallback regex"
+
+echo ""
+echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
+[ "$FAIL" -eq 0 ]

@@ -194,7 +194,7 @@ mkdir -p "$T/repo"
 printf '%s\n' '{"agentPreference":["gemini","grok"]}' > "$T/repo/.autocoder.json"
 best=$(QUOTA_REPO="$T/repo" quota_best_usable)
 [ "$best" = "gemini" ] && ok ".autocoder.json agentPreference is used" || bad ".autocoder.json agentPreference is used — $best"
-best=$(AUTOCODER_AGENT_PREFERENCE='pi' QUOTA_REPO="$T/repo" quota_best_usable)
+best=$(AUTOCODER_QUOTA_AUTH_PI='exit 0' AUTOCODER_AGENT_PREFERENCE='pi' QUOTA_REPO="$T/repo" quota_best_usable)
 [ "$best" = "pi" ] && ok "env preference wins over .autocoder.json" || bad "env preference wins over .autocoder.json — $best"
 unset AUTOCODER_AGENT_PREFERENCE QUOTA_REPO
 

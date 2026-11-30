@@ -408,11 +408,46 @@ quota_credential_present() {
   return 1
 }
 
+# pi has no `auth status`; `pi auth check` needs --provider or --model (#453).
+# Print the flag pair for pi's configured default: project .pi/settings.json
+# overrides the agent directory's settings.json, and defaultProvider wins over
+# defaultModel. Prints nothing (exit 1) when neither file names a default.
+quota_pi_auth_target() {
+  local agent_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+  python3 - "$agent_dir/settings.json" ".pi/settings.json" <<'PY'
+import json, sys
+merged = {}
+for path in sys.argv[1:]:
+    try:
+        with open(path) as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        continue
+    if isinstance(data, dict):
+        merged.update({k: v for k, v in data.items() if k in ("defaultProvider", "defaultModel")})
+for key, flag in (("defaultProvider", "--provider"), ("defaultModel", "--model")):
+    value = merged.get(key)
+    if isinstance(value, str) and value.strip():
+        print(flag)
+        print(value.strip())
+        sys.exit(0)
+sys.exit(1)
+PY
+}
+
 quota_default_auth_probe() {
   local agent="$1" out rc=0
-  local -a cmd
+  local -a cmd target
   case "$agent" in
     codex) cmd=(codex login status) ;;
+    pi)
+      # No configured provider means pi has nothing to run on: not usable.
+      local line
+      target=()
+      while IFS= read -r line; do target+=("$line"); done < <(quota_pi_auth_target)
+      [ "${#target[@]}" -eq 2 ] || return 1
+      cmd=(pi auth check "${target[@]}")
+      ;;
     *) cmd=("$agent" auth status) ;;
   esac
   if command -v timeout >/dev/null 2>&1; then
@@ -425,7 +460,9 @@ quota_default_auth_probe() {
       && return 1
     return 0
   fi
-  if printf '%s' "$out" | grep -qiE 'unknown command|unrecognized|unexpected argument|invalid choice|no such command|unknown subcommand'; then
+  # A CLI that lacks the probe's subcommand ("Unknown auth command", "unknown
+  # subcommand", ...) degrades to the credential check, never to "never usable".
+  if printf '%s' "$out" | grep -qiE 'unknown ([a-z-]+ )?(sub)?command|unrecognized|unexpected argument|invalid choice|no such (sub)?command'; then
     quota_credential_present "$agent"
     return $?
   fi
