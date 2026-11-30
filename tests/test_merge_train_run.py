@@ -839,6 +839,13 @@ def test_the_attribute_hook_is_still_asked_first(fx):
     del cyc.rc.hooks["attribute"]
 
 
+def test_a_variable_rooted_source_line_is_an_import():
+    refs = R.test_file_refs("tests/test_b.sh", 'source "$ROOT/plugins/autocoder/scripts/lib.sh"\n. "${SCRIPTS}/other.sh"\n')
+    assert R.direct_hit("tests/test_b.sh", refs, {"plugins/autocoder/scripts/lib.sh"})[0] == 2
+    assert R.direct_hit("tests/test_b.sh", refs, {"plugins/autocoder/scripts/other.sh"})[0] == 2
+    assert R.direct_hit("tests/test_b.sh", refs, {"plugins/autocoder/scripts/unrelated.sh"}) is None
+
+
 def test_failing_test_files_reads_the_retest_lines_else_test_paths_on_error_lines():
     assert R.failing_test_files(RED_ONE_FILE) == [TEST_FILE]
     assert R.failing_test_files("::error::vitest: failed tests/a.test.ts and src/b.ts\nnoise tests/c.test.ts\n") == ["tests/a.test.ts"]

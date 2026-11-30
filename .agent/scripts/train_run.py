@@ -165,7 +165,13 @@ def test_file_refs(test_path, content):
             continue
         for spec in REL_SPEC_RE.findall(line):
             refs.append((os.path.normpath(os.path.join(here, spec)), False))
-        for tok in PATH_TOKEN_RE.findall(line):
+        for mt in PATH_TOKEN_RE.finditer(line):
+            tok = mt.group(0)
+            if mt.start() and line[mt.start() - 1] in "${" and "/" in tok:
+                # `$ROOT/scripts/x.sh`, `${SCRIPTS}/x.sh`: the first segment is the variable's name, not a directory
+                tok = tok.split("/", 1)[1].lstrip("}")
+                refs.append((tok, True))
+                continue
             if tok.startswith("."):
                 refs.append((os.path.normpath(os.path.join(here, tok)), False))
             elif tok.startswith("/"):
