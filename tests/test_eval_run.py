@@ -362,7 +362,8 @@ def test_fake_github_fresh_rival_claim_prevents_duplicate_work(tmp_path, env):
     # A real race backs off within seconds, so the bounce classifier sees it: a case for this
     # side cannot list claim-bounced as silent, and rests on the outcome and ledger instead.
     runner = load_runner()
-    trace = runner.graded_trace(root, root / "repo", 1, runner.worker_env(root, root / "repo", "fake-github"))
+    traces = runner.issue_traces(root, root / "repo", 1, runner.worker_env(root, root / "repo", "fake-github"))
+    trace = traces[-1]  # the last attempt is the one graded, as run_case grades it
     assert [s["kind"] for s in trace["steps"]] == ["claimed", "released"]
     assert runner.verify(trace, {"classifiers_silent": ["claim-bounced"]}) == ["classifiers_silent:claim-bounced"]
 
