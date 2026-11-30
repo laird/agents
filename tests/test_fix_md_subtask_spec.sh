@@ -38,6 +38,24 @@ sys.exit(0 if sys.argv[2] in s[i:j] else 1)
 PY
   done
 
+  # The design-note comment runs under bash as written: a stub issue_comment
+  # captures the body, so an unescaped backtick (command substitution) shows up
+  # as an error or a hole in the text.
+  python3 - "$D" > "$BODY_FILE" <<'PY'
+import sys
+s = open(sys.argv[1]).read()
+i = s.index('issue_comment "$ISSUE_NUM" --body "📐 **Parent design note**')
+j = s.index('[Naming, file layout, error handling, test placement, anything siblings must match]"', i)
+print(s[i:j + len('[Naming, file layout, error handling, test placement, anything siblings must match]"')])
+PY
+  note=$(ISSUE_NUM=4242 bash -c 'set -e; issue_comment() { printf "%s" "$3"; }; eval "$(cat)"' < "$BODY_FILE" 2>&1)
+  if printf '%s' "$note" | grep -qF 'every sub-task of #4242' \
+     && printf '%s' "$note" | grep -qF '`needs-clarification` on its sub-task instead of improvising'; then
+    ok "$d: the design-note comment expands under bash"
+  else
+    bad "$d: the design-note comment did not expand: $note"
+  fi
+
   # The sub-task template: both sections, between Touches: and Acceptance Criteria.
   python3 - "$D" <<'PY' && ok "$d: the sub-task template links the design note and lists sibling interfaces" || bad "$d: sub-task template lacks the design-note link or the interfaces section"
 import sys
@@ -74,7 +92,8 @@ SUBTASK_BODY"' < "$BODY_FILE" 2>&1)
     && ok "$f: sub-task workers start from the spec" || bad "$f: no sub-task spec step"
   line=$(grep '^\*\*A sub-task starts from its spec (#148).\*\*' "$P")
   for want in 'Parent design note' 'Interfaces / constraints from siblings' \
-              'add-blocking-label.sh "$ISSUE_NUM" needs-clarification "Spec conflict:' 'do not improvise'; do
+              'add-blocking-label.sh "$ISSUE_NUM" needs-clarification "Spec conflict:' 'do not improvise' \
+              'builds from its body alone' 'Keep square brackets out of the reason'; do
     printf '%s' "$line" | grep -qF "$want" && ok "$f: the spec step says '$want'" || bad "$f: the spec step lacks '$want'"
   done
 done
