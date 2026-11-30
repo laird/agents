@@ -346,6 +346,28 @@ check "the parked issue with an open dependency keeps its tip ref" '[ "$RC" -eq 
 check "an unparked issue's old tip ref is pruned" 'grep -q "pruned 1 old tip ref" <<< "$OUT" && [ -z "$(origin_sha "$R62")" ]'
 check "the parked issue is still parked" 'grep -q "^labels: \[awaiting-integration\]" "$ISSUES/open/060.md"'
 
+echo "── 11f. a failed test-failure listing files nothing and retries (#468) ──"
+mkdir -p "$TMP/bin"; GHLOG="$TMP/gh.log"; : > "$GHLOG"
+printf '#!/bin/bash\necho "$*" >> "%s"\nexit 1\n' "$GHLOG" > "$TMP/bin/gh"; chmod +x "$TMP/bin/gh"
+fixture listfail
+echo broken > "$REPO/BROKEN"; git -C "$REPO" add -A; git -C "$REPO" commit -qm "broken"
+git -C "$REPO" push -q origin main 2>/dev/null
+TIP=$(origin_sha main)
+OUT=$(PATH="$TMP/bin:$PATH" ISSUE_SOURCE=github sentinel 2>&1); RC=$?
+check "red tip, listing fails: exit 3, listed, nothing created" '[ "$RC" -eq 3 ] && grep -q "^issue list" "$GHLOG" && ! grep -q "^issue create" "$GHLOG"'
+check "the tip is not recorded as tested" '[ "$(state_of last_tested)" != "$TIP" ]'
+sentinel >/dev/null; RC=$?
+check "next tick with a working tracker files the one P0" '[ "$RC" -eq 3 ] && [ "$(grep -l test-failure "$ISSUES"/open/*.md | wc -l)" -eq 1 ] && [ "$(state_of last_tested)" = "$TIP" ]'
+
+fixture listfail-repair
+sentinel >/dev/null
+G0=$(origin_sha main)
+make_issue 42
+B=$(land 42 BROKEN "$G0")
+MAIN_PUSHES=$(pushes_to main); : > "$GHLOG"
+OUT=$(PATH="$TMP/bin:$PATH" ISSUE_SOURCE=github sentinel 2>&1); RC=$?
+check "repair path, listing fails: no revert pushed, nothing created" '[ "$RC" -eq 3 ] && [ "$(pushes_to main)" -eq "$MAIN_PUSHES" ] && grep -q "^issue list" "$GHLOG" && ! grep -q "^issue create" "$GHLOG" && [ "$(ls "$ISSUES"/open/)" = 042.md ]'
+
 echo "── 12. config errors ──"
 sentinel --loop 2>&1 >/dev/null; RC=$?
 check "a flag without a value exits 1" '[ "$RC" -eq 1 ]'

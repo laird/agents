@@ -252,9 +252,12 @@ for r in rows:
         print(r["number"])'
 }
 # An open test-failure issue whose title starts with $1, so a crash between filing and
-# saving state, or a second sentinel, never files a duplicate.
+# saving state, or a second sentinel, never files a duplicate. A failed listing fails the
+# call (rc 1) rather than reading as "none open", which would file a duplicate (#468).
 find_open_p0() {
-  labelled_open test-failure | python3 -c '
+  local rows
+  rows=$(labelled_open test-failure) || return 1
+  printf '%s' "$rows" | python3 -c '
 import json, sys
 p = sys.argv[1]
 try:
@@ -342,7 +345,8 @@ reland_howto() {
 file_repair_p0() {
   local tip="$1" title body out
   title="Reverted ${CULPRIT:0:7} on ${INTEGRATION} (issue $(issue_ref "$CULPRIT_ISSUE")): regression gate red"
-  NEW_ISSUE=$(find_open_p0 "Reverted ${CULPRIT:0:7} on ${INTEGRATION}")
+  NEW_ISSUE=$(find_open_p0 "Reverted ${CULPRIT:0:7} on ${INTEGRATION}") \
+    || { echo "⚠️  Cannot list open test-failure issues; not filing or pushing the revert this tick." >&2; return 1; }
   if [ -n "$NEW_ISSUE" ]; then
     red_issue="$NEW_ISSUE"; state_save
     return 0
@@ -462,7 +466,8 @@ resume_pending() {
 # The P0 for a red tip nobody repaired. Reuses the open one (title prefix) when present.
 file_red() {
   local tip="$1" title body out
-  NEW_ISSUE=$(find_open_p0 "Regression gate red on ${INTEGRATION}")
+  NEW_ISSUE=$(find_open_p0 "Regression gate red on ${INTEGRATION}") \
+    || { echo "⚠️  Cannot list open test-failure issues; not filing a P0 this tick." >&2; return 1; }
   [ -n "$NEW_ISSUE" ] && return 0
   title="Regression gate red on ${INTEGRATION} at ${tip:0:7}"
   body="The integration branch \`${INTEGRATION}\` failed its regression gate at \`${tip}\`.
@@ -694,7 +699,13 @@ tick() {
     issue_comment "$red_issue" --body "Still red: \`${INTEGRATION}\` fails the gate at \`${tip}\`.${CULPRIT:+ Bisect names push \`${CULPRIT:0:7}\`.}" >/dev/null 2>&1
     echo "   updated #${red_issue}"
   else
-    file_red "$tip" && red_issue="$NEW_ISSUE"
+    if ! file_red "$tip"; then
+      # Not recorded as tested: the next tick gates this tip again and retries the filing.
+      echo "   no P0 filed; retrying next tick"
+      prune
+      return 3
+    fi
+    red_issue="$NEW_ISSUE"
     echo "   filed #${red_issue}"
   fi
   last_tested="$tip"
