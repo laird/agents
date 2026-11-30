@@ -9,14 +9,6 @@ every manifest at once (Version Management in `docs/maintaining.md`).
 
 ### Added
 
-- A solo merge job that arrives while a merge train is live joins the next
-  train instead of landing alone (#460, #387 option 3). `merge-to-integration.sh`
-  asks the new `merge-train.py next-train` once its turn comes: while a train is
-  live and a daemon runs, an owned non-lane READY the next plan would take lands
-  nothing, goes back to the open queue for the next train and says why.
-  Lane-labelled items, a red's fix and documents-only diffs still land at once. `queue --status-line` counts the READYs waiting for the next
-  train. `AUTOCODER_TRAIN_JOIN=0` turns it off.
-
 - Crew/fleet handoff for decomposed issues (#148). Decomposition posts a
   **Parent design note** on the parent (shared decisions, interfaces,
   conventions) before creating sub-tasks. The sub-task template links to it
