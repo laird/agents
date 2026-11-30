@@ -1097,6 +1097,13 @@ for _tok in $(printf '%s' "$TEST_CMD" | tr ';&|()<>`"'"'"'=' ' '); do
       done ;;
   esac
 done
+# The scoped re-gate's selection command (#459) decides which tests run, so the files it
+# names are gate paths too: a change to its rules re-gates in full.
+for _tok in $(printf '%s' "${AUTOCODER_GATE_SELECT_CMD:-}" | tr ';&|()<>`"'"'"'=' ' '); do
+  _tok="${_tok#./}"; _tok="${_tok%/}"
+  case "$_tok" in ""|-*|/*|'$'*) continue ;; esac
+  [ -e "$WORKTREE_DIR/$_tok" ] && TEST_CMD_PATHS["$_tok"]=1
+done
 unset _tok _mtok
 
 # Replay the feature commits onto the integration tip (#221) so the eventual push is a
@@ -1341,6 +1348,7 @@ RED_BASE_EXTRA=""   # failures the base named alone, beyond the shared ones (#32
 DOCS_RESYNC_FILES=0
 GATE_SCOPE_TESTS=""      # the next _gate_integrated_tree runs only these tests (#459)
 SCOPED_REGATE_TESTS=""   # the tests the last scoped re-gate passed, for the success line
+SCOPED_DOCS_TREE=""      # the tree a documents-only re-sync made of the scoped-tested one
 
 # The host could not run the gate on <where> (trees <started> -> <left>; <line> decided
 # it). That is no verdict about master or this change: forget any fail the cache just
@@ -1435,6 +1443,7 @@ _gate_integrated_tree() {
     fi
     TESTED_TREE="$after"
     PUBLISH_BASIS=tested
+    SCOPED_DOCS_TREE=""
     if [ -n "$scope" ]; then
       unset AUTOCODER_GATE_RETEST_FILES
       PUBLISH_BASIS=scoped
@@ -1701,14 +1710,18 @@ _scoped_regate_tests() {
     tested|scoped|docs-resync) ;;
     *) echo "the tree's last gate is not a pass of this change (basis ${PUBLISH_BASIS:-none})"; return 1 ;;
   esac
-  while IFS= read -r f; do
+  local st t
+  while IFS=$'\t' read -r st f; do
     [ -n "$f" ] || continue
     if why=$(_path_is_global "$f"); then
       echo "$f is $why, which no test selection covers"
       return 1
     fi
-    is_docs_path "$f" || code+=("$f")
-  done < <(git diff --name-only --no-renames "$old" "$new")
+    is_docs_path "$f" && continue
+    # A deleted path is not in the tree to map; whatever called it may be anywhere.
+    [ "$st" != D ] || { echo "$f was deleted, which no test selection can map"; return 1; }
+    code+=("$f")
+  done < <(git diff --name-status --no-renames "$old" "$new")
   [ "${#code[@]}" -gt 0 ] \
     || { echo "the incoming files are documents only, one of them a file this change touched"; return 1; }
   errf=$(mktemp "${TMP_ROOT:-/tmp}/autocoder-select.XXXXXX") || { echo "could not make a temp file"; return 1; }
@@ -1720,6 +1733,9 @@ _scoped_regate_tests() {
   fi
   sel=$(printf '%s\n' "$sel" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep . | paste -sd' ' -)
   [ -n "$sel" ] || { echo "the selection named no tests for ${#code[@]} incoming code file(s)"; return 1; }
+  for t in $sel; do
+    [ -e "$WORKTREE_DIR/$t" ] || { echo "the selection named $t, which is not in the tree"; return 1; }
+  done
   printf '%s\t%s\n' "${#code[@]}" "$sel"
 }
 
@@ -1746,6 +1762,9 @@ _note_docs_resync() {
   DOCS_RESYNC_FILES=$((DOCS_RESYNC_FILES + $1))
   case "$PUBLISH_BASIS" in
     tested)   [ "$tree" = "$TESTED_TREE" ] || PUBLISH_BASIS=docs-resync ;;
+    # Documents after a scoped pass leave the basis scoped; the pre-push check then lets
+    # this tree differ from the scoped-tested one, by these documents only.
+    scoped)   [ "$tree" = "$TESTED_TREE" ] || SCOPED_DOCS_TREE="$tree" ;;
     red-base) PUBLISH_BASIS=red-base-disjoint ;;
   esac
 }
@@ -1771,7 +1790,7 @@ for attempt in 1 2 3 4 5; do
   # being pushed and then declared an internal error afterwards.
   if [ "$PUBLISH_BASIS" = tested ] || [ "$PUBLISH_BASIS" = scoped ]; then
     HEAD_TREE=$(git rev-parse "HEAD^{tree}")
-    if [ "$HEAD_TREE" != "$TESTED_TREE" ]; then
+    if [ "$HEAD_TREE" != "$TESTED_TREE" ] && { [ "$PUBLISH_BASIS" = tested ] || [ "$HEAD_TREE" != "$SCOPED_DOCS_TREE" ]; }; then
       echo "⚠️  HEAD's tree ${HEAD_TREE:0:8} is not the tested tree ${TESTED_TREE:0:8} (last commit: $(git log -1 --format='%h %s')); not pushing an untested tree. Re-gating it."
       _gate_integrated_tree
     fi
@@ -1896,7 +1915,7 @@ case "$PUBLISH_BASIS" in
       _fail 1 "internal error: published tree ${LOCAL_TREE:0:8} is not the tested tree ${TESTED_TREE:0:8}"
     fi ;;
   scoped)
-    echo "✅ Issue #${ISSUE_NUM} merged into '${INTEGRATION_BRANCH}': the full gate passed on this change; an overlapping re-sync was then re-gated on the tests its incoming files reach (${SCOPED_REGATE_TESTS}), which passed on tree ${TESTED_TREE:0:8}$([ "$DOCS_RESYNC_FILES" -gt 0 ] && echo ", and ${DOCS_RESYNC_FILES} document files arrived after it"); published tree ${LOCAL_TREE:0:8}." ;;
+    echo "✅ Issue #${ISSUE_NUM} merged into '${INTEGRATION_BRANCH}': the full gate passed on this change; an overlapping re-sync was then re-gated on the tests its incoming files reach (${SCOPED_REGATE_TESTS}), which passed on tree ${TESTED_TREE:0:8}$([ -n "$SCOPED_DOCS_TREE" ] && echo "; a documents-only re-sync then followed"); published tree ${LOCAL_TREE:0:8}." ;;
   docs-resync)
     echo "✅ Issue #${ISSUE_NUM} merged into '${INTEGRATION_BRANCH}': tests passed on tree ${TESTED_TREE:0:8}; a documents-only re-sync (${DOCS_RESYNC_FILES} document files) then published tree ${LOCAL_TREE:0:8} without re-running the test stages." ;;
   disjoint)

@@ -9,7 +9,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 #   - a file with no rule, a global path, no selection command, an empty selection: full gate,
 #     and the log says why;
 #   - a scoped run that fails is judged by a full run;
-#   - a disjoint delta and a documents-only delta behave as before, logged as such.
+#   - a disjoint delta and a documents-only delta behave as before, logged as such;
+#   - documents after a scoped pass cost no gate; a second overlap is scoped again;
+#   - a deleted incoming path, a selected test not in the tree, or a change to the
+#     selection's own script runs the full gate.
 
 PASS=0; FAIL=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,7 +48,7 @@ SELECT="bash $TMP/select.sh"
 # Origin with master-green (scoped mode on); worker on feature/code, which edits src/lib.sh
 # line 1; a sibling clone on master.
 setup() {
-  rm -rf "$TMP/origin.git" "$TMP/worker" "$TMP/sibling" "$TMP/gate-cache" "$TMP/gate-runs" "$TMP/raced" "$TMP/issues" "$TMP/selected-input"
+  rm -rf "$TMP/origin.git" "$TMP/worker" "$TMP/sibling" "$TMP/gate-cache" "$TMP/gate-runs" "$TMP/issues" "$TMP/selected-input" "$TMP"/sib-action-*.sh
   mkdir -p "$TMP/issues/open" "$TMP/issues/working" "$TMP/issues/blocked" "$TMP/issues/closed"
   printf -- '---\nnumber: %s\ntitle: Scoped selection\npriority: P2\nlabels: [bug]\nstatus: open\n---\nBody.\n' "$ISSUE" > "$TMP/issues/open/${ISSUE}.md"
   git init --bare -q "$TMP/origin.git"
@@ -53,7 +56,8 @@ setup() {
   cd "$TMP/worker" || exit 1
   git config user.email t@example.com; git config user.name T
   git remote add origin "$TMP/origin.git"
-  mkdir -p src docs; seq -f 'lib %g' 1 10 > src/lib.sh; echo other > src/other.sh
+  mkdir -p src docs tests; seq -f 'lib %g' 1 10 > src/lib.sh; echo other > src/other.sh
+  echo true > tests/test_lib.sh; echo true > tests/test_other.sh; echo true > src/util.sh
   seq -f 'line %g' 1 10 > README.md; echo guide > docs/guide.md
   git add -A; git commit -q -m init; git branch -M master; git push -q origin master
   git push -q origin master:master-green
@@ -70,12 +74,15 @@ run_line()  { sed -n "${1}p" "$TMP/gate-runs"; }   # "<tree> rt=<retest list>"
 issue_closed() { [ -f "$TMP/issues/closed/${ISSUE}.md" ]; }
 
 # The gate records its tree and retest list. On its first run the sibling lands $1, so the
-# first push is rejected and the job re-syncs. $2 is the verdict (default true).
+# first push is rejected and the job re-syncs; on run n it lands sib-action-<n>.sh when one
+# exists (race_on n ACTION). $2 is the verdict (default true).
+race_on() { printf '%s\n' "$2" > "$TMP/sib-action-$1.sh"; }
 racing_gate() {
-  printf '%s\n' "$1" > "$TMP/sib-action.sh"
+  race_on 1 "$1"
   printf '%s\n' 'echo "$(git rev-parse HEAD^{tree}) rt=${AUTOCODER_GATE_RETEST_FILES:-}" >> '"$TMP"'/gate-runs' \
-    'if [ ! -f '"$TMP"'/raced ]; then touch '"$TMP"'/raced' \
-    "  (cd $TMP/sibling && bash $TMP/sib-action.sh && git add -A && git commit -q -m sib && git push -q origin master)" \
+    'n=$(wc -l < '"$TMP"'/gate-runs)' \
+    'if [ -f '"$TMP"'/sib-action-$n.sh ]; then' \
+    "  (cd $TMP/sibling && git pull -q && bash $TMP/sib-action-\$n.sh && git add -A && git commit -q -m sib\$n && git push -q origin master)" \
     'fi' "${2:-true}"
 }
 SIB_LIB='sed -i "10s/.*/lib 10 (sibling)/" src/lib.sh'
@@ -146,6 +153,41 @@ setup
 OUT=$(AUTOCODER_SCOPED_REGATE=0 AUTOCODER_GATE_SELECT_CMD="$SELECT" mti "$(racing_gate "$SIB_LIB")"); RC=$?
 [ "$(gate_runs)" -eq 2 ] && [ "$(run_line 2 | cut -d' ' -f2-)" = "rt=" ] && echo "$OUT" | grep -q "🧪 Re-gate: full — the scoped re-gate is off" \
   && ok "(8) strict mode re-gates in full whatever the selection" || bad "(8) runs: $(cat "$TMP/gate-runs"): $OUT"
+
+# ── (9) documents after a scoped pass: no further gate, still scoped, closes ─
+setup
+race_on 2 'echo more >> docs/guide.md'
+OUT=$(AUTOCODER_GATE_SELECT_CMD="$SELECT" mti "$(racing_gate "$SIB_LIB")"); RC=$?
+[ "$RC" -eq 0 ] && [ "$(gate_runs)" -eq 2 ] && ok "(9) a documents re-sync after a scoped pass costs no gate" || bad "(9) rc=$RC runs: $(cat "$TMP/gate-runs"): $OUT"
+echo "$OUT" | grep -q "not pushing an untested tree" && bad "(9) the documents tree was re-gated" || ok "(9) the pre-push check accepts the documents tree"
+echo "$OUT" | grep -q "🧪 Re-gate: docs-resync" && echo "$OUT" | grep -q "a documents-only re-sync then followed" && issue_closed \
+  && ok "(9) logged as docs-resync, landed scoped, closed" || bad "(9) log or close wrong: $OUT"
+
+# ── (10) a second overlap after a scoped pass is scoped again ──────────────
+setup
+race_on 2 'sed -i "5s/.*/lib 5 (again)/" src/lib.sh'
+OUT=$(AUTOCODER_GATE_SELECT_CMD="$SELECT" mti "$(racing_gate "$SIB_LIB")"); RC=$?
+[ "$RC" -eq 0 ] && [ "$(gate_runs)" -eq 3 ] && [ "$(run_line 3 | cut -d' ' -f2-)" = "rt=tests/test_lib.sh" ] && issue_closed \
+  && ok "(10) a second overlapping re-sync is re-gated scoped" || bad "(10) rc=$RC runs: $(cat "$TMP/gate-runs"): $OUT"
+
+# ── (12) a deleted incoming file, or a selected test not in the tree: full ─
+setup
+OUT=$(AUTOCODER_GATE_SELECT_CMD="$SELECT" mti "$(racing_gate "$SIB_LIB; git rm -q src/util.sh")"); RC=$?
+[ "$(gate_runs)" -eq 2 ] && [ "$(run_line 2 | cut -d' ' -f2-)" = "rt=" ] && echo "$OUT" | grep -q "🧪 Re-gate: full — src/util.sh was deleted" \
+  && ok "(12) a deleted incoming path runs the full gate" || bad "(12) runs: $(cat "$TMP/gate-runs"): $OUT"
+setup
+OUT=$(AUTOCODER_GATE_SELECT_CMD="cat >/dev/null; echo tests/test_gone.sh" mti "$(racing_gate "$SIB_LIB")"); RC=$?
+[ "$(gate_runs)" -eq 2 ] && [ "$(run_line 2 | cut -d' ' -f2-)" = "rt=" ] && echo "$OUT" | grep -q "🧪 Re-gate: full — the selection named tests/test_gone.sh, which is not in the tree" \
+  && ok "(12) a selected test missing from the tree runs the full gate" || bad "(12) runs: $(cat "$TMP/gate-runs"): $OUT"
+
+# ── (13) a change to the selection's own script re-gates in full ───────────
+setup
+git -C "$TMP/worker" checkout -q master; cp "$TMP/select.sh" "$TMP/worker/select.sh"
+git -C "$TMP/worker" add select.sh; git -C "$TMP/worker" commit -q -m sel; git -C "$TMP/worker" push -q origin master
+git -C "$TMP/worker" checkout -q feature/code; git -C "$TMP/worker" rebase -q master; git -C "$TMP/sibling" pull -q
+OUT=$(AUTOCODER_GATE_SELECT_CMD="bash select.sh" mti "$(racing_gate "$SIB_LIB; echo '# rule' >> select.sh")"); RC=$?
+[ "$(gate_runs)" -eq 2 ] && [ "$(run_line 2 | cut -d' ' -f2-)" = "rt=" ] && echo "$OUT" | grep -q "🧪 Re-gate: full — select.sh is a path the gate command runs" \
+  && ok "(13) the selection's own script is a gate path" || bad "(13) runs: $(cat "$TMP/gate-runs"): $OUT"
 
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"
