@@ -1756,7 +1756,7 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
         return ("in-train", tip, "in the live train", ("", ""))
     retried = ""
     if ts == "train-dropped":
-        if str(issue) not in ov.retry:
+        if not retry_clears_drop(cfg, ov, issue, tip):
             return ("train-dropped", tip, f'dropped from a train at this tip; re-bank, or add "retry {issue}", to offer it again', ("", ""))
         retried = RETRY_DROPPED_NOTE   # #450: a `retry` row re-offers a dropped tip without a re-bank
     if cfg.stale_days and picked.get("createdAt"):
@@ -2061,6 +2061,26 @@ def status_line(rows, when=None):
 
 
 # ── the planner ─────────────────────────────────────────────────────────────────────────
+def retry_clears_drop(cfg: Config, ov: Overrides, issue, tip) -> bool:
+    """True when a `retry <issue>` row re-offers the dropped <tip> (#450): the row is there and the overrides file was
+    written after the newest drop of that tip. A train that drops the tip again after the retry writes a newer row,
+    so a retry row left in the file never re-offers a tip a later train found guilty."""
+    if str(issue) not in ov.retry:
+        return False
+    f = cfg.state_dir / "dropped.tsv"
+    at = ""
+    if f.is_file():
+        for ln in f.read_text().splitlines():
+            p = ln.split("\t")
+            if len(p) > 2 and p[0] == str(issue) and p[1] == tip:
+                at = p[2]
+    try:
+        written = datetime.fromtimestamp(Path(cfg.overrides).stat().st_mtime, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except OSError:
+        return False
+    return not at or at <= written
+
+
 def dropped_tip(cfg: Config, issue):
     f = cfg.state_dir / "dropped.tsv"
     tip = ""
@@ -2088,7 +2108,7 @@ def judge_candidate(cfg: Config, scratch, r):
          conflict from a prefilter-clean candidate is the planner's fault, not the branch's.
     """
     issue, branch, tip = r["issue"], r["branch"], r["tip"]
-    if dropped_tip(cfg, issue) == tip and str(issue) not in Overrides.read(cfg.overrides).retry:
+    if dropped_tip(cfg, issue) == tip and not retry_clears_drop(cfg, Overrides.read(cfg.overrides), issue, tip):
         return "skip", f"skip\t{issue}\t{branch}\tdropped from a train at this tip; re-bank to offer it again"
     ref = cfg.remote_ref(branch)
     if git(scratch, "merge-base", "--is-ancestor", ref, "HEAD").returncode == 0:

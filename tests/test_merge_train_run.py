@@ -1610,6 +1610,17 @@ def test_the_daemon_launches_a_cycle_when_the_queue_has_a_launchable_item(fx):
     assert slept == []   # --once: no sleep after the tick
 
 
+def test_the_daemon_sleeps_after_a_cycle_that_ended_infrastructure(fx):
+    # #450 review: the requeued members are unlaunched, so following the cycle at once would re-gate the same
+    # set back to back while the runner's fault lasts; it sleeps the interval like an idle tick.
+    fx.members(2)
+    (fx.state / "infra.script").write_text("infra\ninfra\ninfra\ninfra\n")
+    slept = []
+    d = R.Daemon(fx.rc(), log=lambda m: None, interval=7, max_ticks=2, sleep=slept.append)
+    assert d.loop() == 0
+    assert slept == [7] and len(fx.gates()) == 4                # two ticks, each a gate and its one re-gate
+
+
 def test_the_daemon_idles_and_sleeps_when_nothing_is_launchable(fx):
     slept = []
     d = R.Daemon(fx.rc(), log=lambda m: None, interval=7, max_ticks=2, sleep=slept.append)

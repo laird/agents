@@ -748,6 +748,7 @@ class Cycle:
         elif first == "empty":
             self.log("nothing to land: the gate's rebase dropped every commit as already upstream; every member is marked landed nothing, no bisection")
         verdict = {"green": "green", "red": "red"}.get(first, first)
+        self.first_verdict = verdict
         # #7130: the history keeps the verdict's own word (red-base, infra, regen, empty): only green and red move the limit.
         cur, nxt = self.state.record_batch(len(members), verdict)
         self.log(f"batch limit {cur} -> {nxt} (first gate {verdict}); landed {len(self.landed_total)}, returned {len(self.returned_total)}")
@@ -1193,9 +1194,7 @@ class Cycle:
                 spare = scan and not self.state.told("scan-returned", m["issue"], m["tip"][:10])
                 if spare:
                     self.state.tell("scan-returned", m["issue"], m["tip"][:10])
-                self._return_to_owner(m, f"the gate failed and this branch is the one the failure names ({why[m['issue']]}): `{red['line'][:200]}`."
-                                      + (" Named by the path scan only, so it is not dropped at this tip: the next train offers it "
-                                         "once more, and a second path-scan return at this tip drops it." if spare else ""),
+                self._return_to_owner(m, f"the gate failed and this branch is the one the failure names ({why[m['issue']]}): `{red['line'][:200]}`.",
                                       cause="defect", log_path=red["log"], drop=not spare)
             rest = [m for m in members if m not in named]
             self.log(f"returned {', '.join('#' + m['issue'] + ' (' + why[m['issue']] + ')' for m in named)}; re-gating the remaining {len(rest)} as a new set")
@@ -1327,7 +1326,10 @@ class Cycle:
             self.state.unlaunch([m])   # not dropped, and never left `awaiting its gate`
         self.timing("change", "--issue", m["issue"], "--event", "returned", "--cause", cause)
         keep = f" The gate log is kept at `{log_path}` on the gate host." if log_path else ""
-        self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep} Reproduce on the branch merged with `{self.cfg.ref}`, fix, push with lease, post READY; the next train takes it at its new tip.")
+        then = (f" Reproduce on the branch merged with `{self.cfg.ref}`, fix, push with lease, post READY; the next train takes it at its new tip." if drop else
+                " Named by the path scan only, so it is not dropped at this tip: the next train offers it once more as it is. If the "
+                "failure is this branch's, fix, push with lease and post READY; a second path-scan return at this tip drops it.")
+        self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep}{then}")
         self.log(f"returned #{m['issue']} ({m['branch']} @ {m['tip'][:10]}): {why[:160]}")
 
 
@@ -1790,7 +1792,9 @@ class Daemon:
         self._record("launching", [int(r["issue"]) for r in launchable])
         cyc = self.cycle()
         code, _ = cyc.run(launchable=[int(r["issue"]) for r in launchable])
-        planned = bool(getattr(cyc, "record", None))
+        # #450: a cycle whose first gate said nothing about its members (infra, flaky, red base, regen) requeues them
+        # unlaunched; following it at once would re-gate the same set back to back, so it sleeps like any other tick.
+        planned = bool(getattr(cyc, "record", None)) and getattr(cyc, "first_verdict", "green") in ("green", "red", "empty")
         self._record(f"cycle:{code}", [int(r["issue"]) for r in launchable], "planned" if planned else "nothing planned")
         return f"cycle:{code}" + (":planned" if planned else "")
 
