@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "plugins" / "autocoder" / "scripts"
 SCRIPT = SCRIPTS / "eval-run.py"
 SHA = "0123456789abcdef0123456789abcdef01234567"
-ROW_KEYS = {"ts", "case", "split", "backend", "repeat", "pass", "failed", "outcome", "gates", "tool_calls", "cost_usd",
+ROW_KEYS = {"ts", "case", "split", "backend", "repeat", "pass", "failed", "outcome", "gates", "tool_calls", "cost_usd", "tokens",
             "duration_s", "worker", "harness", "root"}
 VERIFY = {"outcome": "landed", "classifiers_silent": ["conflict-escalated-early", "tool-errors"], "max_gates": 1,
           "max_tool_calls": 5, "steps_present": ["claimed", "landed"], "steps_absent": ["verdict-nudged"]}
@@ -36,7 +36,8 @@ TOOL_CALL = ('{{"type":"assistant","message":{{"model":"model-a","content":[{{"t
              '{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"t{n}","content":"ok"}}]}}}}\n')
 LANDS = ("cat <<'JSONL'\n" + '{"type":"system","subtype":"init","model":"model-a"}\n'
          + "".join(TOOL_CALL.format(n=n) for n in range(3))
-         + '{"type":"result","subtype":"success","is_error":false,"duration_ms":1000,"num_turns":3,"total_cost_usd":0.01}\n'
+         + '{"type":"result","subtype":"success","is_error":false,"duration_ms":1000,"num_turns":3,"total_cost_usd":0.01,'
+         + '"usage":{"input_tokens":120,"output_tokens":30,"cache_read_input_tokens":1000,"cache_creation_input_tokens":50}}\n'
          + "JSONL\n"
          + 'issue_event gate-end "$issue" attempt=1 outcome=landed duration_s=5\n'
          + 'issue_event landed "$issue" sha=abc1234 integration=master\n')
@@ -101,11 +102,17 @@ def test_passing_worker_passes_and_writes_result_rows(tmp_path, env):
     assert set(row) == ROW_KEYS
     assert (row["pass"], row["failed"], row["outcome"], row["gates"], row["tool_calls"]) == (True, [], "landed", 1, 3)
     assert row["cost_usd"] == 0.01  # the worker session's own total_cost_usd (#437)
+    assert row["tokens"] == {"input": 120, "output": 30, "cache_read": 1000, "cache_write": 50, "total": 1200}  # #441
     assert row["worker"] == worker and row["harness"] == {"sha": SHA} and row["backend"] == "file"
     assert row["root"] is None  # a passing run's sandbox is deleted
     assert isinstance(row["duration_s"], float)
     assert [json.loads(x) for x in Path(env["AUTOCODER_EVAL_RESULTS"]).read_text().splitlines()] == rows
     assert report["splits"] == {"dev": {"runs": 2, "passes": 2, "cases": 2, "cases_passed": 2}}
+    assert report["cost"]["dev"] == {"cost_usd": {"total": 0.02, "measured": 2, "missing": 0},
+                                     "tokens": {"total": 2400, "measured": 2, "missing": 0},
+                                     "tool_calls": {"total": 6, "measured": 2, "missing": 0},
+                                     "elapsed_s": {"total": report["cost"]["dev"]["elapsed_s"]["total"],
+                                                   "measured": 2, "missing": 0}}
     assert not (tmp_path / "outer-issue-events.jsonl").exists()
 
 
@@ -230,6 +237,8 @@ def test_summary_table_lines(tmp_path, env):
     assert lines[4].split() == ["case-x", "heldout", "0/1", "outcome", "x1"]
     assert "split dev: 2/2 runs passed, 2/2 cases passed every repeat" in lines
     assert "split heldout: 1/2 runs passed, 1/2 cases passed every repeat" in lines
+    spent = [line for line in lines if line.startswith("split dev spent: ")]
+    assert len(spent) == 1 and spent[0].startswith("split dev spent: cost $0.0200, tokens 2400, tool calls 6, elapsed ")
     assert any(line.startswith("kept for case-x: ") for line in lines)
 
 
@@ -361,3 +370,21 @@ def test_verify(verify, name):
 
 def test_verify_without_a_trace_fails(verify):
     assert verify(None, UNBOUNDED) == ["trace"]
+
+
+NO_FIGURES = ("cat <<'JSONL'\n" + '{"type":"system","subtype":"init","model":"model-a"}\n'
+              + '{"type":"result","subtype":"success","is_error":false,"duration_ms":1000,"num_turns":1,'
+              + '"usage":{"input_tokens":7}}\n' + "JSONL\n"
+              + 'issue_event landed "$issue" sha=abc1234 integration=master\n')
+
+
+def test_a_figure_the_session_did_not_report_is_null_not_zero(tmp_path, env):
+    """#441: no total_cost_usd is a missing cost, and a token count not reported is null."""
+    rows = run_json(env, "--worker", fake(tmp_path, "nofig", NO_FIGURES), "--case", "case-b")
+    row = rows["rows"][0]
+    assert row["cost_usd"] is None
+    assert row["tokens"] == {"input": 7, "output": None, "cache_read": None, "cache_write": None, "total": None}
+    assert rows["cost"]["dev"]["cost_usd"] == {"total": None, "measured": 0, "missing": 1}
+    assert rows["cost"]["dev"]["tokens"] == {"total": None, "measured": 0, "missing": 1}
+    silent = run_json(env, "--worker", fake(tmp_path, "silent", ESCALATES), "--case", "case-b")["rows"][0]
+    assert (silent["cost_usd"], silent["tokens"]) == (None, None)  # no transcript at all

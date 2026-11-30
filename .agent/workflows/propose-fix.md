@@ -55,6 +55,7 @@ FINDING=""                                   # the first argument: <classifier-i
 HARNESS="${2:-${AUTOCODER_HARNESS_REPO:-}}"  # a git checkout of the plugin repository
 REPEAT="${3:-2}"
 CASES="${AUTOCODER_EVAL_CASES:-$(pwd)/.autocoder/evals}"
+T_READ=$(date +%s)                           # the proposal's own time starts here (#441)
 
 [ -d "$HARNESS/plugins/autocoder" ] || { echo "propose-fix: $HARNESS is not a checkout of the plugin repository (set AUTOCODER_HARNESS_REPO)" >&2; exit 1; }
 SPEC="$HARNESS/plugins/autocoder/BEHAVIOR.md"
@@ -83,6 +84,7 @@ CMP=$(python3 -c 'import uuid; print(uuid.uuid4())')
 WT="${TMPDIR:-/tmp}/propose-${STAMP}"
 git -C "$HARNESS" worktree add -q "$WT" -b "fix/${FINDING%%:*}-${STAMP}" HEAD
 BEFORE=$(git -C "$WT" rev-parse HEAD)
+READ_S=$(( $(date +%s) - ${T_READ:?run step 1 first} ))           # steps 1-2 count toward the proposal, step 3 does not
 WORKER="claude -p --plugin-dir $WT/plugins/autocoder --output-format stream-json --verbose \"/autocoder:fix {issue}\""
 ```
 
@@ -108,6 +110,12 @@ the finding needs a sharper case (`/author-evals`), not a harness change.
 
 ### 4. Propose ONE change
 
+Start the clock again before you edit anything:
+
+```bash
+T_CHANGE=$(date +%s)
+```
+
 In `$WT`, change one thing at the surface the finding names: a protocol step's wording or order,
 a script's behaviour, a prompt. Keep the plugin's rules: edit a command under
 `plugins/autocoder/commands/` and its `.agent/workflows/` copy together; edit scripts under
@@ -119,6 +127,7 @@ what you touched. Then commit, staging only the files you changed:
 git -C "$WT" add <the files you changed>
 git -C "$WT" commit -m "<what changed and why, naming the finding and the rules>"
 AFTER=$(git -C "$WT" rev-parse HEAD)
+PROPOSAL_ELAPSED=$(( ${READ_S:?run step 2 first} + $(date +%s) - ${T_CHANGE:?set T_CHANGE before the edit} ))
 ```
 
 Do not make a second change before the first is judged. If you believe two changes are needed,
@@ -160,9 +169,19 @@ is needed to understand a failure, that one is yours to read.
 
 ```bash
 python3 "$SCRIPT_DIR/eval-decide.py" --finding "$FINDING" --before "$BEFORE" --after "$AFTER" --min-runs "$REPEAT" --comparison "$CMP" \
-  --harness "$WT"
+  --harness "$WT" \
+  --proposal-elapsed "$PROPOSAL_ELAPSED" ${PROPOSAL_COST:+--proposal-cost "$PROPOSAL_COST"} \
+  ${PROPOSAL_TOKENS:+--proposal-tokens "$PROPOSAL_TOKENS"} ${PROPOSAL_TOOL_CALLS:+--proposal-tool-calls "$PROPOSAL_TOOL_CALLS"}
 VERDICT=$?
 ```
+
+The decision row's `cost` (#441) keeps what the proposal spent next to the verdict: each side's
+runs (cost, tokens, tool calls, elapsed, from the result rows) and the proposal itself. Set
+`PROPOSAL_COST`, `PROPOSAL_TOKENS` and `PROPOSAL_TOOL_CALLS` to what this session spent on steps
+1, 2 and 4, as plain numbers (`0.42`, not `$0.42`), only when your runtime reports those figures; otherwise leave them unset, and the row
+records them as not measured rather than 0. Never estimate one. On a refine, add the amend's
+time to `PROPOSAL_ELAPSED` (and its spend to the others) before running this again. The totals
+print on stderr below the verdict; cost never changes the verdict.
 
 - **accept (exit 0):** confirm it on the confirmation suite first (step 6b), then push the
   branch and open the plugin's pull request. The body carries the finding, the rules, the one
@@ -237,7 +256,8 @@ open the pull request anyway and say that the change is unconfirmed.
 ### 7. Report and clean up
 
 Print: the finding, the change in one sentence with the files, the baseline and after summaries
-for dev, the held-out counts for both shas, the verdict with its reason, and the pull request
+for dev, the held-out counts for both shas, what each side's runs and the proposal spent (the
+`spent:` lines eval-decide printed, a figure not measured said so), the verdict with its reason, and the pull request
 URL when accepted. Then remove the worktree unless the proposal was accepted and its branch is
 still needed:
 
@@ -254,6 +274,7 @@ git -C "$HARNESS" worktree remove --force "$WT"
 | Repeats per case | third argument, else 2 (also `eval-decide.py --min-runs`) |
 | Results and decisions | `${AUTOCODER_EVAL_RESULTS:-$XDG_STATE_HOME/autocoder/eval-results.jsonl}`, `${AUTOCODER_EVAL_DECISIONS:-$XDG_STATE_HOME/autocoder/eval-decisions.jsonl}` |
 | Rejected candidates' patches | `${AUTOCODER_EVAL_ARCHIVE:-$XDG_STATE_HOME/autocoder/eval-rejected}` |
+| Proposal cost (`eval-decide.py --proposal-*`) | elapsed always; `PROPOSAL_COST`, `PROPOSAL_TOKENS`, `PROPOSAL_TOOL_CALLS` when the runtime reports them, else recorded as not measured |
 | Confirmation suite, results and verdicts | `${AUTOCODER_EVAL_CONFIRM:-$XDG_STATE_HOME/autocoder/eval-confirm}`, `…/eval-confirm-results.jsonl`, `…/eval-confirmations.jsonl` |
 
 The accept rule and the week page that counts these decisions: `scripts/README-measurement-tooling.md`

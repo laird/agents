@@ -41,13 +41,22 @@ OUTPUT: `accept`, `reject <reason>` or `inconclusive <reason>` on stdout (--json
   decision row instead); one row appended to --decisions (default ${AUTOCODER_EVAL_DECISIONS:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-decisions.jsonl}) in one O_APPEND write.
   Exit 0 on accept, 1 on reject, 3 on inconclusive.
+
+COST (#441): the row's `cost` is {proposal, before, after}. before and after hold, per split, the
+  totals of the comparison's rows on that sha (eval-cost.py: cost_usd, tokens, tool_calls and
+  elapsed_s, each {total, measured, missing}). proposal is what making the change cost, apart from
+  running it: --proposal-cost USD, --proposal-tokens N, --proposal-tool-calls N and
+  --proposal-elapsed S, each null when not given, never 0. Without --json the totals go to stderr
+  after the verdict, one line per side and one for the proposal; the cost never changes the verdict.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
+import math
 import os
 import re
 import subprocess
@@ -55,6 +64,10 @@ import sys
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
+
+_spec = importlib.util.spec_from_file_location("eval_cost", Path(__file__).resolve().parent / "eval-cost.py")
+COST = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(COST)
 
 SPLITS = ("dev", "heldout")
 EXIT = {"accept": 0, "reject": 1, "inconclusive": 3}
@@ -351,6 +364,24 @@ def archive_patch(harness: Path, before: str, after: str, archive: Path, finding
     return {"path": str(path), "sha256": hashlib.sha256(r.stdout).hexdigest(), "sha": full_after}
 
 
+def spent(rows: list[dict], before_sha: str, after_sha: str, comparison: str | None, proposal: dict) -> dict:
+    """What the proposal and each side's runs cost (#441); a figure no row measured stays null."""
+    return {"proposal": proposal,
+            **{side: {split: COST.totals(belonging(rows, sha, comparison, split)) for split in SPLITS}
+               for side, sha in (("before", before_sha), ("after", after_sha))}}
+
+
+def cost_lines(cost: dict) -> list[str]:
+    lines = [f"{side} {split} runs spent: {COST.fmt(cost[side][split])}"
+             for side in ("before", "after") for split in SPLITS]
+    labels = {"cost_usd": "cost", "tokens": "tokens", "tool_calls": "tool calls", "elapsed_s": "elapsed"}
+    shown = {"cost_usd": "${:.4f}", "elapsed_s": "{:.0f}s", "tokens": "{:.0f}", "tool_calls": "{:.0f}"}
+    lines.append("proposal spent: " + ", ".join(
+        f"{labels[m]} " + ("not measured" if v is None else shown[m].format(v))
+        for m, v in cost["proposal"].items()))
+    return lines
+
+
 def append_row(path: Path, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
@@ -374,9 +405,17 @@ def main(argv: list[str] | None = None) -> int:
                    help="git checkout holding both shas; a reject archives the candidate's patch from it")
     p.add_argument("--archive", type=Path, default=state_path("AUTOCODER_EVAL_ARCHIVE", "eval-rejected"),
                    help="directory for rejected candidates' patches")
+    for flag, kind, what in (("--proposal-cost", float, "USD"), ("--proposal-tokens", int, "tokens"),
+                             ("--proposal-tool-calls", int, "tool calls"), ("--proposal-elapsed", float, "seconds")):
+        p.add_argument(flag, type=kind, default=None, metavar=what.split()[0].upper(),
+                       help=f"{what} spent making the proposal; leave it out when not measured (#441)")
     args = p.parse_args(argv)
     if args.min_runs < 1:
         p.error("--min-runs must be at least 1")
+    for flag in ("proposal_cost", "proposal_tokens", "proposal_tool_calls", "proposal_elapsed"):
+        value = getattr(args, flag)
+        if value is not None and (not math.isfinite(value) or value < 0):
+            p.error(f"--{flag.replace('_', '-')} must be a finite number, not negative")
 
     rows = read_rows(args.results)
     before, calls_before = tally(rows, args.before, args.comparison)
@@ -416,6 +455,9 @@ def main(argv: list[str] | None = None) -> int:
         "repeats": {"before": repeat_counts(before), "after": repeat_counts(after)},
         "cases": cases, "protected_regressions": protected,
         "tool_calls": calls,
+        "cost": spent(rows, args.before, args.after, args.comparison,
+                      COST.proposal(args.proposal_cost, args.proposal_tokens, args.proposal_tool_calls,
+                                    args.proposal_elapsed)),
         "decision": decision, "accepted": decision == "accept", "reason": reason,
         "candidate": {"sha": args.after, "patch": None},
         "evidence": evidence(rows, {"before": args.before, "after": args.after}, args.comparison, args.results),
@@ -433,6 +475,8 @@ def main(argv: list[str] | None = None) -> int:
                       file=sys.stderr)
     append_row(args.decisions, row)
     print(json.dumps(row, indent=2) if args.json else ("accept" if decision == "accept" else f"{decision} {reason}"))
+    if not args.json:
+        print("\n".join(cost_lines(row["cost"])), file=sys.stderr)
     return EXIT[decision]
 
 

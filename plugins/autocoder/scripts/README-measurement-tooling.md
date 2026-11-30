@@ -538,8 +538,12 @@ repeat:
    store is the comments dir.
 5. One row is appended to `--results` (default
    `${AUTOCODER_EVAL_RESULTS:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-results.jsonl}`):
-   `{ts, case, split, backend, repeat, pass, failed, outcome, gates, tool_calls, duration_s, worker,
-   harness: {sha}, root}`. With `--comparison ID` the row also carries `comparison`, `manifest`
+   `{ts, case, split, backend, repeat, pass, failed, outcome, gates, tool_calls, cost_usd, tokens,
+   duration_s, worker, harness: {sha}, root}`. `cost_usd` is the worker session's `total_cost_usd`
+   and `tokens` its usage `{input, output, cache_read, cache_write, total}` (#441). A figure the
+   session did not report is null, never 0: `cost_usd` is null with no result or no total, a
+   token count it left out is null, `total` is null unless all four were reported, and `tokens` is
+   null when none was. With `--comparison ID` the row also carries `comparison`, `manifest`
    (sha256[:16] of the selected `split/name`, `case.json`, `task.md`, `setup.sh` and `seed/`,
    including followed symlinks, link targets and file modes; each frame is length-prefixed), `grader` (sha256[:16] of
    `--spec`) and `settings` (`manifest`, `grader`, `worker`, `repeat`, `timeout`). An empty id is
@@ -551,8 +555,11 @@ repeat:
    root is deleted unless `--keep`, and its `root` is then null.
 
 The run prints one line per case (passes out of repeats, failed checks with counts), one line per
-split, and the root kept for each failing run. `--json` prints `{"rows", "cases", "splits"}`. The
-exit code is 0 whatever the verdicts.
+split, a `split <name> spent:` line beside it (cost, tokens, tool calls and elapsed seconds
+summed over the split's runs, with how many runs a measure is missing from), and the root kept
+for each failing run. `--json` prints `{"rows", "cases", "splits", "cost"}`, where `cost` holds,
+per split, `{cost_usd, tokens, tool_calls, elapsed_s}`, each `{total, measured, missing}`; `total`
+is null when no run was measured (`eval-cost.py`). The exit code is 0 whatever the verdicts.
 `/propose-fix <finding> [harness] [repeats]` is the agent's step between the two: in a worktree
 of the plugin checkout (the harness) with no held-out cases, one change for the finding, the dev
 cases run before and after, then the runner scores the held-out cases on both commits and
@@ -570,7 +577,8 @@ under the same id, past the planned repeat count, is inconclusive rather than po
 
 ```
 eval-decide.py --finding F --before SHA --after SHA [--comparison ID] [--results PATH]
-               [--decisions PATH] [--min-runs N] [--json] [--harness DIR] [--archive DIR]
+               [--decisions PATH] [--min-runs N] [--json] [--harness DIR] [--archive DIR] [--proposal-cost USD]
+               [--proposal-tokens N] [--proposal-tool-calls N] [--proposal-elapsed S]
 ```
 
 Decides whether to keep one harness change. It reads the eval result rows of the two harness shas
@@ -595,7 +603,8 @@ Each call appends one row to `--decisions` (default
 `{ts, finding, comparison, before, after, dev: {before: [passes, runs], after: [...]}, heldout: {...},
 manifest: {before: {dev, heldout}, after: {...}}, grader: {before, after}, worker: {before, after},
 settings: {before: {dev, heldout}, after: {...}}, repeats: {before: {dev: {case: n}, heldout: {...}}, after: {...}},
-tool_calls: {before, after}, decision, accepted, reason, candidate: {sha, patch}, evidence: {results, runs}}`.
+tool_calls: {before, after}, cost: {proposal, before, after}, decision, accepted, reason, candidate: {sha, patch},
+evidence: {results, runs}}`.
 Fields the rows did not carry are null.
 `--json` prints that row in place of the verdict line. The week page counts these rows.
 
@@ -612,6 +621,14 @@ cannot be written (an unknown commit, no git, a full or read-only disk), `candid
 `--harness`, or on any other decision, `candidate.patch` is null. `analyze-traces.py` reads the
 decisions ledger (`--decisions`, the same default) and lists each row under its finding as
 `attempts`, matched by `<id>` or `<id>:<key>` and kept whatever its date.
+`cost` (#441) keeps what a proposal spent next to whether it worked. `before` and `after` hold,
+per split, the totals of the comparison's rows on that sha, in the same `{total, measured,
+missing}` shape as `eval-run.py --json`. `proposal` is what making the change cost, apart from
+running it: `--proposal-cost`, `--proposal-tokens`, `--proposal-tool-calls` and
+`--proposal-elapsed`, each null when the flag is left out, so an unmeasured proposal never reads
+as free. A negative value is an error (exit 2). Without `--json` the totals go to stderr after the
+verdict line, one line per side and split and one for the proposal. Cost never changes the
+verdict.
 
 ### The confirmation suite (`eval-confirm.py`)
 

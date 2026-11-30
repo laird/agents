@@ -30,7 +30,11 @@ BACKENDS: case.json's `backend` is `file` (the default) or `fake-github`. The fi
 RESULTS: one JSON line per run appended to --results (default ${AUTOCODER_EVAL_RESULTS:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-results.jsonl}). harness.sha is
   AUTOCODER_HARNESS_SHA, else this script directory's git HEAD, else null. cost_usd is the worker
-  session's total_cost_usd, null when the session wrote no result (#437). With --comparison the
+  session's total_cost_usd, null when the session wrote no result (#437) or no figure. tokens is the
+  session's usage {input, output, cache_read, cache_write, total}, null when it reported none, and a
+  count it did not report is null, never 0 (#441). The summary adds `cost`, per split: the totals of
+  cost_usd, tokens, tool_calls and elapsed seconds, each with how many runs were measured and how
+  many were not (eval-cost.py); the table prints them as `split <name> spent:`. With --comparison the
   row also carries that id plus the case-manifest fingerprint, the grader fingerprint (the --spec
   file) and the settings both sides of the comparison must share (#434). Exit 0 whatever the
   verdicts; 2 for a malformed or unknown case, before any worker runs.
@@ -76,6 +80,9 @@ _spec.loader.exec_module(AUTHOR)
 _spec = importlib.util.spec_from_file_location("fake_gh", SCRIPTS / "fake-gh.py")
 FAKE_GH = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(FAKE_GH)
+_spec = importlib.util.spec_from_file_location("eval_cost", SCRIPTS / "eval-cost.py")
+COST = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(COST)
 
 DEFAULT_WORKER = 'claude -p --output-format stream-json --verbose "/autocoder:fix {issue}"'
 DEFAULT_TIMEOUT_S = 3600
@@ -127,9 +134,17 @@ def tool_calls(trace: dict) -> int | None:
 
 
 def cost_usd(trace: dict) -> float | None:
-    """The worker session's reported cost; None when the session never wrote its result (#437)."""
-    cost = (trace.get("session") or {}).get("cost_usd")
-    return cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+    """The worker session's reported cost; None when the session never wrote its result (#437),
+    or wrote one without a total_cost_usd (#441: a missing figure is not 0)."""
+    session = trace.get("session") or {}
+    if session.get("path"):
+        return COST.session_measures(session["path"])["cost_usd"]
+    return COST.number(session.get("cost_usd"))
+
+
+def tokens(trace: dict) -> dict | None:
+    """The worker session's token counts (#441); None when it reported none."""
+    return COST.session_measures((trace.get("session") or {}).get("path"))["tokens"]
 
 
 # ── One run ──────────────────────────────────────────────────────────────────
@@ -244,7 +259,7 @@ def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> 
     backend = case.get("backend", "file")
     root = Path(tempfile.mkdtemp(prefix=f"eval-{case['id']}-r{repeat}-"))
     began = time.monotonic()
-    trace, failed = None, []
+    trace, failed, spent = None, [], {"cost_usd": None, "tokens": None}
     try:
         repo = build_sandbox(case_dir, root, backend)
         issue = create_issue(case, (case_dir / "task.md").read_text(), root, repo)
@@ -258,6 +273,8 @@ def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> 
         env = worker_env(root, repo, backend)
         timed_out = run_worker(args.worker, issue, root, repo, env, args.timeout)
         trace = graded_trace(root, repo, issue, env)
+        if trace:  # before a passing run's root, transcript included, is deleted
+            spent = {"cost_usd": cost_usd(trace), "tokens": tokens(trace)}
         failed = (["timeout"] if timed_out else []) + verify(trace, case["verify"])
     passed = not failed
     if passed and not args.keep:
@@ -265,7 +282,7 @@ def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> 
     row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "case": case["id"], "split": split,
            "backend": backend, "repeat": repeat, "pass": passed, "failed": failed, "outcome": (trace or {}).get("outcome"),
            "gates": len(trace["gates"]) if trace else None, "tool_calls": tool_calls(trace) if trace else None,
-           "cost_usd": cost_usd(trace) if trace else None,
+           "cost_usd": spent["cost_usd"], "tokens": spent["tokens"],
            "duration_s": round(time.monotonic() - began, 1), "worker": args.worker, "harness": {"sha": sha},
            "root": str(root) if root.exists() else None}
     if split == AUTHOR.CONFIRM:
@@ -405,7 +422,11 @@ def summarize(rows: list[dict]) -> dict:
         s["passes"] += c["passes"]
         s["cases"] += 1
         s["cases_passed"] += c["passes"] == c["repeats"]
-    return {"cases": [{**c, "failed": dict(c["failed"])} for c in cases.values()], "splits": splits}
+    by_split: dict[str, list] = {}
+    for row in rows:
+        by_split.setdefault(row["split"], []).append(row)
+    return {"cases": [{**c, "failed": dict(c["failed"])} for c in cases.values()], "splits": splits,
+            "cost": {name: COST.totals(split_rows) for name, split_rows in by_split.items()}}
 
 
 def table(summary: dict) -> str:
@@ -418,6 +439,8 @@ def table(summary: dict) -> str:
     for name, s in summary["splits"].items():
         lines.append(f"split {name}: {s['passes']}/{s['runs']} runs passed, "
                      f"{s['cases_passed']}/{s['cases']} cases passed every repeat")
+        if name in summary.get("cost", {}):
+            lines.append(f"split {name} spent: {COST.fmt(summary['cost'][name])}")
     lines += [f"kept for {c['case']}: {root}" for c in summary["cases"] for root in c["kept"]]
     return "\n".join(lines)
 

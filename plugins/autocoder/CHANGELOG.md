@@ -15,6 +15,15 @@ once (Version Management in `docs/maintaining.md`).
   cost and elapsed time per arm and split. A retry trial may spend what the
   matching loop run cost plus its share of `--loop-cost`, or `--retry-
   attempts` runs. `eval-run.py` rows now carry `cost_usd`.
+- Self-improvement runs report what they cost next to whether they worked
+  (#441). `eval-run.py` rows carry the worker session's `tokens`, and the
+  summary and table add per-split totals of cost, tokens, tool calls and
+  elapsed time. `eval-decide.py` records the same totals for each side, plus
+  what the proposal itself cost (`--proposal-cost`, `--proposal-tokens`,
+  `--proposal-tool-calls`, `--proposal-elapsed`), in the decision row's
+  `cost`. A figure that was not measured is null and counted as missing,
+  never 0; a session result with no `total_cost_usd` now gives a null
+  `cost_usd` instead of 0.
 - A confirmation suite for self-improvement proposals (#438), kept out of the
   dev/held-out selection cycle. Confirm cases name the later time window or
   other repository they were drawn from (`eval-author.py new --split confirm

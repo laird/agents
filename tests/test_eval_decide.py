@@ -76,7 +76,7 @@ def test_the_decision_row_is_appended_with_the_tallies_per_split(tmp_path):
     first, second = decisions(tmp_path)
     assert first.pop("candidate") == {"sha": AFTER, "patch": None}
     assert len(first.pop("evidence")["runs"]) == 8   # the cccc3333 row is not evidence either
-    assert {k: v for k, v in first.items() if k != "ts"} == {
+    assert {k: v for k, v in first.items() if k not in ("ts", "cost")} == {
         "finding": "gate-red-suite:tests/test_x.sh", "comparison": None,
         "before": BEFORE, "after": AFTER,
         "dev": {"before": [1, 2], "after": [2, 2]}, "heldout": {"before": [1, 2], "after": [2, 2]},
@@ -402,3 +402,53 @@ def test_an_accept_archives_nothing(tmp_path):
     assert r.returncode == 0, r.stdout + r.stderr
     assert decisions(tmp_path)[-1]["candidate"] == {"sha": after, "patch": None}
     assert not (tmp_path / "archive").exists()
+
+
+def test_the_row_carries_what_each_side_and_the_proposal_spent(tmp_path):
+    """#441: cost beside the verdict, a missing figure null and counted as missing, never 0."""
+    rows = baseline(calls_before=30, calls_after=20)
+    for r in rows:
+        r["cost_usd"] = 0.25
+        r["tokens"] = {"input": 100, "output": 50, "cache_read": 0, "cache_write": 0, "total": 150}
+    rows[0]["cost_usd"] = None          # a before dev run whose session wrote no figure
+    rows[0]["tokens"] = None
+    rows[-1].pop("tokens")              # an after heldout row from before #441
+    r = decide(tmp_path, rows, "--proposal-cost", "1.5", "--proposal-elapsed", "300")
+    assert (r.returncode, r.stdout.strip()) == (0, "accept")
+    cost = decisions(tmp_path)[0]["cost"]
+    assert cost["proposal"] == {"cost_usd": 1.5, "tokens": None, "tool_calls": None, "elapsed_s": 300.0}
+    assert cost["before"]["dev"] == {
+        "cost_usd": {"total": 0.25, "measured": 1, "missing": 1},
+        "tokens": {"total": 150, "measured": 1, "missing": 1},
+        "tool_calls": {"total": 60, "measured": 2, "missing": 0},
+        "elapsed_s": {"total": 120, "measured": 2, "missing": 0}}
+    assert cost["after"]["heldout"]["tokens"] == {"total": 150, "measured": 1, "missing": 1}
+    assert cost["after"]["dev"]["cost_usd"] == {"total": 0.5, "measured": 2, "missing": 0}
+    assert "before dev runs spent: cost $0.2500 (1 of 2 runs not measured), tokens 150 (1 of 2 runs not measured)" in r.stderr
+    assert "proposal spent: cost $1.5000, tokens not measured, tool calls not measured, elapsed 300s" in r.stderr
+
+
+def test_no_cost_recorded_is_null_not_zero(tmp_path):
+    rows = baseline()
+    for r in rows:
+        r.pop("duration_s")
+    assert decide(tmp_path, rows).returncode == 0
+    cost = decisions(tmp_path)[0]["cost"]
+    assert cost["proposal"] == {"cost_usd": None, "tokens": None, "tool_calls": None, "elapsed_s": None}
+    assert cost["before"]["dev"]["cost_usd"] == {"total": None, "measured": 0, "missing": 2}
+    assert cost["before"]["dev"]["elapsed_s"] == {"total": None, "measured": 0, "missing": 2}
+
+
+def test_a_negative_proposal_cost_is_refused(tmp_path):
+    r = decide(tmp_path, baseline(), "--proposal-tokens", "-5")
+    assert r.returncode == 2 and "--proposal-tokens must be a finite number, not negative" in r.stderr
+    r = decide(tmp_path, baseline(), "--proposal-cost", "nan")
+    assert r.returncode == 2 and "--proposal-cost must be a finite number" in r.stderr
+
+
+def test_large_token_totals_print_whole(tmp_path):
+    rows = baseline()
+    for r in rows:
+        r["tokens"] = {"total": 1234567}
+    r = decide(tmp_path, rows, "--proposal-tokens", "2345678")
+    assert "tokens 2469134," in r.stderr and "proposal spent: cost not measured, tokens 2345678," in r.stderr
