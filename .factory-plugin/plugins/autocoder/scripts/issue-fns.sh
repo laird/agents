@@ -109,11 +109,14 @@ issue_release() {
   issue_event released "${1:-}"
 }
 # The backend answers cheaply when nothing is open; when something is, check
-# that at least one open issue is free of unmet dependencies.
+# that at least one open issue is free of unmet dependencies. A listing that
+# fails (a tracker error, or a dependency filter that could not decide, #462) is
+# exit 2, a backend error: never "work exists", which would pay for a /fix run
+# on work nobody can claim, and never "none".
 issue_any_claimable() {
   "$_ifns_BACKEND_BIN" any-claimable || return $?
   local ready
-  ready=$(issue_list --state open 2>/dev/null) || return 0
+  ready=$(issue_list --state open 2>/dev/null) || return 2
   [ "$(printf '%s' "$ready" | jq 'length' 2>/dev/null || echo 1)" -gt 0 ]
 }
 issue_handoff()       { "$_ifns_BACKEND_BIN" handoff       "$@"; }

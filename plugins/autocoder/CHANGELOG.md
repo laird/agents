@@ -45,7 +45,9 @@ once (Version Management in `docs/maintaining.md`).
   no work and the test-failure dedupe errors instead of filing a duplicate. A
   server without issue dependencies still reads as no blockers. A failed final
   pass of the queue filter fails the listing the same way, where it listed
-  every issue as ready. `issue_unmet_dependencies` joins its list with ", ".
+  every issue as ready, and `issue_any_claimable` reports it as a backend
+  error (exit 2), where it read any failed listing as work. `issue_unmet_dependencies`
+  joins its list with ", ".
 
 - The merge train lists a READY whose dependency is still open (#458). It used
   to vanish: `issue_list --state open` is the claimable queue, which drops
