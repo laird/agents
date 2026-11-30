@@ -38,7 +38,7 @@ BAD_JSON="$TMP/no-such-dir/work.json"
 # removes the working label before the first `get`, as a rival's release would.
 GH_DIR="$TMP/gh-scripts"
 mkdir -p "$GH_DIR"
-cp "$SCRIPT_DIR"/{fix-loop-gate.sh,claim-owner.sh,worker-state-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
+cp "$SCRIPT_DIR"/{fix-loop-gate.sh,claim_tiers.py,claim-owner.sh,worker-state-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
 cat > "$GH_DIR/issues-gh.sh" <<'EOF'
 #!/bin/bash
 verb="$1"; shift

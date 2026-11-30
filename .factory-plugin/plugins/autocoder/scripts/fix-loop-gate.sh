@@ -253,7 +253,13 @@ classify() {
     CLAIM_TIERS_DIR="$SCRIPT_DIR" TIERS_CONFIG="${MAIN_WT:-.}/.autocoder.json" python3 - <<'PY'
 import json, os, random, sys
 sys.path.insert(0, os.environ["CLAIM_TIERS_DIR"])
-from claim_tiers import load_tiers, tier_key
+try:
+    from claim_tiers import load_tiers, tier_key
+except Exception as e:  # never let a missing helper stop the gate claiming (#484)
+    print(f"fix-loop-gate: claim tier order unavailable ({e}); using plain priority order",
+          file=sys.stderr)
+    load_tiers = lambda _path: []
+    tier_key = lambda _labels, _tiers: (0, 0)
 
 with open(os.environ["ALL_JSON_PATH"]) as f:
     issues = json.load(f)
