@@ -592,3 +592,45 @@ manifest: {before: {dev, heldout}, after: {...}}, grader: {before, after}, worke
 settings: {before: {dev, heldout}, after: {...}}, repeats: {before: {dev: {case: n}, heldout: {...}}, after: {...}},
 tool_calls: {before, after}, decision, accepted, reason}`. Fields the rows did not carry are null.
 `--json` prints that row in place of the verdict line. The week page counts these rows.
+
+### The confirmation suite (`eval-confirm.py`)
+
+The loop selects changes on the dev and held-out cases again and again, and those cases come from
+the findings, the traces and the repository the proposer studied, so repeated selection can fit
+them. The confirmation suite (#438) is a second check kept out of that cycle.
+
+- **Where its cases come from.** Each confirm case is drawn from a later time window or from
+  another repository, and says which in `case.json` `source`: `repo` and/or `after` (the window's
+  start date, `YYYY-MM-DD`). `eval-author.py new --split confirm --source-repo NAME` or
+  `--source-after DATE` scaffolds one. `check` refuses a confirm case with no source, and one whose
+  `after` is not later than the newest dev or held-out case's `authored` date when it names no
+  other repository.
+- **Where they live.** `<confirm>/confirm/<id>/`, with `<confirm>` from `--confirm-cases`, else
+  `AUTOCODER_EVAL_CONFIRM`, else `$XDG_STATE_HOME/autocoder/eval-confirm`: outside the repository,
+  so outside a proposal worktree. `check` refuses a `confirm/` directory under `<cases>`.
+  `eval-run.py --split confirm --workspace DIR` (repeatable, one per tree the proposer can edit)
+  exits 2 before any worker runs when the suite, `--spec` or the grading scripts
+  (`trace-build.py`, `analyze-traces.py`, `eval-run.py`, `eval-author.py`) are inside one.
+- **How they run.** `--split confirm` only; `all` never includes it. Rows go to their own ledger,
+  `--results`, else `${AUTOCODER_EVAL_CONFIRM_RESULTS:-$XDG_STATE_HOME/autocoder/eval-confirm-results.jsonl}`,
+  so `eval-decide.py` never reads them. Each row carries `suite`: `version` (the manifest of every
+  confirm case, whichever ones this run selected), `cases` (their ids), `grader` (sha256[:16] of
+  the spec and the grading scripts), `worker`, `repeat` and `timeout`.
+
+```
+eval-confirm.py --finding F --before SHA --after SHA [--comparison ID] [--results PATH]
+                [--decisions PATH] [--confirmations PATH] [--min-runs N] [--json]
+```
+
+| Verdict | When | Exit |
+|---|---|---|
+| `inconclusive <reason>` | a side has no confirm rows; a side's rows carry no `suite` or disagree on it; the two sides differ on any `suite` key (a moved grader or an edited case lands here); a suite case has fewer than `--min-runs` (default 2) runs on a side, or different counts on the two | 3 |
+| `not-confirmed <reason>` | a confirm case passed fewer runs after than before, or the pass rate fell | 1 |
+| `confirmed <detail>` | anything else | 0 |
+
+Each call appends one row to `--confirmations` (default
+`${AUTOCODER_EVAL_CONFIRMATIONS:-$XDG_STATE_HOME/autocoder/eval-confirmations.jsonl}`):
+`{ts, finding, comparison, before, after, suite, cases: {case: {before, after, status}}, selection,
+confirmation, confirmed, reason}`. `selection` points at the newest `eval-decide.py` row for the
+same finding, shas and comparison (`{ts, decision, comparison}`, or null). The decision row itself
+is never rewritten, so the selection verdict and the confirmation stay two records.

@@ -8,6 +8,18 @@ once (Version Management in `docs/maintaining.md`).
 
 ### Added
 
+- A confirmation suite for self-improvement proposals (#438), kept out of the
+  dev/held-out selection cycle. Confirm cases name the later time window or
+  other repository they were drawn from (`eval-author.py new --split confirm
+  --source-after DATE | --source-repo NAME`; `check` refuses a stale window or
+  a confirm case under the editable cases dir). They live under
+  `$XDG_STATE_HOME/autocoder/eval-confirm` and run only with `eval-run.py
+  --split confirm`, which refuses when the suite, spec or grading scripts sit
+  inside a `--workspace` and writes to its own ledger, each row stamped with
+  the suite version and grader. The new `eval-confirm.py` judges a change on
+  them and records `confirmed`, `not-confirmed` or `inconclusive` in
+  `eval-confirmations.jsonl`, pointing at the selection decision without
+  rewriting it. `/propose-fix` runs it after an accept.
 - After `train.redHold.releaseOn: landed` lifts a red-integration hold, the
   daemon keeps a CI watch on that tip (#429). No verdict yet leaves the hold
   lifted (`CI verdict pending`). A red verdict on the job the red names

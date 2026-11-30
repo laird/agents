@@ -34,9 +34,19 @@ RESULTS: one JSON line per run appended to --results (default ${AUTOCODER_EVAL_R
   file) and the settings both sides of the comparison must share (#434). Exit 0 whatever the
   verdicts; 2 for a malformed or unknown case, before any worker runs.
 
+CONFIRMATION (#438): --split confirm runs the suite under --confirm-cases (eval-author.py's
+  default_confirm_dir), never part of `all`. Its rows go to their own ledger (--results, else
+  ${AUTOCODER_EVAL_CONFIRM_RESULTS:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/
+  eval-confirm-results.jsonl}), so eval-decide.py never reads them, and each carries `suite`: the
+  suite version (the manifest of every confirm case), the grader (the spec plus the grading
+  scripts), the worker, the repeat count and the timeout. Every --workspace DIR names a tree the
+  proposer can edit; the run refuses (exit 2) when the suite, the spec or the grading scripts are
+  inside one. eval-confirm.py judges a change on these rows.
+
 USAGE
-  eval-run.py [--cases DIR] [--split dev|heldout|all] [--case ID ...] [--worker CMD] [--repeat N]
+  eval-run.py [--cases DIR] [--split dev|heldout|all|confirm] [--case ID ...] [--worker CMD] [--repeat N]
               [--timeout S] [--comparison ID] [--results PATH] [--keep] [--json] [--spec PATH]
+              [--confirm-cases DIR] [--workspace DIR ...]
   --split defaults to dev, or to all when --case names the cases.
 """
 
@@ -250,6 +260,8 @@ def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> 
            "gates": len(trace["gates"]) if trace else None, "tool_calls": tool_calls(trace) if trace else None,
            "duration_s": round(time.monotonic() - began, 1), "worker": args.worker, "harness": {"sha": sha},
            "root": str(root) if root.exists() else None}
+    if split == AUTHOR.CONFIRM:
+        row["suite"] = args.suite
     if args.comparison:
         row["comparison"] = args.comparison
         row["manifest"] = args.manifest
@@ -335,6 +347,22 @@ def grader_id(spec: Path) -> str:
     return hashlib.sha256(spec.read_bytes()).hexdigest()[:16]
 
 
+# What grades a run besides the spec: the trace compiler, the classifiers, the verifier and the case checks.
+GRADER_SCRIPTS = ("trace-build.py", "analyze-traces.py", "eval-run.py", "eval-author.py")
+
+
+def full_grader_id(spec: Path) -> str:
+    return fingerprint([_file_part(name, path) for name, path in
+                        [("spec", spec)] + [(n, SCRIPTS / n) for n in GRADER_SCRIPTS]])
+
+
+def workspace_problems(workspaces: list[Path], confirm: Path, spec: Path) -> list[str]:
+    """The confirmation suite and its grader must sit outside every tree the proposer can edit."""
+    guarded = [("the confirmation suite", confirm), ("the spec", spec), ("the grading scripts", SCRIPTS)]
+    return [f"{what} ({path}) is inside the proposer's workspace {ws}"
+            for ws in workspaces for what, path in guarded if AUTHOR.inside(path, ws)]
+
+
 def harness_sha() -> str | None:
     if os.environ.get("AUTOCODER_HARNESS_SHA"):
         return os.environ["AUTOCODER_HARNESS_SHA"]
@@ -342,11 +370,13 @@ def harness_sha() -> str | None:
     return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
 
 
-def default_results() -> Path:
-    if os.environ.get("AUTOCODER_EVAL_RESULTS"):
-        return Path(os.environ["AUTOCODER_EVAL_RESULTS"])
+def default_results(split: str | None = None) -> Path:
+    env, name = (("AUTOCODER_EVAL_CONFIRM_RESULTS", "eval-confirm-results.jsonl") if split == AUTHOR.CONFIRM
+                 else ("AUTOCODER_EVAL_RESULTS", "eval-results.jsonl"))
+    if os.environ.get(env):
+        return Path(os.environ[env])
     state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
-    return Path(state) / "autocoder" / "eval-results.jsonl"
+    return Path(state) / "autocoder" / name
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -383,16 +413,20 @@ def table(summary: dict) -> str:
     return "\n".join(lines)
 
 
-def select(cases: Path, split: str | None, wanted: list[str]) -> list[tuple[str, Path]]:
+def select(cases: Path, split: str | None, wanted: list[str], confirm: Path | None = None) -> list[tuple[str, Path]]:
     split = split or ("all" if wanted else "dev")
-    return [(s, d) for s, d in AUTHOR.case_dirs(cases, None if split == "all" else split)
-            if not wanted or d.name in wanted]
+    found = (AUTHOR.confirm_dirs(confirm) if split == AUTHOR.CONFIRM
+             else AUTHOR.case_dirs(cases, None if split == "all" else split))
+    return [(s, d) for s, d in found if not wanted or d.name in wanted]
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Run evaluation cases against a worker and grade the traces.")
     p.add_argument("--cases", type=Path, default=None, help="cases directory")
-    p.add_argument("--split", choices=("dev", "heldout", "all"))
+    p.add_argument("--split", choices=("dev", "heldout", "all", AUTHOR.CONFIRM))
+    p.add_argument("--confirm-cases", type=Path, default=None, help="confirmation suite directory")
+    p.add_argument("--workspace", type=Path, action="append", default=[], metavar="DIR",
+                   help="a tree the proposer can edit; the confirmation suite and grader must be outside it")
     p.add_argument("--case", dest="cases_wanted", action="extend", nargs="+", default=[], metavar="ID")
     p.add_argument("--worker", default=DEFAULT_WORKER, metavar="CMD", help="{issue}, {repo} and {root} are substituted")
     p.add_argument("--repeat", type=int, default=1)
@@ -407,11 +441,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.spec.is_file():
         p.error(f"cannot read the behaviour spec {args.spec}; pass --spec PATH")
 
-    selected = select(cases, args.split, args.cases_wanted)
+    confirm = args.confirm_cases or AUTHOR.default_confirm_dir()
+    selected = select(cases, args.split, args.cases_wanted, confirm)
     missing = sorted(set(args.cases_wanted) - {d.name for _, d in selected})
     rules, known = set(AUTHOR.read_rules(args.spec)), AUTHOR.classifier_ids()
     bad = [f"no such case: {m}" for m in missing]
-    bad += [f"{s}/{d.name}: {problem}" for s, d in selected for problem in AUTHOR.case_problems(d, s, rules, known)]
+    newest = AUTHOR.newest_authored(cases)
+    bad += [f"{s}/{d.name}: {problem}" for s, d in selected
+            for problem in AUTHOR.case_problems(d, s, rules, known, newest)]
+    if args.split == AUTHOR.CONFIRM:
+        bad += workspace_problems(args.workspace, confirm, args.spec)
     if bad:
         print("\n".join(bad), file=sys.stderr)
         return 2
@@ -420,7 +459,13 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--comparison must be a non-empty id")
     args.manifest = manifest_id(selected) if args.comparison else None
     args.grader = grader_id(args.spec) if args.comparison else None
-    sha, results = harness_sha(), args.results or default_results()
+    # The suite version covers every confirm case, so a run of some of them never passes for the whole suite.
+    suite_cases = AUTHOR.confirm_dirs(confirm)
+    args.suite = ({"version": manifest_id(suite_cases), "cases": [d.name for _, d in suite_cases],
+                   "grader": full_grader_id(args.spec), "worker": args.worker, "repeat": args.repeat,
+                   "timeout": float(args.timeout)}
+                  if args.split == AUTHOR.CONFIRM else None)
+    sha, results = harness_sha(), args.results or default_results(args.split)
     results.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     for split, case_dir in selected:

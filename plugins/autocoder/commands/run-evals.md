@@ -12,6 +12,7 @@ with the commit before it.
 /run-evals              # the dev cases
 /run-evals heldout      # the held-out cases
 /run-evals all          # both
+/run-evals confirm      # the confirmation suite (counts only; see /propose-fix step 6b)
 ```
 
 ## Instructions
@@ -51,7 +52,7 @@ if [ ! -f "$SPEC" ]; then
   echo "autocoder: BEHAVIOR.md is not beside the scripts; set SPEC to its path" >&2
   exit 1
 fi
-SPLIT="dev"   # the first argument: dev, heldout or all
+SPLIT="dev"   # the first argument: dev, heldout, all or confirm
 ```
 
 ### 2. Run the cases
@@ -85,7 +86,10 @@ worker left it. A fake-github case also keeps `<root>/gh-store/` (the issue as `
 prints it) and `<root>/gh.log` (every `gh` call, with its exit code). A call with exit 1 and a
 `fake gh: unsupported form` line in `worker.stderr` means the fake lacks a form the worker used.
 Report that as a gap in `fake-gh.py`, not as a failure of the harness. For a held-out run, report the counts and the kept roots only. Do not open the
-case files under `.autocoder/evals/heldout/`.
+case files under `.autocoder/evals/heldout/`. A confirm run (#438) reads the suite outside the
+repository (`AUTOCODER_EVAL_CONFIRM`, else `$XDG_STATE_HOME/autocoder/eval-confirm`; `all` never
+includes it) and writes its own ledger, `eval-confirm-results.jsonl`: report its counts only, and
+do not open the suite or its kept roots either.
 
 ## Settings
 

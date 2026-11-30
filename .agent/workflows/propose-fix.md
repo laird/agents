@@ -156,9 +156,10 @@ python3 "$SCRIPT_DIR/eval-decide.py" --finding "$FINDING" --before "$BEFORE" --a
 VERDICT=$?
 ```
 
-- **accept (exit 0):** push the branch and open the plugin's pull request. The body carries the
-  finding, the rules, the one change, and the decision row `eval-decide.py --json` printed, with
-  the dev and held-out pass counts before and after. Generic words only: no project, client or
+- **accept (exit 0):** confirm it on the confirmation suite first (step 6b), then push the
+  branch and open the plugin's pull request. The body carries the finding, the rules, the one
+  change, the decision row `eval-decide.py --json` printed, with the dev and held-out pass counts
+  before and after, and the confirmation row with its suite version. Generic words only: no project, client or
   person names, since the plugin ships to every repository.
 - **reject (exit 1):** run the analyst on the dev runs' traces (`analyze-traces.py --traces
   <kept root>/traces.jsonl` for each kept dev root) and read what the fixed harness did instead.
@@ -188,6 +189,35 @@ VERDICT=$?
     the `$AFTER` commands. The new after sha drops the replaced candidate rows. The baseline rows
     stay; do not append them again.
 
+### 6b. Confirm an accepted change on the confirmation suite
+
+The dev and held-out cases decided; the confirmation suite (#438) checks that the decision holds
+on cases from a later window or another repository. It lives outside this repository
+(`AUTOCODER_EVAL_CONFIRM`, else `$XDG_STATE_HOME/autocoder/eval-confirm`). Do not open, list or
+read it, and never copy it into `$WT`. Run it only after an accept, on both shas:
+
+```bash
+for SHA in "$BEFORE" "$AFTER"; do
+  git -C "$WT" checkout -q "$SHA"
+  AUTOCODER_HARNESS_SHA="$SHA" python3 "$SCRIPT_DIR/eval-run.py" --split confirm --workspace "$WT" \
+    --repeat "$REPEAT" --worker "$WORKER" --spec "$SPEC" --comparison "$CMP" --json | jq -c 'del(.rows) + {sha: "'"$SHA"'"}'
+done
+git -C "$WT" checkout -q "fix/${FINDING%%:*}-${STAMP}"
+python3 "$SCRIPT_DIR/eval-confirm.py" --finding "$FINDING" --before "$BEFORE" --after "$AFTER" --min-runs "$REPEAT" --comparison "$CMP"
+CONFIRMED=$?
+```
+
+Exit 2 from `eval-run.py` means the suite, the spec or the grading scripts are inside `$WT`:
+stop and report it, because a proposer that can edit its grader cannot be confirmed. No confirm
+case on disk prints `No cases to run.` and the verdict is `inconclusive no confirm run before`;
+open the pull request anyway and say that the change is unconfirmed.
+
+- **confirmed (exit 0):** open the pull request.
+- **not-confirmed (exit 1):** do not push. The selection decision stays `accept` in its ledger;
+  report both rows. Do not refine against the confirmation suite: that would make it a third
+  selection set.
+- **inconclusive (exit 3):** open the pull request and put the reason in its body.
+
 ### 7. Report and clean up
 
 Print: the finding, the change in one sentence with the files, the baseline and after summaries
@@ -207,6 +237,7 @@ git -C "$HARNESS" worktree remove --force "$WT"
 | Cases | `AUTOCODER_EVAL_CASES`, else `.autocoder/evals` under this repository |
 | Repeats per case | third argument, else 2 (also `eval-decide.py --min-runs`) |
 | Results and decisions | `${AUTOCODER_EVAL_RESULTS:-$XDG_STATE_HOME/autocoder/eval-results.jsonl}`, `${AUTOCODER_EVAL_DECISIONS:-$XDG_STATE_HOME/autocoder/eval-decisions.jsonl}` |
+| Confirmation suite, results and verdicts | `${AUTOCODER_EVAL_CONFIRM:-$XDG_STATE_HOME/autocoder/eval-confirm}`, `…/eval-confirm-results.jsonl`, `…/eval-confirmations.jsonl` |
 
 The accept rule and the week page that counts these decisions: `scripts/README-measurement-tooling.md`
 and `docs/specs/2026-11-25-failure-traces-design.md`.

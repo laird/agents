@@ -15,11 +15,20 @@ CASES: <cases>/dev/<id>/ or <cases>/heldout/<id>/, each with case.json, task.md,
   the directory. Without --split a finding's cases alternate dev, heldout, dev, so each finding
   gets both. <cases> defaults to ${AUTOCODER_EVAL_CASES:-<repository root>/.autocoder/evals}.
 
+CONFIRMATION (#438): <confirm>/confirm/<id>/, a suite kept out of the dev/held-out selection cycle
+  and out of the proposer's editable workspace. <confirm> defaults to ${AUTOCODER_EVAL_CONFIRM:-
+  ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-confirm}. A confirm case names where it was
+  drawn from in `source`: `repo` (another repository) and/or `after` (an ISO date that begins its
+  time window). `check` refuses a confirm case without a source, a confirm case under <cases>, and
+  an `after` that is not later than the newest dev or held-out case's `authored` date when the case
+  names no other repository.
+
 USAGE
-  eval-author.py new (--finding JSON | --findings-file PATH --index N) [--split dev|heldout]
-                     [--cases DIR] [--id ID] [--spec PATH]
-  eval-author.py list [--cases DIR] [--split dev|heldout]
-  eval-author.py check [--cases DIR] [--spec PATH]
+  eval-author.py new (--finding JSON | --findings-file PATH --index N) [--split dev|heldout|confirm]
+                     [--cases DIR] [--confirm-cases DIR] [--source-repo NAME] [--source-after DATE]
+                     [--id ID] [--spec PATH]
+  eval-author.py list [--cases DIR] [--confirm-cases DIR] [--split dev|heldout|confirm]
+  eval-author.py check [--cases DIR] [--confirm-cases DIR] [--spec PATH]
   --index is the finding's 0-based position in analyze-traces.py --json's `findings`.
   check exits 1 and prints one `<split>/<id>: <problem>` line per defect.
 """
@@ -39,6 +48,8 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parent
 PLUGIN_ROOT = SCRIPTS.parent
 SPLITS = ("dev", "heldout")
+CONFIRM = "confirm"
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 OUTCOMES = ("landed", "returned", "escalated", "released", "abandoned", "open")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 RULE_ROW_RE = re.compile(r"^\|\s*(B\d+)\s*\|\s*([^|]*?)\s*\|")
@@ -108,10 +119,48 @@ def default_cases_dir() -> Path:
     return Path(top or ".") / ".autocoder" / "evals"
 
 
-def case_dirs(cases: Path, split: str | None = None) -> list[tuple[str, Path]]:
+def default_confirm_dir() -> Path:
+    if os.environ.get("AUTOCODER_EVAL_CONFIRM"):
+        return Path(os.environ["AUTOCODER_EVAL_CONFIRM"])
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return Path(state) / "autocoder" / "eval-confirm"
+
+
+def case_dirs(cases: Path, split: str | None = None, splits: tuple = SPLITS) -> list[tuple[str, Path]]:
     """(split, directory) of every case on disk, dev before heldout, each split by id."""
-    return [(s, d) for s in SPLITS if split in (None, s) and (cases / s).is_dir()
+    return [(s, d) for s in splits if split in (None, s) and (cases / s).is_dir()
             for d in sorted((cases / s).iterdir()) if d.is_dir()]
+
+
+def confirm_dirs(confirm: Path) -> list[tuple[str, Path]]:
+    return case_dirs(confirm, CONFIRM, (CONFIRM,))
+
+
+def inside(path: Path, tree: Path) -> bool:
+    """Whether path resolves to tree or somewhere under it."""
+    path, tree = path.resolve(), tree.resolve()
+    return path == tree or tree in path.parents
+
+
+def newest_authored(cases: Path) -> str | None:
+    dates = [str((read_case(c) or {}).get("authored") or "") for _, c in case_dirs(cases)]
+    return max((d for d in dates if DATE_RE.match(d)), default=None)
+
+
+def source_problems(data: dict, newest: str | None) -> list[str]:
+    """A confirm case is drawn from another repository or from a later time window."""
+    source = data.get("source")
+    if not isinstance(source, dict) or not (source.get("repo") or source.get("after")):
+        return ["a confirm case needs source.repo (another repository) or source.after (its window's start date)"]
+    out = []
+    if source.get("repo") is not None and (not isinstance(source["repo"], str) or not source["repo"].strip()):
+        out.append("source.repo is not a non-empty string")
+    after = source.get("after")
+    if after is not None and (not isinstance(after, str) or not DATE_RE.match(after)):
+        out.append(f"source.after {after!r} is not a YYYY-MM-DD date")
+    elif after and not source.get("repo") and newest and after <= newest:
+        out.append(f"source.after {after} is not later than the newest dev/heldout case ({newest})")
+    return out
 
 
 def read_case(case_dir: Path) -> dict | None:
@@ -172,7 +221,8 @@ def backend_problems(data: dict) -> list[str]:
     return out
 
 
-def case_problems(case_dir: Path, split: str, rules: set[str], known: set[str]) -> list[str]:
+def case_problems(case_dir: Path, split: str, rules: set[str], known: set[str],
+                  newest: str | None = None) -> list[str]:
     """Every defect of one case; an empty list is a case the runner can run."""
     try:
         data = json.loads((case_dir / "case.json").read_text())
@@ -202,6 +252,8 @@ def case_problems(case_dir: Path, split: str, rules: set[str], known: set[str]) 
         out.append("issue.title still has a TODO")
     out += backend_problems(data)
     out += verify_problems(data.get("verify"), known)
+    if split == CONFIRM:
+        out += source_problems(data, newest)
     try:
         task = (case_dir / "task.md").read_text()
     except OSError:
@@ -228,9 +280,9 @@ def same_finding(case_dir: Path, finding: dict) -> bool:
     return f.get("id") == finding.get("id") and f.get("key") == finding.get("key")
 
 
-def next_id(cases: Path, finding: dict) -> str:
+def next_id(dirs: list[tuple[str, Path]], finding: dict) -> str:
     base = slug(finding["id"]) + (f"-{slug(str(finding['key']))}" if finding.get("key") is not None else "")
-    taken = [int(m.group(1)) for _, d in case_dirs(cases) if (m := re.fullmatch(re.escape(base) + r"-(\d+)", d.name))]
+    taken = [int(m.group(1)) for _, d in dirs if (m := re.fullmatch(re.escape(base) + r"-(\d+)", d.name))]
     return f"{base}-{max(taken, default=0) + 1:03d}"
 
 
@@ -280,22 +332,30 @@ def cmd_new(args) -> int:
     except (OSError, ValueError, KeyError) as e:
         print(f"eval-author: {e}", file=sys.stderr)
         return 2
-    case_id = args.id or next_id(args.cases, finding)
+    every = case_dirs(args.cases) + confirm_dirs(args.confirm_cases)
+    case_id = args.id or next_id(every, finding)
     if not ID_RE.match(case_id):
         print(f"eval-author: case id {case_id!r} must match {ID_RE.pattern}", file=sys.stderr)
         return 2
-    if any(d.name == case_id for _, d in case_dirs(args.cases)):
+    if any(d.name == case_id for _, d in every):
         print(f"eval-author: case {case_id} already exists", file=sys.stderr)
         return 1
     split = args.split or SPLITS[sum(same_finding(d, finding) for _, d in case_dirs(args.cases)) % 2]
+    source = {k: v for k, v in (("repo", args.source_repo), ("after", args.source_after)) if v}
+    if split == CONFIRM and not source:
+        print("eval-author: a confirm case needs --source-repo or --source-after", file=sys.stderr)
+        return 2
+    if split != CONFIRM and source:
+        print("eval-author: --source-repo and --source-after are for --split confirm", file=sys.stderr)
+        return 2
     rules = read_rules(args.spec)
     verify = default_verify(finding["id"])
     case = {"v": 1, "id": case_id, "authored": datetime.now(timezone.utc).date().isoformat(), "split": split,
             "finding": {"id": finding["id"], "key": finding.get("key"), "rules": list(finding.get("rules") or []),
                         "traces": list(finding.get("traces") or [])},
             "issue": {"title": "TODO: the issue title the worker sees", "labels": list(DEFAULT_LABELS)},
-            "verify": verify}
-    case_dir = args.cases / split / case_id
+            "verify": verify, **({"source": source} if source else {})}
+    case_dir = (args.confirm_cases if split == CONFIRM else args.cases) / split / case_id
     (case_dir / "seed").mkdir(parents=True)
     (case_dir / "case.json").write_text(json.dumps(case, indent=2) + "\n")
     (case_dir / "task.md").write_text(task_text(case_id, split, finding, rules, verify))
@@ -304,7 +364,9 @@ def cmd_new(args) -> int:
 
 
 def cmd_list(args) -> int:
-    for split, d in case_dirs(args.cases, args.split):
+    found = [] if args.split == CONFIRM else case_dirs(args.cases, args.split)
+    found += confirm_dirs(args.confirm_cases) if args.split == CONFIRM else []
+    for split, d in found:
         data = read_case(d) or {}
         f = data.get("finding") or {}
         name = f"{f.get('id', '?')}" + (f": {f['key']}" if f.get("key") is not None else "")
@@ -315,8 +377,12 @@ def cmd_list(args) -> int:
 
 def cmd_check(args) -> int:
     rules, known = set(read_rules(args.spec)), classifier_ids()
-    found = case_dirs(args.cases)
-    bad = [f"{split}/{d.name}: {p}" for split, d in found for p in case_problems(d, split, rules, known)]
+    found = case_dirs(args.cases) + confirm_dirs(args.confirm_cases)
+    newest = newest_authored(args.cases)
+    bad = [f"{split}/{d.name}: {p}" for split, d in found for p in case_problems(d, split, rules, known, newest)]
+    # A confirmation case the proposer can open is a dev case by another name.
+    bad += [f"{CONFIRM}/{d.name}: a confirm case inside {args.cases}, where the proposer can read it"
+            for _, d in case_dirs(args.cases, CONFIRM, (CONFIRM,))]
     for line in bad:
         print(line)
     if bad:
@@ -334,17 +400,23 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--finding", metavar="JSON", help="one finding object, as analyze-traces.py --json writes it")
     source.add_argument("--findings-file", metavar="PATH", help="an analyze-traces.py --json report")
     new.add_argument("--index", type=int, help="0-based position in the report's findings")
-    new.add_argument("--split", choices=SPLITS)
+    new.add_argument("--split", choices=(*SPLITS, CONFIRM))
+    new.add_argument("--source-repo", help="confirm only: the other repository the case was drawn from")
+    new.add_argument("--source-after", help="confirm only: YYYY-MM-DD start of the later window it was drawn from")
     new.add_argument("--id", help="case id (default: <finding id>[-<key>]-NNN)")
     lst = sub.add_parser("list", help="print the cases")
-    lst.add_argument("--split", choices=SPLITS)
+    lst.add_argument("--split", choices=(*SPLITS, CONFIRM))
     chk = sub.add_parser("check", help="validate every case; exit 1 naming each bad one")
     for sp in (new, lst, chk):
         sp.add_argument("--cases", type=Path, default=None, help="cases directory")
+        sp.add_argument("--confirm-cases", type=Path, default=None, help="confirmation suite directory")
     for sp in (new, chk):
         sp.add_argument("--spec", type=Path, default=PLUGIN_ROOT / "BEHAVIOR.md", help="BEHAVIOR.md")
     args = p.parse_args(argv)
     args.cases = args.cases or default_cases_dir()
+    args.confirm_cases = args.confirm_cases or default_confirm_dir()
+    if getattr(args, "source_after", None) and not DATE_RE.match(args.source_after):
+        p.error("--source-after must be a YYYY-MM-DD date")
     if getattr(args, "spec", None) and not args.spec.is_file():
         p.error(f"cannot read the behaviour spec {args.spec}; pass --spec PATH")
     return {"new": cmd_new, "list": cmd_list, "check": cmd_check}[args.cmd](args)
