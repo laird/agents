@@ -231,6 +231,15 @@ run 0 true "resume with a node-hosted agent and a shell loop running" -- resume 
 detail "both count as already running" '.detail.already_running == [1,3] and .detail.started == []'
 hasnt  "neither is restarted" "restart"
 
+# An editor on a loop script is not a running loop.
+kill_all; manifest stopped; rows claimed open
+cp "$(command -v sleep)" "$STUB/bin/vim"
+(cd "$TMP/repo-wt-3" || exit 1; nohup bash -c 'exec -a vim "$1" 600' _ "$STUB/bin/vim" >/dev/null 2>&1 & echo $! >> "$STUB/pids")
+(cd "$TMP/repo-wt-3" || exit 1; nohup bash -c 'exec -a "vim codex-fix-loop.sh" sleep 600' >/dev/null 2>&1 & echo $! >> "$STUB/pids")
+sleep 0.3
+run 0 true "resume with an editor open on a loop script" -- resume --repo "$REPO"
+detail "the slot is still started" '.detail.started == [1,3]'
+
 # ── a shell-loop worker gets its open issue as a dispatch, not a typed prompt ──
 kill_all; manifest stopped; rows claimed open
 jq '.agent = "codex" | .workers[1].commandMode = "shell"' "$MF" > "$MF.tmp" && mv "$MF.tmp" "$MF"

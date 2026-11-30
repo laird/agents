@@ -68,7 +68,8 @@ _ctlr_agent_in() {  # <dir>
       n=0
       for w in $args; do
         w="${w##*/}"
-        case "$w" in *-fix-loop.sh) hit=true; break ;; esac
+        # A loop driver only when a shell runs it: an editor on the file is not one.
+        case "$w" in *-fix-loop.sh) case "${comm##*/}" in bash|sh|zsh|dash) hit=true; break ;; esac ;; esac
         if [ "$n" -lt 2 ]; then case "$names" in *" $w "*) hit=true; break ;; esac; fi
         n=$((n + 1)); [ "$n" -ge 3 ] && break
       done
