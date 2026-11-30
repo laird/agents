@@ -28,6 +28,9 @@ for n in 1 2 3 6; do
 done
 fi_() { ISSUE_DIR_PATH="$T/issues" python3 "$ISSUES_PY" "$@" >/dev/null; }
 fi_ claim 1; fi_ claim 6; fi_ close 3
+# Handed to a merge job: stays in working/ but no longer carries `working` (#474).
+printf -- '---\nnumber: 9\ntitle: Issue 9\npriority: P2\nlabels: [bug]\nstatus: open\n---\nBody.\n' > "$T/issues/open/009.md"
+fi_ claim 9; fi_ handoff 9
 
 R="$T/proj"
 git init -q "$R"
@@ -62,6 +65,7 @@ hasnt "grok does not use the autocoder: prefix" "/autocoder:" "$OUT"
 OUT=$(bash "$SCRIPT" --project "$R" --orphan-claims)
 has "claim with no worktree on its branch is an orphan" "6${TAB}-" "$OUT"
 hasnt "claim whose worktree exists is not an orphan" "1${TAB}" "$OUT"
+hasnt "handed-off issue (merging, no working label) is not a claim" "9${TAB}" "$OUT"
 
 # Shared trackers: only this host's claims on a vanished worktree are orphans.
 mj() { printf '{"comments":[%s]}' "$1"; }

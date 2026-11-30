@@ -104,9 +104,10 @@ WORKTREES=$(git worktree list --porcelain | awk '
   END { if (p != "") print p "\t" b }')
 
 if [ "$MODE" = orphans ]; then
-  # `--state working` on every backend: `--state open` is the claimable queue, which
-  # drops every `working` issue before a label filter sees it (#474).
-  claims=$(issue_list --state working --limit 200 2>/dev/null | python3 -c '
+  # `--state working`, not `open`: the open state is the claimable queue, which drops
+  # every `working` issue before a label filter sees it (#474). The label filter stays:
+  # the file backend's working/ bucket also holds merging and parked issues.
+  claims=$(issue_list --state working --label working --limit 200 2>/dev/null | python3 -c '
 import json, sys
 try:
     for i in json.load(sys.stdin):
