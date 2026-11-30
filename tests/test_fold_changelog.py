@@ -129,3 +129,34 @@ def test_the_repo_changelog_and_fragments_fold_cleanly():
     changelog = (plugin_dir / "CHANGELOG.md").read_text()
     assert mod.fold(changelog, []) == changelog
     mod.fold(changelog, frags, "9.9.9", "2026-01-01")  # raises on a malformed fragment
+
+
+def test_headings_inside_a_fenced_block_are_entry_text(tmp_path):
+    # Unindented on purpose: an indented "### Fixed" is never read as a heading anyway.
+    fence = "```markdown\n### Fixed\n## [2.0.0]\n### Bogus\n```"
+    p = plugin(tmp_path, {"6.md": f"### Added\n\n- Example (#6):\n\n{fence}\n"})
+    r = run("--plugin-dir", str(p))
+    assert r.returncode == 0, r.stderr
+    text = (p / "CHANGELOG.md").read_text()
+    assert f"- Example (#6):\n\n{fence}\n\n### Fixed\n\n- Existing fix (#1).\n\n## [1.0.0]" in text
+    # The fenced "## [2.0.0]" in Unreleased does not end the section on the next fold.
+    assert run("--plugin-dir", str(p)).returncode == 0
+    assert (p / "CHANGELOG.md").read_text() == text
+
+
+@pytest.mark.parametrize("args, frags, message", [
+    (["--release", "1.0.0"], {"7.md": "### Fixed\n\n- x (#7).\n"}, "already has"),
+    (["--release", "v1.2"], {}, "MAJOR.MINOR.PATCH"),
+])
+def test_release_refuses_a_bad_or_duplicate_version(tmp_path, args, frags, message):
+    p = plugin(tmp_path, frags)
+    r = run("--plugin-dir", str(p), *args)
+    assert r.returncode != 0 and message in r.stderr
+    assert (p / "CHANGELOG.md").read_text() == BASE
+
+
+def test_release_with_nothing_to_release_fails(tmp_path):
+    empty = BASE.replace("### Fixed\n\n- Existing fix (#1).\n\n", "")
+    p = plugin(tmp_path, {}, changelog=empty)
+    r = run("--plugin-dir", str(p), "--release", "1.1.0")
+    assert r.returncode == 1 and "nothing to release" in r.stderr

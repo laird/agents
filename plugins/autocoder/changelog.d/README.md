@@ -10,8 +10,8 @@ headings with the entries under them:
 - What changed, for whom, and the issue number (#465).
 ```
 
-Sections: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`. A
-fragment may use several. Because every branch adds its own file, parallel
+The file must start with a section heading. Sections: `Added`, `Changed`,
+`Deprecated`, `Removed`, `Fixed`, `Security`. A fragment may use several. Because every branch adds its own file, parallel
 branches no longer conflict on the changelog.
 
 The release step folds the fragments into `CHANGELOG.md` and deletes them:

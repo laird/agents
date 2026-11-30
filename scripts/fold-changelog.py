@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import re
 import sys
 from pathlib import Path
@@ -48,11 +49,29 @@ def fragments(directory: Path) -> list[Path]:
     return sorted((p for p in directory.glob("*.md") if p.name != "README.md"), key=fragment_key)
 
 
+FENCE = re.compile(r"\s*(```|~~~)")
+
+
+def outside_fences(lines: list[str]):
+    """Yield (line, is_markdown_structure): False for lines inside a fenced code block."""
+    fence = None
+    for line in lines:
+        m = FENCE.match(line)
+        if m and fence is None:
+            fence = m.group(1)
+            yield line, False
+        elif m and line.strip().startswith(fence):
+            fence = None
+            yield line, False
+        else:
+            yield line, fence is None
+
+
 def parse_sections(lines: list[str], source: str) -> list[tuple[str, list[str]]]:
     """Split `### Heading` blocks; text before the first heading is an error."""
     sections: list[tuple[str, list[str]]] = []
-    for line in lines:
-        m = re.match(r"###\s+(.+?)\s*$", line)
+    for line, structural in outside_fences(lines):
+        m = re.match(r"###\s+(.+?)\s*$", line) if structural else None
         if m:
             sections.append((m.group(1), []))
         elif sections:
@@ -79,7 +98,9 @@ def fold(changelog: str, frags: list[tuple[str, str]], release: str | None = Non
         start = lines.index(UNRELEASED)
     except ValueError:
         raise FoldError(f"CHANGELOG.md has no '{UNRELEASED}' heading") from None
-    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    rest = list(outside_fences(lines[start + 1:]))
+    end = next((start + 1 + i for i, (line, structural) in enumerate(rest)
+                if structural and line.startswith("## ")), len(lines))
 
     merged: dict[str, list[str]] = {}
     for name, body in parse_sections(lines[start + 1:end], "CHANGELOG.md [Unreleased]"):
@@ -100,6 +121,10 @@ def fold(changelog: str, frags: list[tuple[str, str]], release: str | None = Non
     for name in ORDER:
         if merged.get(name):
             out += ["", f"### {name}", "", *merged[name]]
+    if release and not out:
+        raise FoldError(f"nothing to release as {release}: Unreleased is empty and there are no fragments")
+    if release and any(line.startswith(f"## [{release}]") for line in lines):
+        raise FoldError(f"CHANGELOG.md already has a '## [{release}]' section")
     heading = UNRELEASED
     if release:
         heading = f"## [{release}] - {date or dt.date.today().isoformat()}"
@@ -117,6 +142,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--date", help="release date, YYYY-MM-DD (default: today)")
     ap.add_argument("--dry-run", action="store_true", help="print the folded CHANGELOG.md and change nothing")
     args = ap.parse_args(argv)
+    if args.release and not re.fullmatch(r"\d+\.\d+\.\d+", args.release):
+        ap.error(f"--release wants MAJOR.MINOR.PATCH, got {args.release!r}")
 
     changelog = args.plugin_dir / "CHANGELOG.md"
     paths = fragments(args.plugin_dir / "changelog.d")
@@ -128,9 +155,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         sys.stdout.write(result)
         return 0
-    changelog.write_text(result)
+    tmp = changelog.with_name(changelog.name + ".fold-tmp")
+    tmp.write_text(result)
+    os.replace(tmp, changelog)  # all or nothing: a crash never leaves a half-written changelog
+    stuck = []
     for p in paths:
-        p.unlink()
+        try:
+            p.unlink()
+        except OSError as e:
+            stuck.append(f"{p} ({e.strerror})")
+    if stuck:
+        print("fold-changelog: CHANGELOG.md is folded but these fragments could not be deleted;"
+              " delete them by hand or a re-run folds them twice: " + ", ".join(stuck), file=sys.stderr)
+        return 1
     print(f"fold-changelog: folded {len(paths)} fragment(s) into {changelog}"
           + (f" as {args.release}" if args.release else ""))
     return 0
