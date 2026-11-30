@@ -314,7 +314,9 @@ def test_a_reject_archives_the_candidate_patch_and_names_its_evidence(tmp_path):
     assert printed["decision"] == "reject" and printed == decisions(tmp_path)[-1]
     patch = printed["candidate"]["patch"]
     path = Path(patch["path"])
-    assert path.parent == archive and path.name == f"reclaimed_x_y-{after[:8]}-cmp-1.patch"
+    tag = __import__("hashlib").sha256(b"reclaimed:x/y\0cmp-1").hexdigest()[:8]
+    assert path.parent == archive and path.name == f"reclaimed_x_y-{after[:12]}-{tag}.patch"
+    assert printed["candidate"]["sha"] == after       # the short sha given is resolved
     body = path.read_bytes()
     assert b"candidate: reword the step the finding names" in body and b"+new wording" in body
     assert patch["sha256"] == __import__("hashlib").sha256(body).hexdigest()
@@ -350,8 +352,40 @@ def test_a_bad_range_records_the_error_and_still_decides(tmp_path):
                             "XDG_STATE_HOME": str(tmp_path / "state")})
     assert r.returncode == 1 and "could not archive" in r.stderr
     patch = decisions(tmp_path)[-1]["candidate"]["patch"]
-    assert patch["path"] is None and patch["error"]
+    assert patch["path"] is None and "has no commit" in patch["error"]
     assert not (tmp_path / "archive").exists()
+
+
+def test_an_unwritable_archive_still_writes_the_decision_row(tmp_path):
+    repo, before, after = harness(tmp_path)
+    results = tmp_path / "results.jsonl"
+    results.write_text("".join(json.dumps(r) + "\n" for r in rejected_rows(before, after)))
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("a file where the archive directory should be")
+    r = subprocess.run([sys.executable, str(SCRIPT), "--finding", "f", "--before", before, "--after", after,
+                        "--comparison", "cmp-1", "--results", str(results), "--harness", str(repo),
+                        "--archive", str(blocker / "sub")], capture_output=True, text=True,
+                       env={**{k: v for k, v in os.environ.items() if not k.startswith("AUTOCODER_EVAL_")},
+                            "XDG_STATE_HOME": str(tmp_path / "state")})
+    assert r.returncode == 1 and "Traceback" not in r.stderr and "could not archive" in r.stderr
+    last = decisions(tmp_path)[-1]
+    assert last["decision"] == "reject" and last["candidate"]["patch"]["path"] is None
+    assert last["candidate"]["patch"]["error"].startswith(("FileExistsError", "NotADirectoryError"))
+
+
+def test_an_option_like_sha_is_never_handed_to_git(tmp_path):
+    repo, before, _after = harness(tmp_path)
+    out = tmp_path / "pwned"
+    sha = f"--output={out}"
+    results = tmp_path / "results.jsonl"
+    results.write_text("".join(json.dumps(r) + "\n" for r in rejected_rows(before, sha)))
+    subprocess.run([sys.executable, str(SCRIPT), "--finding", "f", "--before", before, f"--after={sha}",
+                    "--comparison", "cmp-1", "--results", str(results), "--harness", str(repo),
+                    "--archive", str(tmp_path / "archive")], capture_output=True, text=True,
+                   env={**{k: v for k, v in os.environ.items() if not k.startswith("AUTOCODER_EVAL_")},
+                        "XDG_STATE_HOME": str(tmp_path / "state")})
+    assert not out.exists()
+    assert decisions(tmp_path)[-1]["candidate"]["patch"]["path"] is None
 
 
 def test_an_accept_archives_nothing(tmp_path):

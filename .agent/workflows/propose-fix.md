@@ -71,8 +71,9 @@ command file section, a script, a prompt) in `$HARNESS`.
 The finding's `attempts` list is every change already judged against it (#439), oldest first:
 the verdict, its reason, and for a reject the archived `patch`. Read each rejected patch and its
 reason before you design. Do not propose a change an earlier attempt already made and lost; if
-the evidence still points at the same surface, say what differs this time. Its `traces` are kept
-dev and held-out roots alike: open only the dev ones, as step 5 says.
+the evidence still points at the same surface, say what differs this time. Its `traces` are the
+kept dev roots only, and a reason that concerned the held-out cases reads only "held-out result":
+the full row stays in `eval-decisions.jsonl`, which you do not open.
 
 ### 2. Make the proposal worktree, without the held-out cases
 

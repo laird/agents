@@ -26,7 +26,8 @@ ATTEMPTS (#439): each finding carries `attempts`, the harness changes already tr
   from eval-decide.py's decisions ledger (--decisions, default ${AUTOCODER_EVAL_DECISIONS:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-decisions.jsonl}) by the finding name
   `<id>` or `<id>:<key>`, oldest first and whatever their date: a rejected change stays in the
-  history so the next proposal does not repeat it.
+  history so the next proposal does not repeat it. The proposer reads these, so they carry the dev
+  runs' kept traces only and no held-out detail in the reason.
 
 USAGE
   analyze-traces.py [--traces PATH] [--json] [--since DATE] [--until DATE] [--tool-error-share F]
@@ -401,12 +402,26 @@ def finding_name(finding: dict) -> str:
     return finding["id"] if finding["key"] is None else f"{finding['id']}:{finding['key']}"
 
 
+HELDOUT_REASON = "held-out result (detail kept in the decisions ledger, not shown to the proposer)"
+
+
 def read_attempts(path: Path) -> dict[str, list[dict]]:
-    """{finding name: [attempt, ...]} from the decisions ledger, in ledger (time) order."""
+    """{finding name: [attempt, ...]} from the decisions ledger, in ledger (time) order.
+
+    The attempts are what the next proposer reads, so they stay blind to the held-out split
+    (#439): `traces` lists the kept dev roots only, and a reason that names held-out cases or
+    rates is replaced by HELDOUT_REASON. The full row stays in the ledger."""
     try:
         lines = path.read_text(errors="replace").splitlines()
     except OSError:
         return {}
+
+    def obj(value) -> dict:
+        return value if isinstance(value, dict) else {}
+
+    def text(value) -> str | None:
+        return value if isinstance(value, str) else None
+
     attempts: dict[str, list[dict]] = defaultdict(list)
     for line in lines:
         try:
@@ -415,17 +430,21 @@ def read_attempts(path: Path) -> dict[str, list[dict]]:
             continue
         if not isinstance(row, dict) or not isinstance(row.get("finding"), str):
             continue
-        candidate = row.get("candidate") if isinstance(row.get("candidate"), dict) else {}
-        patch = candidate.get("patch") if isinstance(candidate.get("patch"), dict) else {}
-        ev = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
-        runs = [r for r in ev.get("runs") or [] if isinstance(r, dict)]
+        candidate = obj(row.get("candidate"))
+        patch = obj(candidate.get("patch"))
+        runs = obj(row.get("evidence")).get("runs")
+        runs = [r for r in runs if isinstance(r, dict)] if isinstance(runs, list) else []
+        reason = text(row.get("reason"))
+        if reason and ("heldout" in reason or "held-out" in reason):
+            reason = HELDOUT_REASON
+        decision = text(row.get("decision")) or ("accept" if row.get("accepted") is True else "reject")
         attempts[row["finding"]].append({
-            "ts": row.get("ts"), "comparison": row.get("comparison"),
-            "before": row.get("before"), "after": candidate.get("sha") or row.get("after"),
-            "decision": row.get("decision") or ("accept" if row.get("accepted") is True else "reject"),
-            "reason": row.get("reason"), "patch": patch.get("path"),
-            "results": ev.get("results"),
-            "traces": list(dict.fromkeys(r["traces"] for r in runs if r.get("traces"))),
+            "ts": text(row.get("ts")), "comparison": text(row.get("comparison")),
+            "before": text(row.get("before")), "after": text(candidate.get("sha")) or text(row.get("after")),
+            "decision": decision, "reason": reason,
+            "patch": text(patch.get("path")), "patch_error": text(patch.get("error")),
+            "traces": list(dict.fromkeys(r["traces"] for r in runs
+                                         if r.get("split") == "dev" and isinstance(r.get("traces"), str))),
         })
     return attempts
 
@@ -452,7 +471,8 @@ def markdown(report: dict) -> str:
         for a in f.get("attempts") or []:
             lines.append(f"- Tried {a['ts'] or '(no date)'}: {a['decision']} `{(a['after'] or '?')[:12]}`"
                          f" ({a['reason'] or 'no reason recorded'})"
-                         + (f", patch {a['patch']}" if a["patch"] else ""))
+                         + (f", patch {a['patch']}" if a["patch"] else "")
+                         + (f", patch not archived: {a['patch_error']}" if a["patch_error"] else ""))
         lines.append("")
     if not report["findings"]:
         lines += ["No findings." if report["corpus"] else "No traces in the corpus.", ""]

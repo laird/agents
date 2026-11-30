@@ -33,7 +33,9 @@ REJECTED PROPOSALS (#439): a rejected change is usually never pushed, and its wo
   (a git checkout holding both shas) a reject also writes the candidate's commits as a patch
   (`git format-patch --stdout before..after`) under --archive (default ${AUTOCODER_EVAL_ARCHIVE:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-rejected}) and records its path and sha256 in
-  `candidate.patch`. analyze-traces.py reads these rows back as the finding's `attempts`.
+  `candidate.patch`, with `candidate.sha` resolved to the full sha. An archive that fails (no such
+  commit, git missing, a full or read-only disk) records `{path: null, error}`; the row is still
+  written and the verdict stands. analyze-traces.py reads these rows back as the finding's `attempts`.
 
 OUTPUT: `accept`, `reject <reason>` or `inconclusive <reason>` on stdout (--json prints the
   decision row instead); one row appended to --decisions (default ${AUTOCODER_EVAL_DECISIONS:-
@@ -310,20 +312,43 @@ def evidence(rows: list[dict], shas: dict[str, str], comparison: str | None, res
     return {"results": str(results), "runs": runs}
 
 
+def resolve_sha(harness: Path, rev: str) -> str | None:
+    """The full commit sha `rev` names in the harness checkout, or None."""
+    if not rev or rev.startswith("-"):
+        return None
+    try:
+        r = subprocess.run(["git", "-C", str(harness), "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"],
+                           capture_output=True, text=True)
+    except OSError:
+        return None
+    if r.returncode != 0:
+        return None
+    return r.stdout.strip() or None
+
+
 def archive_patch(harness: Path, before: str, after: str, archive: Path, finding: str,
                   comparison: str | None) -> dict:
-    """Write the candidate's commits as a patch; {path, sha256}, or {error} when git cannot."""
-    r = subprocess.run(["git", "-C", str(harness), "format-patch", "--stdout", f"{before}..{after}"],
-                       capture_output=True)
-    if r.returncode != 0 or not r.stdout:
-        why = r.stderr.decode(errors="replace").strip() or f"no commits in {before}..{after}"
-        return {"path": None, "error": why.splitlines()[-1]}
-    name = "-".join(x for x in (re.sub(r"[^A-Za-z0-9._-]+", "_", finding)[:80], after[:12],
-                                 (comparison or "")[:8]) if x) + ".patch"
-    archive.mkdir(parents=True, exist_ok=True)
-    path = archive / name
-    path.write_bytes(r.stdout)
-    return {"path": str(path), "sha256": hashlib.sha256(r.stdout).hexdigest()}
+    """Write the candidate's commits as a patch; {path, sha256}, or {path: None, error}.
+    Never raises: the decision row is the audit record and must be written whatever happens here."""
+    full_before, full_after = resolve_sha(harness, before), resolve_sha(harness, after)
+    if not full_before or not full_after:
+        missing = before if not full_before else after
+        return {"path": None, "error": f"{harness} has no commit {missing}"}
+    try:
+        r = subprocess.run(["git", "-C", str(harness), "format-patch", "--stdout", f"{full_before}..{full_after}"],
+                           capture_output=True)
+        if r.returncode != 0 or not r.stdout:
+            why = r.stderr.decode(errors="replace").strip() or f"no commits in {before}..{after}"
+            return {"path": None, "error": why.splitlines()[-1]}
+        # The readable part can collide (a/b and a_b), so a digest of the exact names keeps rows apart.
+        tag = hashlib.sha256(f"{finding}\0{comparison or ''}".encode()).hexdigest()[:8]
+        name = f"{re.sub(r'[^A-Za-z0-9._-]+', '_', finding)[:80]}-{full_after[:12]}-{tag}.patch"
+        archive.mkdir(parents=True, exist_ok=True)
+        path = archive / name
+        path.write_bytes(r.stdout)
+    except OSError as e:
+        return {"path": None, "error": f"{type(e).__name__}: {e}"}
+    return {"path": str(path), "sha256": hashlib.sha256(r.stdout).hexdigest(), "sha": full_after}
 
 
 def append_row(path: Path, row: dict) -> None:
@@ -399,8 +424,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.harness is None:
             print("eval-decide: no --harness, so the rejected candidate's patch is not archived", file=sys.stderr)
         else:
-            row["candidate"]["patch"] = archive_patch(args.harness, args.before, args.after, args.archive,
-                                                      args.finding, args.comparison)
+            patch = archive_patch(args.harness, args.before, args.after, args.archive, args.finding, args.comparison)
+            if patch.get("sha"):
+                row["candidate"]["sha"] = patch.pop("sha")
+            row["candidate"]["patch"] = patch
             if row["candidate"]["patch"].get("error"):
                 print(f"eval-decide: could not archive the candidate's patch: {row['candidate']['patch']['error']}",
                       file=sys.stderr)

@@ -362,7 +362,9 @@ surface `scripts/claim-issue.sh`): a claim refused or dropped before any work be
 id, key, rules, surface, count, traces, share of the corpus, three examples with evidence, and
 severity (count times the classifier's weight), plus `attempts`: the harness changes already
 judged against it, read from `eval-decide.py`'s ledger (`--decisions`, see `eval-decide.py`), each
-`{ts, comparison, before, after, decision, reason, patch, results, traces}`. The markdown report
+`{ts, comparison, before, after, decision, reason, patch, patch_error, traces}`. The proposer reads
+these, so they stay blind to the held-out split: `traces` lists the kept dev roots only, and a
+reason that names held-out cases or rates reads `held-out result (...)`. The markdown report
 prints one `Tried` line per attempt. Findings sort by severity, then count, then
 deterministic before judged. The report ends with the corpus size, the window and the traces no
 classifier matched.
@@ -603,8 +605,10 @@ A rejected change is normally never pushed, so its row is the record of what was
 `evidence.results` names the ledger they came from. With `--harness DIR`, a checkout holding both
 shas, a reject writes the candidate's commits (`git format-patch --stdout before..after`) to
 `--archive` (default `${AUTOCODER_EVAL_ARCHIVE:-$XDG_STATE_HOME/autocoder/eval-rejected}`) as
-`<finding>-<after>-<comparison>.patch`, and `candidate.patch` is `{path, sha256}`. When git cannot
-produce it, `candidate.patch` is `{path: null, error}` and the verdict stands. Without
+`<finding>-<after>-<digest>.patch` (the digest is of the exact finding and comparison id), and
+`candidate.patch` is `{path, sha256}`, with `candidate.sha` resolved to the full sha. When the patch
+cannot be written (an unknown commit, no git, a full or read-only disk), `candidate.patch` is
+`{path: null, error}`; the row is still appended and the verdict stands. Without
 `--harness`, or on any other decision, `candidate.patch` is null. `analyze-traces.py` reads the
 decisions ledger (`--decisions`, the same default) and lists each row under its finding as
 `attempts`, matched by `<id>` or `<id>:<key>` and kept whatever its date.

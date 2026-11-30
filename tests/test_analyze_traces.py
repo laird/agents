@@ -450,26 +450,36 @@ def test_each_finding_carries_the_changes_already_tried_against_it(tmp_path, cor
         {"ts": "2026-11-01T00:00:00Z", "finding": name, "comparison": "c1", "before": "b1", "after": "a1",
          "decision": "reject", "accepted": False, "reason": "dev pass rate did not rise (1/2 -> 1/2)",
          "candidate": {"sha": "a1", "patch": {"path": "/archive/one.patch", "sha256": "00"}},
-         "evidence": {"results": "/r.jsonl", "runs": [{"traces": "/kept/1/traces.jsonl"}, {"traces": None},
-                                                      {"traces": "/kept/1/traces.jsonl"}]}},
+         "evidence": {"results": "/r.jsonl", "runs": [
+             {"split": "dev", "traces": "/kept/1/traces.jsonl"}, {"split": "dev", "traces": None},
+             {"split": "dev", "traces": "/kept/1/traces.jsonl"},
+             {"split": "heldout", "traces": "/kept/ho/traces.jsonl"}]}},   # never shown to the proposer
         {"ts": "2026-11-02T00:00:00Z", "finding": "some-other-finding", "decision": "accept", "accepted": True},
         {"ts": "2026-11-03T00:00:00Z", "finding": name, "before": "b1", "after": "a2", "accepted": False,
          "reason": "heldout pass rate fell (2/2 -> 1/2)"},   # a row written before #439: no candidate or evidence
+        {"ts": "2026-11-04T00:00:00Z", "finding": name, "decision": "reject", "after": 7, "reason": "r",
+         "candidate": {"sha": None, "patch": {"path": None, "error": "OSError: disk full"}},
+         "evidence": {"runs": "not a list"}},   # malformed fields do not break the report
     ]
     decisions.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
     rep = report(tmp_path, corpus, "--decisions", str(decisions))
     found = next(f for f in rep["findings"] if (f["id"], f["key"]) == (target["id"], target["key"]))
+    held = "held-out result (detail kept in the decisions ledger, not shown to the proposer)"
     assert found["attempts"] == [
         {"ts": "2026-11-01T00:00:00Z", "comparison": "c1", "before": "b1", "after": "a1", "decision": "reject",
-         "reason": "dev pass rate did not rise (1/2 -> 1/2)", "patch": "/archive/one.patch",
-         "results": "/r.jsonl", "traces": ["/kept/1/traces.jsonl"]},
+         "reason": "dev pass rate did not rise (1/2 -> 1/2)", "patch": "/archive/one.patch", "patch_error": None,
+         "traces": ["/kept/1/traces.jsonl"]},
         {"ts": "2026-11-03T00:00:00Z", "comparison": None, "before": "b1", "after": "a2", "decision": "reject",
-         "reason": "heldout pass rate fell (2/2 -> 1/2)", "patch": None, "results": None, "traces": []},
+         "reason": held, "patch": None, "patch_error": None, "traces": []},
+        {"ts": "2026-11-04T00:00:00Z", "comparison": None, "before": None, "after": None, "decision": "reject",
+         "reason": "r", "patch": None, "patch_error": "OSError: disk full", "traces": []},
     ]
+    assert "/kept/ho/" not in json.dumps(rep) and "2/2 -> 1/2" not in json.dumps(found["attempts"])
     assert all(f["attempts"] == [] for f in rep["findings"] if f is not found)
     text = analyze(tmp_path, corpus, "--decisions", str(decisions)).stdout
     assert "- Tried 2026-11-01T00:00:00Z: reject `a1` (dev pass rate did not rise (1/2 -> 1/2)), patch /archive/one.patch" in text
-    assert "- Tried 2026-11-03T00:00:00Z: reject `a2` (heldout pass rate fell (2/2 -> 1/2))" in text
+    assert f"- Tried 2026-11-03T00:00:00Z: reject `a2` ({held})" in text and "2/2 -> 1/2" not in text
+    assert "- Tried 2026-11-04T00:00:00Z: reject `?` (r), patch not archived: OSError: disk full" in text
 
 
 def test_attempts_default_to_the_state_ledger_and_to_none(tmp_path, corpus):
