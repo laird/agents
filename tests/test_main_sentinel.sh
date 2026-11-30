@@ -355,7 +355,7 @@ git -C "$REPO" push -q origin main 2>/dev/null
 TIP=$(origin_sha main)
 OUT=$(PATH="$TMP/bin:$PATH" ISSUE_SOURCE=github sentinel 2>&1); RC=$?
 check "red tip, listing fails: exit 3, listed, nothing created" '[ "$RC" -eq 3 ] && grep -q "^issue list" "$GHLOG" && ! grep -q "^issue create" "$GHLOG"'
-check "the tip is not recorded as tested" '[ "$(state_of last_tested)" != "$TIP" ]'
+check "the tip is not recorded as tested" '[ ! -f "$(state_file)" ] || [ "$(state_of last_tested)" != "$TIP" ]'
 sentinel >/dev/null; RC=$?
 check "next tick with a working tracker files the one P0" '[ "$RC" -eq 3 ] && [ "$(grep -l test-failure "$ISSUES"/open/*.md | wc -l)" -eq 1 ] && [ "$(state_of last_tested)" = "$TIP" ]'
 
