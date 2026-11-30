@@ -200,7 +200,8 @@ _ctlr_worker() {  # <number> <worktree> <state> <commandMode>
     *) _ctlr_add failed "worktree-issue.sh reported state '$istate'"; return ;;
   esac
 
-  local args=(--worktree "$wt" --mux "$_S_MUX" --agent "$_S_AGENT")
+  # --session: the manifest is this swarm's, whose name need not be <agent>-<project> (#475).
+  local args=(--worktree "$wt" --mux "$_S_MUX" --agent "$_S_AGENT" --session "$_S_SESSION")
   if [ "$_S_MUX" = tmux ]; then
     # A pane of the swarm's own session in the worktree, else a new window there.
     # Never another session's pane: after a stop, that is likely a person's own
