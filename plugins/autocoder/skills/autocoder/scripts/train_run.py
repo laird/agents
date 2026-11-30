@@ -374,10 +374,17 @@ class State:
             f.write(f"{issue}\t{tip}\t{now_iso()}\n")
 
     def launched(self, issue, tip):
+        """One `launched` row per issue and tip (#450): a re-gate at the same tip replaces the row, never adds one."""
         p = self.rc.cfg.launched
         p.parent.mkdir(parents=True, exist_ok=True)
+        T.clear_launched(self.rc.cfg, [(issue, tip)])
         with open(p, "a") as f:
             f.write(f"{issue} {tip}\n")
+
+    def unlaunch(self, members):
+        """Clear the `launched` rows of members a cycle never decided (#450): an infrastructure end, a red base, an
+        abandoned cycle leave them in the queue unfaulted, and a marker left behind reads as `awaiting its gate`."""
+        return T.clear_launched(self.rc.cfg, [(m["issue"], m["tip"][:10]) for m in members])
 
     # tracker writes that failed
     def pending(self):
@@ -747,6 +754,8 @@ class Cycle:
         left = [m for m in self.record["members"] if m["status"] in ("planned", "assembled", "gating")]
         if left:
             self._set_status(left, "requeued", "left in the queue, unfaulted")
+            if self.state.unlaunch(left):
+                self.log(f"cleared the launched marker(s) of {' '.join('#' + m['issue'] for m in left)}: never decided, offered again")
         self.state.clear_cycle()
         return 0, []
 
@@ -1177,7 +1186,17 @@ class Cycle:
         named, why = self.attribute(base, members, text) if len(members) > 1 else ([], {})
         if named:
             for m in named:
-                self._return_to_owner(m, f"the gate failed and this branch is the one the failure names ({why[m['issue']]}): `{red['line'][:200]}`.", cause="defect", log_path=red["log"])
+                # #450: a member the path scan alone named is not dropped at its tip the first time: the next train
+                # offers it again. A second path-scan return at the same tip drops it, so a member the scan named
+                # rightly cannot fail one train per cycle forever.
+                scan = why[m["issue"]].startswith("path scan")
+                spare = scan and not self.state.told("scan-returned", m["issue"], m["tip"][:10])
+                if spare:
+                    self.state.tell("scan-returned", m["issue"], m["tip"][:10])
+                self._return_to_owner(m, f"the gate failed and this branch is the one the failure names ({why[m['issue']]}): `{red['line'][:200]}`."
+                                      + (" Named by the path scan only, so it is not dropped at this tip: the next train offers it "
+                                         "once more, and a second path-scan return at this tip drops it." if spare else ""),
+                                      cause="defect", log_path=red["log"], drop=not spare)
             rest = [m for m in members if m not in named]
             self.log(f"returned {', '.join('#' + m['issue'] + ' (' + why[m['issue']] + ')' for m in named)}; re-gating the remaining {len(rest)} as a new set")
             if rest and self.budget():
@@ -1299,10 +1318,13 @@ class Cycle:
         if cur and not kept:
             T.git(c.repo, "push", "-q", c.remote, "--delete", m["branch"], f"--force-with-lease=refs/heads/{m['branch']}:{cur}")
 
-    def _return_to_owner(self, m, why, cause, log_path):
+    def _return_to_owner(self, m, why, cause, log_path, drop=True):
         self._set_status([m], "returned", why[:200])
         self.returned_total.append(m["issue"])
-        self.state.drop(m["issue"], m["tip"][:10], why[:200])
+        if drop:
+            self.state.drop(m["issue"], m["tip"][:10], why[:200])
+        else:
+            self.state.unlaunch([m])   # not dropped, and never left `awaiting its gate`
         self.timing("change", "--issue", m["issue"], "--event", "returned", "--cause", cause)
         keep = f" The gate log is kept at `{log_path}` on the gate host." if log_path else ""
         self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep} Reproduce on the branch merged with `{self.cfg.ref}`, fix, push with lease, post READY; the next train takes it at its new tip.")

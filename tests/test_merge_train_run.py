@@ -296,6 +296,30 @@ def test_two_infrastructure_rereds_end_the_cycle_with_everyone_back_in_the_queue
     assert fx.dropped() == [] and not any(fx.on_master(i) for i in range(4))
     assert [fx.state_of(i) for i in issues] == ["OPEN"] * 4
     assert R.State(fx.rc()).limit() == 8                 # an infrastructure red says nothing about the batch size
+    # #450: the members were never gated, so the cycle leaves no `launched` marker that reads "awaiting its gate"
+    launched = fx.rc().cfg.launched
+    assert not launched.exists() or launched.read_text().strip() == ""
+    q = {r["issue"]: r["state"] for r in T.plan_queue(fx.rc().cfg)}
+    assert [q[i] for i in issues] == ["queue"] * 4
+
+
+def test_a_regate_at_the_same_tip_keeps_one_launched_row(fx):
+    state = R.State(fx.rc())
+    for _ in range(3):
+        state.launched("7", "abc1234567")
+    assert fx.rc().cfg.launched.read_text() == "7 abc1234567\n"
+
+
+def test_abandon_clears_the_launched_markers_of_the_undecided_members(fx):
+    rc = fx.rc()
+    state = R.State(rc)
+    state.save_cycle({"members": [{"issue": "7", "branch": "feature/a", "tip": "abc1234567ff", "status": "gating"},
+                                  {"issue": "8", "branch": "feature/b", "tip": "def1234567ff", "status": "landed"}]})
+    state.launched("7", "abc1234567")
+    state.launched("8", "def1234567")
+    r = sh(sys.executable, str(CLI), "--repo", str(fx.work), "abandon")
+    assert "cleared 1 launched marker(s) of #7" in r.stdout
+    assert rc.cfg.launched.read_text() == "8 def1234567\n" and not state.cycle_path.exists()
 
 
 def test_a_flaky_red_is_regated_once_and_everyone_lands_with_the_limit_untouched(fx):
@@ -701,8 +725,26 @@ def test_a_red_that_names_a_member_returns_it_and_regates_the_remaining_members(
     assert len(gates) == 2                                       # the full set, then the REMAINING four as a set
     assert "bad/m2.txt" in gates[0] and not any("m2" in f for f in gates[1]) and len(gates[1]) == 4
     assert [fx.on_master(i) for i in range(5)] == [True, True, False, True, True]
-    assert [d[0] for d in fx.dropped()] == [str(issues[2])]
-    assert "the one the failure names" in fx.comments(issues[2])
+    # #450: the failure names `bad/m2.txt` on a lint line, not a failing test file: a path-scan return, which is
+    # not dropped at its tip the first time (an innocent member is offered again without a re-bank)
+    assert fx.dropped() == []
+    note = fx.comments(issues[2])
+    assert "the one the failure names" in note and "path scan" in note and "not dropped at this tip" in note
+    q = {r["issue"]: r for r in T.plan_queue(fx.rc().cfg)}
+    assert q[issues[2]]["state"] == "queue"                       # no dropped row, and its launched marker is gone
+
+
+def test_a_second_path_scan_return_at_the_same_tip_drops_the_member(fx):
+    # #450: sparing a path-scan return once per tip, never forever: a member the scan named rightly would
+    # otherwise fail one train per cycle at the same tip.
+    issues = fx.members(3, bad={1})
+    (fx.state / "name-path").write_text("")
+    fx.run()
+    assert fx.dropped() == []
+    fx.member(5)                                                  # a second member, so the next red is attributed again
+    fx.run()
+    assert [d[0] for d in fx.dropped()] == [str(issues[1])]
+    assert fx.comments(issues[1]).count("not dropped at this tip") == 1
 
 
 def test_a_path_every_member_touches_names_nobody(fx, tmp_path):
@@ -859,7 +901,7 @@ def test_the_return_comment_and_log_name_the_failing_file_and_the_evidence(fx, m
     red_log = tmp_path / "red.log"
     red_log.write_text(RED_ONE_FILE)
     cyc.record = {"lastRed": {"train": "train/x", "line": "::error::vitest: 1 failed", "log": str(red_log)}}
-    monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path: returned.append((m["issue"], why)))
+    monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append((m["issue"], why)))
     regated = []
     monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False: regated.append([m["issue"] for m in ms]) or "green")
     cyc.bisect_or_attribute(members)

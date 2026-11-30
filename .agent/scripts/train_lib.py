@@ -915,6 +915,42 @@ def launched_tip(cfg: Config, issue):
     return tip
 
 
+def clear_launched(cfg: Config, issues) -> int:
+    """Remove every `launched` row for each (issue, tip) in <issues> (#450): a member a cycle never gated (an
+    infrastructure end, an abandoned cycle) is no longer launched, and a re-launch at the same tip keeps one
+    row, not one per cycle. Matches a row's tip by prefix either way (rows hold short tips). Returns the count."""
+    p = Path(cfg.launched) if cfg.launched else None
+    if not p or not p.is_file():
+        return 0
+    want = [(str(i), str(t)) for i, t in issues if t]
+    if not want:
+        return 0
+    keep, gone = [], 0
+    for ln in p.read_text().splitlines():
+        row = ln.split()
+        hit = len(row) > 1 and not ln.lstrip().startswith("#") and any(
+            row[0] == i and (row[1].startswith(t) or t.startswith(row[1])) for i, t in want)
+        if hit:
+            gone += 1
+        else:
+            keep.append(ln)
+    if gone:
+        tmp = p.with_suffix(p.suffix + ".tmp")
+        tmp.write_text("".join(ln + "\n" for ln in keep))
+        os.replace(tmp, p)
+    return gone
+
+
+def launched_gate_gone(cfg: Config, tip) -> bool:
+    """True when nothing could still be gating a `launched` tip (#450): no train holds the state dir's lease, no
+    `cycle.json` is left, and no `train/*` branch on the remote carries the tip. A live lane gate is `in-lane`
+    before this is asked."""
+    if train_live(cfg) or (cfg.state_dir / "cycle.json").is_file():
+        return False
+    refs = git(cfg.repo, "for-each-ref", "--format=%(refname)", f"refs/remotes/{cfg.remote}/train/").stdout.split()
+    return not any(git(cfg.repo, "merge-base", "--is-ancestor", tip, ref).returncode == 0 for ref in refs)
+
+
 def train_state(cfg: Config, issue, tip):
     """'in-train' when the live train holds the issue, 'train-dropped' when a train dropped this very tip, else ''."""
     cur = cfg.state_dir / "current.tsv"
@@ -1671,7 +1707,8 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     in-lane     a live gate on this host holds it (live_gates: its own issue's pidfile, or a live gate whose log
                 names the branch); the note names the gate. Never planned: that gate lands the work
     in-train    the live train holds it
-    train-dropped  a train dropped this tip; re-bank to offer it again
+    train-dropped  a train dropped this tip; re-bank to offer it again, or add a `retry <issue>` row (#450: the item
+                is then classified on, and its note says `retry row honoured`)
     stale       the READY is older than staleDays
     unchecked   not merge-checked: classifyLimit launchable items were already found
     on-master   the branch has no commit the integration branch lacks
@@ -1684,7 +1721,9 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
                 at this tip (a cycle tells the issue once per tip)
     conflict    master does not merge cleanly into it (prefilter in an unowned path, else a real merge)
     driver-fault / generator-failed   the project's mergeFault hook classified the real merge
-    launched    this queue already launched this tip and no `retry <issue>` row says again
+    launched    this queue already launched this tip and no `retry <issue>` row says again (a retry row offers it as
+                `queue`, `retry row honoured`); a marker no train, cycle record or remote train branch can still be
+                gating reads as `queue`, `stale launched marker cleared` (#450)
     dep-held    the issue has an open dependency (`dep_note`, computed by plan_queue from waiting_on, #458)
                 and no `first` override: listed with the dependency named, never planned; told once per tip and
                 dependency set. The dependency closing admits it
@@ -1715,8 +1754,11 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     ts = train_state(cfg, issue, tip)
     if ts == "in-train":
         return ("in-train", tip, "in the live train", ("", ""))
+    retried = ""
     if ts == "train-dropped":
-        return ("train-dropped", tip, "dropped from a train at this tip; re-bank to offer it again", ("", ""))
+        if str(issue) not in ov.retry:
+            return ("train-dropped", tip, f'dropped from a train at this tip; re-bank, or add "retry {issue}", to offer it again', ("", ""))
+        retried = RETRY_DROPPED_NOTE   # #450: a `retry` row re-offers a dropped tip without a re-bank
     if cfg.stale_days and picked.get("createdAt"):
         age = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(picked["createdAt"].replace("Z", "+00:00"))).days
         if age >= cfg.stale_days:
@@ -1731,6 +1773,8 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     if named[0] == "moved":
         return ("tip-moved", tip, named[1], ("", ""))
     state, tip, note = _classify_merge(cfg, ov, issue, ref, tip)
+    if retried and state in ("queue", "launched"):
+        note = retried if note == "-" else f"{retried}; {note}"
     return (state, tip, note, named)
 
 
@@ -1781,9 +1825,20 @@ def _classify_merge(cfg: Config, ov: Overrides, issue, ref, tip):
         if verdict != "clean":
             return ("conflict", tip, f"needs rebase (real merge conflicts in {detail})")
     last = launched_tip(cfg, issue)
-    if last and last == tip and str(issue) not in ov.retry:
+    if last and last == tip:
+        if str(issue) in ov.retry:
+            return ("queue", tip, RETRY_LAUNCHED_NOTE)
+        if launched_gate_gone(cfg, tip):
+            return ("queue", tip, STALE_LAUNCHED_NOTE)
         return ("launched", tip, f'awaiting its gate; add "retry {issue}" to re-gate')
     return ("queue", tip, "-")
+
+
+# #450: the notes of a launched or dropped tip that classify() offers again anyway.
+RETRY_DROPPED_NOTE = "retry row honoured: dropped from a train at this tip, offered again"
+RETRY_LAUNCHED_NOTE = "retry row honoured: launched at this tip, offered again"
+STALE_LAUNCHED_NOTE = ("stale launched marker cleared: launched at this tip, but no train holds the lease, no cycle record "
+                       "is left and no train branch on the remote carries it")
 
 
 NO_READY_NOTE = ("the word READY appears only inside a comment (an FYI, a quote, a note), never first: a READY comment says READY "
@@ -2022,7 +2077,7 @@ def judge_candidate(cfg: Config, scratch, r):
 
     Returns (kind, text): kind 'train', 'skip' or 'drop' with text the planner's row, or 'fault' with
     text the reason the plan cannot be trusted. Decisions, in order (each learned from a measured miss):
-      1. a tip a train already dropped is skipped;
+      1. a tip a train already dropped is skipped, unless a `retry <issue>` row offers it again (#450);
       2. a tip already contained in the train so far (a stack's lower slice carried by its tip) is a member
          that needs no merge: stacks land at their tip;
       3. the PREFILTER (merge-tree, no checkout) decides next: a conflict in a path no driver owns skips the
@@ -2033,7 +2088,7 @@ def judge_candidate(cfg: Config, scratch, r):
          conflict from a prefilter-clean candidate is the planner's fault, not the branch's.
     """
     issue, branch, tip = r["issue"], r["branch"], r["tip"]
-    if dropped_tip(cfg, issue) == tip:
+    if dropped_tip(cfg, issue) == tip and str(issue) not in Overrides.read(cfg.overrides).retry:
         return "skip", f"skip\t{issue}\t{branch}\tdropped from a train at this tip; re-bank to offer it again"
     ref = cfg.remote_ref(branch)
     if git(scratch, "merge-base", "--is-ancestor", ref, "HEAD").returncode == 0:

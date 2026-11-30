@@ -88,6 +88,16 @@ once (Version Management in `docs/maintaining.md`).
   `CLAIM_STATUS=closed` (exit 0), so no `working` label or claim marker lands on
   finished work.
 
+- Merge trains re-offer an innocent member without a hand edit of the state
+  files (#450). A `retry <issue>` row now clears `train-dropped` as well as
+  `launched` for the issue's current tip, and the queue note says
+  `retry row honoured`. A member returned by the path scan alone is not
+  dropped at its tip the first time; a second path-scan return at that tip
+  drops it. A cycle keeps one `launched` row per tip, and clears the rows of
+  members it never decided (an infrastructure end, a red base, `abandon`).
+  A `launched` row that no live train, cycle record or remote train branch
+  can still be gating reads as `queue` (`stale launched marker cleared`).
+
 - The merge queue no longer takes a short READY listing as the whole queue
   (#452). Each ready state is listed twice, and again after a pause while two
   listings differ; when none agree the plan takes their union. Every item the

@@ -632,12 +632,56 @@ def test_launched_tip_is_not_queued_again_until_retry_or_a_new_tip(fx):
     cfg.launched.parent.mkdir(parents=True, exist_ok=True)
     tip = T.short_tip(cfg, "feature/a")
     cfg.launched.write_text(f"{n} {tip} 2026-11-21T00:00Z rc=0\n")
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.state_dir / "cycle.json").write_text("{}")   # a cycle record: something may still be gating it
     assert fx.queue()[n]["state"] == "launched"
     cfg.overrides.write_text(f"retry {n}\n")
-    assert fx.queue()[n]["state"] == "queue"
+    assert (fx.queue()[n]["state"], fx.queue()[n]["note"]) == ("queue", T.RETRY_LAUNCHED_NOTE)
     cfg.overrides.write_text("")
     fx.branch("feature/a", {"a.txt": "2\n"})
     assert fx.queue()[n]["state"] == "queue"
+
+
+def test_a_launched_marker_nothing_can_still_be_gating_reads_as_queue(fx):
+    # #450: a cycle ended as INFRASTRUCTURE left `launched` rows at the tip, no cycle record, no live train and no
+    # train branch: the item is queued again and says why, instead of "awaiting its gate" until a person deletes rows.
+    fx.branch("feature/a", {"a.txt": "1\n"})
+    n = fx.ready("a", "feature/a")
+    cfg = fx.cfg()
+    cfg.launched.parent.mkdir(parents=True, exist_ok=True)
+    tip = T.short_tip(cfg, "feature/a")
+    cfg.launched.write_text("".join(f"{n} {tip}\n" for _ in range(3)))
+    q = fx.queue()[n]
+    assert (q["state"], q["note"]) == ("queue", T.STALE_LAUNCHED_NOTE)
+    # a train branch on the remote that carries the tip may still be gating it
+    full = T.git(fx.work, "rev-parse", "origin/feature/a", check=True).stdout.strip()
+    T.git(fx.work, "push", "-q", "origin", f"{full}:refs/heads/train/20261127T000000Z-1", check=True)
+    T.git(fx.work, "fetch", "-q", "origin", check=True)
+    assert fx.queue()[n]["state"] == "launched"
+
+
+def test_clear_launched_removes_every_row_of_that_issue_at_that_tip_only(fx):
+    cfg = fx.cfg()
+    cfg.launched.parent.mkdir(parents=True, exist_ok=True)
+    cfg.launched.write_text("# header\n7 abc1234567\n7 abc1234567 2026 rc=0\n7 def0000000\n8 abc1234567\n")
+    assert T.clear_launched(cfg, [("7", "abc1234567ffff")]) == 2
+    assert cfg.launched.read_text() == "# header\n7 def0000000\n8 abc1234567\n"
+
+
+def test_a_retry_row_offers_a_dropped_tip_again_and_says_so(fx):
+    # #450: `retry <n>` used to be read only past train_state(), so a dropped tip stayed `train-dropped`.
+    fx.branch("feature/a", {"a.txt": "1\n"})
+    a = fx.ready("a", "feature/a")
+    cfg = fx.cfg()
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.state_dir / "dropped.tsv").write_text(f"{a}\t{T.short_tip(cfg, 'feature/a')}\t2026\tpath scan\n")
+    q = fx.queue()[a]
+    assert q["state"] == "train-dropped" and f'"retry {a}"' in q["note"]
+    cfg.overrides.write_text(f"retry {a}\n")
+    q = fx.queue()[a]
+    assert (q["state"], q["note"]) == ("queue", T.RETRY_DROPPED_NOTE)
+    out, fault = fx.plan()
+    assert fault is None and [r.split("\t")[1] for r in out if r.startswith("train\t")] == [str(a)]
 
 
 def test_train_state_holds_and_dropped_tips(fx):

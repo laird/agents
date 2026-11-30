@@ -108,7 +108,11 @@ def main(argv=None):
             R._write_json(state.dir / "batch.json", b)
         print(state.limit())
         return 0
+    undecided = [m for m in state.cycle().get("members", []) if m.get("status") in ("planned", "assembled", "gating")]
+    cleared = state.unlaunch(undecided)   # #450: never gated, so never left `awaiting its gate`
     state.clear_cycle()
+    if cleared:
+        print(f"cleared {cleared} launched marker(s) of " + " ".join(f"#{m['issue']}" for m in undecided))
     print("cycle record cleared; a train branch on the remote, if any, is left for you to delete")
     return 0
 
