@@ -50,8 +50,11 @@ for f in plugins/autocoder/commands/manager-handoff.md plugins/autocoder/command
     echo "$OUT" | grep -q '^#3 .*needs-design.*: Stuck one$' && ok "$f: lists the blocked issue" \
       || bad "$f: blocked issue missing from: $OUT"
   fi
-  echo "$OUT" | grep -q '^#3 .*Stuck one' && ! echo "$f" | grep -q handoff \
-    && bad "$f: blocked issue appears in the open queue"
+  case "$f" in
+    *handoff*) ;;
+    *) if echo "$OUT" | grep -q '^#3 .*Stuck one'; then bad "$f: blocked issue appears in the open queue"
+       else ok "$f: blocked issue stays out of the open queue"; fi ;;
+  esac
   echo "$OUT" | grep -q 'gh pr\|gh:' && bad "$f: ran gh on a file backend: $OUT"
 
   # A failing backend is reported, never shown as an empty queue.
@@ -61,6 +64,10 @@ for f in plugins/autocoder/commands/manager-handoff.md plugins/autocoder/command
   OUT=$(cd "$REPO" && SCRIPT_DIR="$T/fail" bash "$T/snip.sh" 2>&1)
   echo "$OUT" | grep -q 'could not list open issues from the file backend' \
     && ok "$f: a failing backend is reported for the open queue" || bad "$f: no failure report in: $OUT"
+  case "$f" in
+    *handoff*) echo "$OUT" | grep -q 'could not list blocked issues from the file backend' \
+      && ok "$f: a failing backend is reported for the blocked list" || bad "$f: no blocked failure report in: $OUT" ;;
+  esac
 done
 
 echo ""
