@@ -177,11 +177,10 @@ every manifest at once (Version Management in `docs/maintaining.md`).
   file: ...`.
 - **Quota failover can pick pi again (#453).** pi has no `auth status`, so the
   auth probe always failed and pi was never a failover target. pi is now probed
-  with `pi auth check --provider <defaultProvider>` (or `--model <defaultModel>`)
-  from its settings (project `.pi/settings.json` over `$PI_CODING_AGENT_DIR` or
-  `~/.pi/agent/settings.json`); with neither set, pi counts as not usable. The
-  unknown-subcommand fallback also matches `Unknown auth command` and similar
-  wording, so a CLI change degrades to the credential check instead of "never usable".
+  with `pi auth check --provider <defaultProvider> --model <defaultModel>` (each
+  flag when set) from the repo's `.pi/settings.json` over pi's agent-dir
+  settings; with neither key set, pi is not usable. The unknown-subcommand
+  fallback now also matches wording like `Unknown auth command`.
 
 - A manager-gated hotfix issue is no longer re-claimed after its fix lands (#456).
   `fix-loop-gate.sh` and `claim-issue.sh` skip a candidate carrying a ready or lane

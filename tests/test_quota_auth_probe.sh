@@ -21,7 +21,7 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/home" "$T/cwd"
 export HOME="$T/home"
-unset PI_CODING_AGENT_DIR XAI_API_KEY GROK_API_KEY CODEX_API_KEY OPENAI_API_KEY
+unset QUOTA_REPO PI_CODING_AGENT_DIR XAI_API_KEY GROK_API_KEY CODEX_API_KEY OPENAI_API_KEY
 cd "$T/cwd" || exit 1
 
 # One stub for every agent. PROBE_MODE picks the answer:
@@ -89,14 +89,26 @@ PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: default model alone is usable" pi
 grep -qx 'auth check --model openai/gpt-5' "$T/argv" \
   && ok "pi: probes auth check with the default model" || bad "pi: probes auth check with the default model — $(cat "$T/argv")"
 
-# Project settings override the agent directory; PI_CODING_AGENT_DIR moves it.
-mkdir -p "$T/cwd/.pi" "$T/altdir"
-printf '{"defaultProvider":"google"}\n' > "$T/cwd/.pi/settings.json"
+# Project settings override the agent directory, key by key. The project is
+# QUOTA_REPO (callers run from cron or another cwd), else $PWD.
+mkdir -p "$T/repo/.pi" "$T/cwd/.pi" "$T/altdir"
+printf '{"defaultProvider":"google"}\n' > "$T/repo/.pi/settings.json"
+printf '{"defaultProvider":"wrong-cwd"}\n' > "$T/cwd/.pi/settings.json"
 : > "$T/argv"
-PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: project settings are read" pi
-grep -qx 'auth check --provider google' "$T/argv" \
-  && ok "pi: project defaultProvider overrides the agent dir" || bad "pi: project defaultProvider overrides the agent dir — $(cat "$T/argv")"
-rm -rf "$T/cwd/.pi"
+QUOTA_REPO="$T/repo" PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: QUOTA_REPO project settings are read" pi
+grep -qx 'auth check --provider google --model openai/gpt-5' "$T/argv" \
+  && ok "pi: QUOTA_REPO provider merges with the agent-dir model, not the cwd's" \
+  || bad "pi: QUOTA_REPO provider merges with the agent-dir model, not the cwd's — $(cat "$T/argv")"
+: > "$T/argv"
+PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: \$PWD project settings are read without QUOTA_REPO" pi
+grep -qx 'auth check --provider wrong-cwd --model openai/gpt-5' "$T/argv" \
+  && ok "pi: falls back to \$PWD for the project" || bad "pi: falls back to \$PWD for the project — $(cat "$T/argv")"
+printf '{"defaultProvider":"  ","defaultModel":""}\n' > "$T/repo/.pi/settings.json"
+: > "$T/argv"
+QUOTA_REPO="$T/repo" PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: blank project values do not override" pi
+grep -qx 'auth check --model openai/gpt-5' "$T/argv" \
+  && ok "pi: blank project values keep the agent-dir default" || bad "pi: blank project values keep the agent-dir default — $(cat "$T/argv")"
+rm -rf "$T/cwd/.pi" "$T/repo/.pi"
 printf '{"defaultProvider":"xai"}\n' > "$T/altdir/settings.json"
 : > "$T/argv"
 PI_CODING_AGENT_DIR="$T/altdir" PROBE_ARGV="$T/argv" PROBE_MODE=ok usable "pi: PI_CODING_AGENT_DIR is honoured" pi
@@ -108,13 +120,19 @@ printf '{"defaultProvider":"anthropic"}\n' > "$HOME/.pi/agent/settings.json"
 : > "$HOME/.pi/agent/auth.json"
 PROBE_MODE=unknown usable "pi: unknown auth command falls back to the credential file" pi
 
-# The fallback regex recognises pi's own wording.
-for msg in 'Error: Unknown auth command "status".' 'unknown subcommand' 'error: unrecognized subcommand' 'Unknown command: auth'; do
-  printf '%s' "$msg" | grep -qiE 'unknown ([a-z-]+ )?(sub)?command|unrecognized|unexpected argument|invalid choice|no such (sub)?command' \
-    && ok "fallback regex matches: $msg" || bad "fallback regex matches: $msg"
+# The real probe's fallback recognises each wording: a grok whose CLI prints it
+# (and has a credential file) is usable; the same CLI saying "not logged in" is not.
+cat > "$T/bin/grok" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$PROBE_MSG"
+exit 1
+STUB
+chmod +x "$T/bin/grok"
+for msg in 'Error: Unknown auth command "status".' 'error: unknown subcommand: status' \
+           "error: unrecognized subcommand 'status'" 'Unknown command: auth' 'Error: no such subcommand "status"'; do
+  PROBE_MSG="$msg" usable "fallback to the credential file on: $msg" grok
 done
-grep -qF 'unknown ([a-z-]+ )?(sub)?command' "$LIB" \
-  && ok "library carries the widened fallback regex" || bad "library carries the widened fallback regex"
+PROBE_MSG='Error: not logged in' not_usable "no fallback on: not logged in" grok
 
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"

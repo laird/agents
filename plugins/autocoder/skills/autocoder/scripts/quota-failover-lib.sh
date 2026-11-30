@@ -408,13 +408,15 @@ quota_credential_present() {
   return 1
 }
 
-# pi has no `auth status`; `pi auth check` needs --provider or --model (#453).
-# Print the flag pair for pi's configured default: project .pi/settings.json
-# overrides the agent directory's settings.json, and defaultProvider wins over
-# defaultModel. Prints nothing (exit 1) when neither file names a default.
+# pi has no `auth status`; `pi auth check` needs --provider and/or --model (#453).
+# Print the flags for pi's configured default, one argv token per line. Settings
+# merge key by key, as pi merges them: the repo's .pi/settings.json (QUOTA_REPO,
+# else $PWD) over the agent directory's settings.json. A blank value does not
+# override. Both flags are printed when both keys are set. Prints nothing
+# (exit 1) when neither key is set.
 quota_pi_auth_target() {
   local agent_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
-  python3 - "$agent_dir/settings.json" ".pi/settings.json" <<'PY'
+  python3 - "$agent_dir/settings.json" "${QUOTA_REPO:-$PWD}/.pi/settings.json" <<'PY'
 import json, sys
 merged = {}
 for path in sys.argv[1:]:
@@ -423,15 +425,19 @@ for path in sys.argv[1:]:
             data = json.load(f)
     except (OSError, ValueError):
         continue
-    if isinstance(data, dict):
-        merged.update({k: v for k, v in data.items() if k in ("defaultProvider", "defaultModel")})
+    if not isinstance(data, dict):
+        continue
+    for key in ("defaultProvider", "defaultModel"):
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            merged[key] = value.strip()
+out = []
 for key, flag in (("defaultProvider", "--provider"), ("defaultModel", "--model")):
-    value = merged.get(key)
-    if isinstance(value, str) and value.strip():
-        print(flag)
-        print(value.strip())
-        sys.exit(0)
-sys.exit(1)
+    if key in merged:
+        out += [flag, merged[key]]
+if not out:
+    sys.exit(1)
+print("\n".join(out))
 PY
 }
 
@@ -445,7 +451,7 @@ quota_default_auth_probe() {
       local line
       target=()
       while IFS= read -r line; do target+=("$line"); done < <(quota_pi_auth_target)
-      [ "${#target[@]}" -eq 2 ] || return 1
+      [ "${#target[@]}" -ge 2 ] || return 1
       cmd=(pi auth check "${target[@]}")
       ;;
     *) cmd=("$agent" auth status) ;;
