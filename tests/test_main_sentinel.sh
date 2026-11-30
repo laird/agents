@@ -247,7 +247,11 @@ sh -c 'exit 0' & DEAD=$!; wait "$DEAD" 2>/dev/null
 J() { echo "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-$1"; }
 make_issue 7 merging; make_issue 8 merging; make_issue 9 merging; make_issue 10 merging
 make_issue 11 awaiting-integration; make_issue 13 merging; make_issue 14 P2
+make_issue 15 merging
 S7=$(land 7 f7)
+S15=$(land 15 f15)
+# #456: an unowned landing (no --own-issue) parked #15 under `merging` with no job.
+printf '\n> **2026-11-29 10:00** Landed without --own-issue.\n> <!-- autocoder-unowned-landing sha=%s -->\n' "$S15" >> "$ISSUES/open/015.md"
 echo "$DEAD" > "$(J 7).pid"
 echo "$DEAD" > "$(J 8).pid"; printf '#!/bin/bash\necho reran > %q\n' "$AUTOCODER_TMP/reran-8" > "$(J 8).run.sh"
 echo "$DEAD" > "$(J 9).pid"
@@ -268,6 +272,7 @@ check "#11 (old pidfile name, awaiting-integration): re-queued" '! grep -q "^lab
 check "#12 (finished two days ago): pid, exit, run.sh, log reaped" '[ ! -e "$(J 12).pid" ] && [ ! -e "$(J 12).exit" ] && [ ! -e "$(J 12).run.sh" ] && [ ! -e "$(J 12).log" ]'
 check "#13 (died again after a re-run): re-queued, not re-run twice" '! grep -q "^labels:.*merging" "$ISSUES/open/013.md" && grep -q "re-queued" "$ISSUES/open/013.md"'
 check "#14 (dead pidfile, not in flight): untouched" 'cmp -s "$ISSUES/open/014.md" "$TMP/014.before"'
+check "#15 (unowned landing, #456): left open under merging for its own closer" '[ -f "$ISSUES/open/015.md" ] && grep -q "^labels: \[merging\]" "$ISSUES/open/015.md" && ! grep -q "Issue Resolved\|re-queued" "$ISSUES/open/015.md"'
 
 echo "── 10. two concurrent ticks ──"
 fixture lock

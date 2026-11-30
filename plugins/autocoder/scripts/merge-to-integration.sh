@@ -756,10 +756,44 @@ landed_revert_note() {  # <landed sha>
 _park() {
   issue_park "$ISSUE_NUM" --comment "$1" 2>/dev/null || true
 }
+# A landing without --own-issue (a manager's hotfix lane gating a worker's branch, #456).
+# Nobody closes the issue here: it stays open on purpose until CI is green at the fix tip.
+# Without a lock label it is claimable, and a red-master issue is every free worker's
+# first pick, so park it under `merging` (working → merging) and drop the ready labels.
+# The repository's closer retires it with the close. Never fatal. A merge-train gate
+# (AUTOCODER_LANDING_BATCH set) runs under the train's own gate issue, not a member's,
+# and the train closes its members itself, so it is left alone.
+_park_unowned_landing() {
+  [ -n "${ISSUE_NUM:-}" ] && [ "$PUSHED" -eq 1 ] && [ -z "${AUTOCODER_LANDING_BATCH:-}" ] || return 0
+  local state cfg main ready l
+  state="$(issue_get "$ISSUE_NUM" 2>/dev/null | jq -r '(.state // "") | ascii_upcase' 2>/dev/null)"
+  [ "$state" = OPEN ] || return 0
+  main="$(git -C "${CALLER_DIR:-.}" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+  cfg="${main:-${CALLER_DIR:-.}}/.autocoder.json"
+  ready="$(jq -r '(.train // {}) as $t | if ($t | type) != "object" then {} else $t end
+    | [.readyLabels[]? | strings] | if length > 0 then . else ["ready-for-review"] end | .[]' "$cfg" 2>/dev/null)"
+  [ -n "$ready" ] || ready="ready-for-review"
+  if issue_handoff "$ISSUE_NUM" 2>/dev/null; then
+    while IFS= read -r l; do
+      [ -n "$l" ] && { issue_update "$ISSUE_NUM" --remove-label "$l" 2>/dev/null || true; }
+    done <<< "$ready"
+    # The marker tells main-sentinel.sh this `merging` has no job behind it: the
+    # repository's closer, not the sentinel's green gate, closes the issue.
+    issue_comment "$ISSUE_NUM" --body "🔀 Landed \`${FEATURE}\` on \`${INTEGRATION_BRANCH}\` as \`${LANDED_SHA:-?}\` without \`--own-issue\`. The issue stays open for its own closer (green CI at the fix tip) and is parked under \`merging\` so no worker claims landed work.
+<!-- autocoder-unowned-landing sha=${LANDED_SHA:-} -->" 2>/dev/null || true
+    echo "ℹ️  Issue #${ISSUE_NUM} stays open (no --own-issue): parked under \`merging\` (working and ${ready//$'\n'/, } removed) so no worker claims landed work."
+  else
+    echo "⚠️  Could not park issue #${ISSUE_NUM} under \`merging\` (backend refused); a free worker may claim it."
+  fi
+}
+
 _close_or_park() {
   # Something landed whatever happens to the issue below: record it before any return.
   MERGE_LANDED="$1" MERGE_OUTCOME=landed
-  [ "$OWN_ISSUE" -eq 1 ] || return 0
+  if [ "$OWN_ISSUE" -ne 1 ]; then
+    _park_unowned_landing
+    return 0
+  fi
   local landed="$1" summary ship_branch rebase_note=""
   summary="Merged \`${FEATURE}\` into \`${INTEGRATION_BRANCH}\`."
   if [ -n "$SUMMARY_FILE" ] && [ -s "$SUMMARY_FILE" ]; then

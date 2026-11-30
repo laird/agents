@@ -63,6 +63,8 @@ esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=issue-fns.sh
 source "${SCRIPT_DIR}/issue-fns.sh"
+# shellcheck source=landed-ready-fns.sh
+[ -f "${SCRIPT_DIR}/landed-ready-fns.sh" ] && source "${SCRIPT_DIR}/landed-ready-fns.sh"
 
 CLAIM_STATUS="refused"
 ISSUE_NUM="" ISSUE_TITLE="" ISSUE_BODY="" ISSUE_PRIORITY="" RESUMING=false FIX_BRANCH="" PARENT_BRANCH=""
@@ -274,6 +276,14 @@ else
     REMOTE_BRANCH_EXISTS=$(git ls-remote --heads origin "feature/issue-${ISSUE_NUM}" 2>/dev/null | wc -l | tr -d ' ')
     if [ "$REMOTE_BRANCH_EXISTS" -gt "0" ]; then
       echo "⚠️  Remote branch feature/issue-${ISSUE_NUM} already exists — skipping issue #$ISSUE_NUM"
+      continue
+    fi
+
+    # A landed READY (#456): its branch is already on the integration branch and the
+    # issue stays open only until CI is green. Not a failure: say why and move on.
+    if declare -F landed_ready_reason >/dev/null \
+       && LANDED_WHY="$(landed_ready_reason "$ISSUE_NUM" "$WORK/all-issues.json")"; then
+      echo "⏭️  Skipping issue #$ISSUE_NUM: ${LANDED_WHY}"
       continue
     fi
 

@@ -13,7 +13,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 #     stale `merging`, a parked issue stays parked, and a feature commit already on the
 #     integration branch is closed without being merged again;
 #   - a landed commit is published as refs/autocoder/tips/<integration>/<sha>-<issue>;
-#   - without --own-issue the issue is untouched, so direct callers keep today's behaviour;
+#   - without --own-issue a failure leaves the issue untouched; a landing on an issue that stays
+#     open parks it under `merging` and drops `ready-for-review` (#456), so no worker claims it;
 #   - merge-launch.sh passes --summary-file and --own-issue through to the generated run.sh.
 # File backend throughout, with the bucket asserted (`ls issues/*/NNN.md`) because the
 # bucket, not the label, is what makes an issue claimable or visible.
@@ -132,8 +133,21 @@ issue_body | grep -q "Auto-merge" && bad "plain run commented on the issue" || o
 
 setup
 bash "$MTI" --feature feature/code --issue $ISSUE --integration master --test-cmd true >/dev/null 2>&1; RC=$?
-[ "$RC" -eq 0 ] && [ "$(issue_state)" = OPEN ] && [ "$(issue_labels)" = "bug working" ] && ok "plain success leaves the issue open and claimed for the caller" || bad "plain success rc=$RC state=$(issue_state) labels=$(issue_labels)"
+[ "$RC" -eq 0 ] && [ "$(issue_state)" = OPEN ] && [ "$(issue_labels)" = "bug merging" ] && ok "plain success leaves the issue open, parked under merging (#456)" || bad "plain success rc=$RC state=$(issue_state) labels=$(issue_labels)"
 tips | grep -q -- "-${ISSUE}$" && ok "plain success still publishes the tip ref" || bad "plain success published no tip: $(tips)"
+
+# #456: a manager's hotfix lane lands a worker's READY branch without --own-issue; the
+# issue stays open for green CI. It must leave ready-for-review and working for merging.
+setup
+python3 "$ISSUES_PY" update "$ISSUE" --add-label ready-for-review --add-label hotfix
+OUT=$(bash "$MTI" --feature feature/code --issue $ISSUE --integration master --test-cmd true 2>&1); RC=$?
+[ "$RC" -eq 0 ] && [ "$(issue_state)" = OPEN ] && [ "$(issue_labels)" = "bug hotfix merging" ] && ok "plain landing swaps working and ready-for-review for merging (#456)" || bad "plain landing rc=$RC state=$(issue_state) labels=$(issue_labels)"
+echo "$OUT" | grep -q "parked under \`merging\`" && ok "plain landing says it parked the issue" || bad "no park line: $OUT"
+
+# A merge-train gate runs under the train's gate issue: never parked.
+setup
+AUTOCODER_LANDING_BATCH=train-x bash "$MTI" --feature feature/code --issue $ISSUE --integration master --test-cmd true >/dev/null 2>&1; RC=$?
+[ "$RC" -eq 0 ] && [ "$(issue_labels)" = "bug working" ] && ok "a train gate's issue is left alone (#456)" || bad "train gate: rc=$RC labels=$(issue_labels)"
 
 # ── 5. already landed: a rerun closes without merging again ─────────────────
 MASTER_BEFORE=$(origin_master)

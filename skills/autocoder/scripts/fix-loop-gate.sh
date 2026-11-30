@@ -524,6 +524,10 @@ if [ -f "${SCRIPT_DIR}/claim-takeover-fns.sh" ]; then
   # shellcheck source=claim-takeover-fns.sh
   source "${SCRIPT_DIR}/claim-takeover-fns.sh"
 fi
+if [ -f "${SCRIPT_DIR}/landed-ready-fns.sh" ]; then
+  # shellcheck source=landed-ready-fns.sh
+  source "${SCRIPT_DIR}/landed-ready-fns.sh"
+fi
 
 # take_over_abandoned <issue> → exit 0 when this worker now holds the issue.
 take_over_abandoned() {
@@ -657,6 +661,13 @@ while read -r PHASE ISSUE_NUM PRIORITY KIND <&3; do
     if [ "$KIND" = enhance ]; then PHASE=ENHANCE; else PHASE=FIX; fi
   else
     [ "$tries" -lt "$MAX_TRIES" ] || break
+    # A landed READY (#456): a hotfix lane landed its branch and the issue waits, open,
+    # for green CI. Only a ready- or lane-labelled candidate is read (landed-ready-fns.sh).
+    if declare -F landed_ready_reason >/dev/null \
+       && LANDED_WHY="$(landed_ready_reason "$ISSUE_NUM" "$ALL_JSON")"; then
+      echo "fix-loop-gate: #${ISSUE_NUM} skipped: ${LANDED_WHY}" >&2
+      continue
+    fi
     tries=$((tries + 1))
     issue_claim "$ISSUE_NUM" 2>/dev/null || continue
     # Ours until the work plan is written; the EXIT trap releases it if we fail first.

@@ -558,6 +558,12 @@ reconcile_handoffs() {
     if [ -n "$base" ] && job_is_live "$base"; then
       continue
     fi
+    # A landing without --own-issue (#456) parks its open issue under `merging` with no
+    # job and leaves the close to the repository's own closer (green CI at the fix tip,
+    # not this gate's green): never close or park it from here.
+    if [ -z "$base" ] && issue_mentions "$num" "autocoder-unowned-landing"; then
+      continue
+    fi
     if issue_has_label "$num" merging && sha=$(landed_tip_for_issue "$num" "origin/$INTEGRATION"); then
       close_or_park "$num" "$sha"
       continue

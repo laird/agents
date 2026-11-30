@@ -34,6 +34,16 @@ once (Version Management in `docs/maintaining.md`).
   `listing short: N of M listed`, and the per-state counts are kept in
   `plan.json`, `cycle.json` and a `plan: listing <state>` log line.
 
+- A manager-gated hotfix issue is no longer re-claimed after its fix lands (#456).
+  `fix-loop-gate.sh` and `claim-issue.sh` skip a candidate carrying a ready or lane
+  label (`ready-for-review`, `hotfix`) whose newest READY branch is already on the
+  integration branch, or is gone from origin, and say why (`landed READY, awaiting
+  green CI`). `merge-to-integration.sh` without `--own-issue` now parks an issue that
+  stays open after the push under `merging` (`working` and the ready labels removed);
+  a merge-train gate (`AUTOCODER_LANDING_BATCH`) is left alone. Its comment carries an
+  `autocoder-unowned-landing` marker, so `main-sentinel.sh` leaves the close to the
+  repository's own closer instead of closing it on its gate's green.
+
 ## [4.72.0] - 2026-11-27
 
 ### Fixed
