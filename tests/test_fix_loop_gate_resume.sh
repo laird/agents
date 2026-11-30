@@ -28,7 +28,7 @@ WORK_JSON="$TMP/work.json"
 STATE="$(git rev-parse --absolute-git-dir)/autocoder-worker-state"
 
 reset() {
-  rm -rf "$ISSUE_DIR_PATH" "$WORK_JSON" "$STATE"
+  rm -rf "$ISSUE_DIR_PATH" "$WORK_JSON" "$STATE" "$STATE.unreadable"
   mkdir -p "$ISSUE_DIR_PATH"/{open,working,blocked,closed}
   git checkout -q master
 }
@@ -205,13 +205,36 @@ AUTOCODER_RESUME_OWN_CLAIM=0 AUTOCODER_WORK_JSON="$WORK_JSON" bash "$SCRIPT_DIR/
 assert_eq "with resume disabled the gate claims new work" "16" "$(plan .issue)"
 
 # ── 8. A failed resume read does not claim over the held record (#362) ─────
+# A transient failure: the held issue exists, but the backend read fails this tick.
 reset
+add_issue 18 "P1"
+gate >/dev/null                      # claims #18 and records it
 add_issue 17 "P0"
-echo "999 1 -" > "$STATE"
-assert_eq "hiccup: gate claims nothing" "1" "$(gate)"
-assert_eq "hiccup: the record is kept" "999" "$(cut -d' ' -f1 "$STATE" 2>/dev/null)"
+FAILBIN="$TMP/failbin"; mkdir -p "$FAILBIN"
+printf '#!/bin/sh\nexit 3\n' > "$FAILBIN/python3"; chmod +x "$FAILBIN/python3"
+rm -f "$WORK_JSON"
+( PATH="$FAILBIN:$PATH"; AUTOCODER_WORK_JSON="$WORK_JSON" bash "$SCRIPT_DIR/fix-loop-gate.sh" >/dev/null 2>"$TMP/err"; echo $? > "$TMP/rc" )
+assert_eq "hiccup: gate claims nothing" "1" "$(cat "$TMP/rc")"
+grep -q "resume read failed; holding the record" "$TMP/err" && ok "hiccup: idles because it holds the record" \
+  || bad "hiccup: idled for another reason: $(tail -2 "$TMP/err")"
+assert_eq "hiccup: the record is kept" "18" "$(cut -d' ' -f1 "$STATE" 2>/dev/null)"
 assert_eq "hiccup: no work plan" "" "$(plan .issue)"
 [ -f "$ISSUE_DIR_PATH/open/017.md" ] && ok "hiccup: #17 left open" || bad "hiccup: #17 was claimed"
+assert_eq "recovered read: the held #18 resumes" "18" "$(gate >/dev/null; plan .issue)"
+[ -f "$STATE.unreadable" ] && bad "recovered read: the unreadable stamp is left" || ok "recovered read: the unreadable stamp is cleared"
+
+# ── 8b. A held issue that stays unreadable is held only for a bounded time ──
+reset
+add_issue 17 "P0"
+echo "999 1 -" > "$STATE"             # #999 does not exist (deleted, or another issueSource)
+assert_eq "gone: within the bound the gate claims nothing" "1" "$(gate)"
+assert_eq "gone: within the bound the record is kept" "999" "$(cut -d' ' -f1 "$STATE" 2>/dev/null)"
+[ -f "$ISSUE_DIR_PATH/open/017.md" ] && ok "gone: #17 left open within the bound" || bad "gone: #17 claimed within the bound"
+echo $(( $(date +%s) - 3600 )) > "$STATE.unreadable"   # first failed read an hour ago
+assert_eq "gone: past the bound the gate claims" "0" "$(gate)"
+assert_eq "gone: past the bound it claims #17" "17" "$(plan .issue)"
+assert_eq "gone: the dead record is replaced" "17" "$(cut -d' ' -f1 "$STATE" 2>/dev/null)"
+[ -f "$STATE.unreadable" ] && bad "gone: the stamp is left" || ok "gone: the stamp is cleared"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

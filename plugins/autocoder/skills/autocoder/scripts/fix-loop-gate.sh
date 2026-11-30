@@ -124,16 +124,36 @@ if [ -f "${SCRIPT_DIR}/worker-state-fns.sh" ]; then
       RESUME_RC=0
       RESUME_PLAN="$(worker_resume_plan)" || RESUME_RC=$?
     fi
+    # The time of the first failed read of the held issue, kept beside the record.
+    UNREADABLE_STAMP="$(worker_state_file 2>/dev/null || echo /nonexistent/x).unreadable"
     case "$RESUME_RC" in
-      0) printf '%s\n' "$RESUME_PLAN" > "$WORK_JSON"; exit 0 ;;
-      2) exit 1 ;;   # holding an issue that cannot resume this tick: never claim over it
+      0) rm -f "$UNREADABLE_STAMP"; printf '%s\n' "$RESUME_PLAN" > "$WORK_JSON"; exit 0 ;;
+      2) rm -f "$UNREADABLE_STAMP"; exit 1 ;;   # holding an issue that cannot resume this tick: never claim over it
       1) # issue_get failed and the record was kept (#362). Falling through
          # would claim fresh work and overwrite it. A cleared record (the
          # claim has ended) is not this case: the file is gone, so claim.
+         # The backends report "no such issue" and a tracker outage alike, so the
+         # hold is bounded: a held issue that stays unreadable (deleted, moved, or
+         # left from another issueSource) is dropped after
+         # AUTOCODER_RESUME_UNREADABLE_MAX_S (default 1800 s), and the gate claims.
          if [ -f "$(worker_state_file 2>/dev/null || echo /nonexistent/x)" ]; then
-           echo "fix-loop-gate: resume read failed; holding the record and not claiming" >&2
-           exit 1
+           UNREADABLE_NOW=$(date +%s)
+           UNREADABLE_SINCE=$(cat "$UNREADABLE_STAMP" 2>/dev/null || true)
+           UNREADABLE_SINCE="${UNREADABLE_SINCE//[^0-9]/}"
+           if [ -z "$UNREADABLE_SINCE" ]; then
+             UNREADABLE_SINCE=$UNREADABLE_NOW
+             echo "$UNREADABLE_SINCE" > "$UNREADABLE_STAMP" 2>/dev/null || true
+           fi
+           UNREADABLE_MAX="${AUTOCODER_RESUME_UNREADABLE_MAX_S:-1800}"
+           UNREADABLE_MAX="${UNREADABLE_MAX//[^0-9]/}"
+           if [ $(( UNREADABLE_NOW - UNREADABLE_SINCE )) -lt "${UNREADABLE_MAX:-1800}" ]; then
+             echo "fix-loop-gate: resume read failed; holding the record and not claiming" >&2
+             exit 1
+           fi
+           echo "fix-loop-gate: the held issue has been unreadable for $(( UNREADABLE_NOW - UNREADABLE_SINCE ))s; dropping the record and claiming" >&2
+           worker_state_clear
          fi
+         rm -f "$UNREADABLE_STAMP"
          ;;
     esac
   fi
