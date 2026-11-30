@@ -310,14 +310,17 @@ def test_host_exclusive_stages_of_two_runners_never_overlap_and_the_wait_is_repo
 
     def go(tag, name):
         results[tag] = run(tmp_path, [st("types", stage, host_exclusive=True)], expect_rc=0, name=name,
-                           env={**budget_env(tmp_path), "RUNNER_TAG": tag})
+                           env={**budget_env(tmp_path, "gate"), "RUNNER_TAG": tag})   # gate: it leaves the wants marker
 
     t1 = threading.Thread(target=go, args=("one", "r1"))
     t2 = threading.Thread(target=go, args=("two", "r2"))
-    t1.start(); wait_until(lambda: order.exists() and "start-types-one" in order.read_text())
-    t2.start(); wait_until(lambda: list(lock_dir.glob("types.lock.wants.*")))   # runner two is in line
-    time.sleep(2.2)   # over 2 s, so runner two's whole-second wait (date +%s) is always >= 1
-    go_file.touch(); t1.join(); t2.join()
+    try:
+        t1.start(); wait_until(lambda: order.exists() and "start-types-one" in order.read_text())
+        t2.start(); wait_until(lambda: list(lock_dir.glob("types.lock.wants.*")))   # runner two is in line
+        time.sleep(2.2)   # over 2 s, so runner two's whole-second wait (date +%s) is always >= 1
+    finally:
+        go_file.touch()   # a failed wait must not leave runner one's loop holding the lock
+    t1.join(); t2.join()
     lines = order.read_text().split()
     assert lines[0] == "start-types-one" and lines[1] == "end-types-one", lines   # never interleaved
     assert lines[2] == "start-types-two" and lines[3] == "end-types-two", lines
