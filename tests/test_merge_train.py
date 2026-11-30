@@ -1998,3 +1998,38 @@ def test_a_first_override_admits_a_dep_held_ready(fx):
     fx.cfg().overrides.parent.mkdir(parents=True, exist_ok=True)
     fx.cfg().overrides.write_text(f"first {a}\n")
     assert fx.queue()[a]["state"] == "queue"
+
+
+def test_a_dependency_check_that_fails_plans_nothing_never_everything(fx, monkeypatch):
+    """The check is one call per plan; when it fails the queue is not planned at all (like a failed listing), so a
+    transient error never lets an item land ahead of its open dependency."""
+    blocker = fx.issue("the dependency", labels=())
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.issue("depends on an open issue", body=f"Depends on: #{blocker}\n")
+    fx.comment(a, "READY on `feature/a`")
+    real = T.tracker
+
+    def broken(cfg, *args, **kw):
+        if args[0] == "_ideps_filter":
+            return real(cfg, "false", **kw)
+        return real(cfg, *args, **kw)
+    monkeypatch.setattr(T, "tracker", broken)
+    with pytest.raises(RuntimeError):
+        T.plan_queue(fx.cfg())
+
+
+def test_one_dependency_check_per_plan_however_many_readys(fx, monkeypatch):
+    blocker = fx.issue("the dependency", labels=())
+    for x in "abc":
+        fx.branch(f"feature/{x}", {f"{x}.txt": "x\n"})
+        n = fx.issue(f"item {x}", body=f"Depends on: #{blocker}\n" if x == "a" else "")
+        fx.comment(n, f"READY on `feature/{x}`")
+    real, calls = T.tracker, []
+
+    def count(cfg, *args, **kw):
+        calls.append(args[0])
+        return real(cfg, *args, **kw)
+    monkeypatch.setattr(T, "tracker", count)
+    rows = fx.queue()
+    assert calls.count("_ideps_filter") == 1
+    assert sorted(r["state"] for r in rows.values()) == ["dep-held", "queue", "queue"]

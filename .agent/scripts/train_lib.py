@@ -345,16 +345,17 @@ TRACKER_TRANSPORT_ERROR = re.compile(
 TRACKER_RETRY_PAUSES = (2, 8, 30)
 
 
-def tracker(cfg: Config, *args, check=True, sleep=time.sleep, env=None):
+def tracker(cfg: Config, *args, check=True, sleep=time.sleep, env=None, input=None):
     """Run one `issue_*` function of issue-fns.sh from the repo (so issue-config.sh finds its config);
-    `env` adds variables to that call's environment.
+    `env` adds variables to that call's environment and `input` is its stdin.
 
     A transport error is retried after each pause of TRACKER_RETRY_PAUSES, whatever `check` says (a
     transport error is never the tracker's answer); the last attempt's result is what `check` judges."""
     attempt = 0
     while True:
         r = subprocess.run(["bash", "-c", 'source "$1" || exit 99; shift; "$@"', "_", str(ISSUE_FNS), *args],
-                           capture_output=True, text=True, cwd=str(cfg.repo), env={**os.environ, **env} if env else None)
+                           capture_output=True, text=True, cwd=str(cfg.repo), env={**os.environ, **env} if env else None,
+                           input=input)
         out = (r.stderr or r.stdout).strip()
         if r.returncode != 0 and attempt < len(TRACKER_RETRY_PAUSES) and TRACKER_TRANSPORT_ERROR.search(out):
             pause = TRACKER_RETRY_PAUSES[attempt]
@@ -1227,7 +1228,7 @@ def _listing(cfg: Config, state):
     # issue-fns.sh's `issue_list --state open` is the CLAIMABLE queue, which leaves out an issue whose
     # dependency is open (#458): right for a worker picking work, wrong for a planner listing landings, where
     # the READY then had no row at all. The planner lists without that filter and holds such an item itself
-    # (unmet_dependencies, `dep-held`).
+    # (waiting_on, `dep-held`).
     r = tracker(cfg, "issue_list", "--state", state, "--label", cfg.ready_labels[0], "--limit", "500",
                 env={"AUTOCODER_IGNORE_DEPENDENCIES": "1"})
     return {int(it["number"]): it for it in json.loads(r.stdout or "[]")}
@@ -1332,18 +1333,31 @@ def list_items(cfg: Config, log=None, record=None, sleep=None):
             if cfg.any_labels and not any(x in labels for x in cfg.any_labels):
                 continue
             seen.add(number)
-            items.append({"number": number, "labels": labels, "createdAt": it.get("createdAt")})
+            items.append({"number": number, "labels": labels, "createdAt": it.get("createdAt"), "body": it.get("body") or ""})
     return items
 
 
-def unmet_dependencies(cfg: Config, issue) -> list:
-    """The open dependencies of <issue> (issue-fns.sh `issue_unmet_dependencies`: body `Depends on:` lines and
-    the backend's native blockers), as issue numbers; [] when none, or when the check itself could not run.
+WAITS_LINE = re.compile(r"^⏳ #(\d+) waits on (.+)$")
+
+
+def waiting_on(cfg: Config, items) -> dict:
+    """{issue: [open dependencies]} for the listed items that wait on one (#458), by the claimable queue's own rule:
+    issue-deps.sh `_ideps_filter` over the items as listed (body `Depends on:` lines, the backend's native blockers,
+    a sub-task never gating its parent, an unreadable dependency counted as open), in ONE call per plan: the
+    GitHub backend reads the native blockers once and the outside dependencies in one batched request. A call that
+    fails raises, as a listing does: the queue is then not planned at all, never planned as if nothing waited.
     AUTOCODER_IGNORE_DEPENDENCIES=1 in the planner's environment makes every item free, as it does for a claim."""
-    r = tracker(cfg, "issue_unmet_dependencies", str(issue), check=False)
-    if r.returncode != 1:
-        return []
-    return [int(n) for n in re.findall(r"#(\d+)", r.stdout or "")]
+    if not items:
+        return {}
+    listed = json.dumps([{"number": it["number"], "body": it.get("body") or "", "labels": it.get("labels") or [],
+                          "state": "OPEN"} for it in items])
+    r = tracker(cfg, "_ideps_filter", input=listed)
+    out = {}
+    for line in (r.stderr or "").splitlines():
+        m = WAITS_LINE.match(line.strip())
+        if m:
+            out[int(m.group(1))] = [int(n) for n in re.findall(r"#(\d+)", m.group(2))]
+    return out
 
 
 DEP_HELD_NOTE = "depends on {deps} (open): not planned until {close}; a `first {issue}` override admits it now"
@@ -1670,7 +1684,7 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     conflict    master does not merge cleanly into it (prefilter in an unowned path, else a real merge)
     driver-fault / generator-failed   the project's mergeFault hook classified the real merge
     launched    this queue already launched this tip and no `retry <issue>` row says again
-    dep-held    the issue has an open dependency (`dep_note`, computed by plan_queue from unmet_dependencies, #458)
+    dep-held    the issue has an open dependency (`dep_note`, computed by plan_queue from waiting_on, #458)
                 and no `first` override: listed with the dependency named, never planned; told once per tip and
                 dependency set. The dependency closing admits it
     held        a `redMaster` issue is open and this item is neither its fix, a lane-labelled item nor a documents-only
@@ -1831,6 +1845,7 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     say = log or (lambda line: None)
     counts = {} if listing is None else listing
     items = list_items(cfg, log=say, record=counts)
+    waits = waiting_on(cfg, items)   # once per listing: the items an open dependency holds (#458)
     in_flight = {int(x) for x in in_flight}
     gates = live_gates(cfg)   # once per listing: the host's live gates, which no item is planned beside
     reds = red_master_open(cfg)   # once per listing: the open red-integration issues (#7179), which hold every other item
@@ -1874,7 +1889,7 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
             hold_note = hold_note.replace(
                 "until its fix is on the integration tip with a green gate",
                 "until CI on that landed tip is green")
-        deps = [] if str(issue) in ov.first or not picked.get("branch") else unmet_dependencies(cfg, issue)
+        deps = [] if str(issue) in ov.first else waits.get(issue, [])
         dep_note = DEP_HELD_NOTE.format(deps=", ".join(f"#{d}" for d in deps), close="it closes" if len(deps) == 1 else "they close",
                                         issue=issue) if deps else ""
         state, tip, note, (named_kind, named_text) = classify(cfg, ov, issue, picked, in_flight, skip_merge_check=skip, now=now, gates=gates,
