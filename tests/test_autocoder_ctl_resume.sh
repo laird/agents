@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 # Hermetic: the swarm uses herdr, so no tmux is touched. restart-worker.sh,
 # idle-sentinel.sh, worktree-issue.sh, dispatch-issue.sh and stop-parallel-agents.sh
 # are stubs passed through their AUTOCODER_CTL_* hooks. A started worker is a real
-# process named `claude` (a copy of sleep) running in its worktree, and a started
+# process named `claude` (a python3 sleeper, see fake_proc) running in its worktree, and a started
 # manager a process carrying AUTOCODER_MANAGER=<session>, so resume's liveness checks
 # run for real. Nothing here reads or writes an issue tracker.
 
@@ -246,6 +246,9 @@ fake_proc vim
 (cd "$TMP/repo-wt-3" || exit 1; nohup vim codex-fix-loop.sh >/dev/null 2>&1 & echo $! >> "$STUB/pids")
 (cd "$TMP/repo-wt-3" || exit 1; nohup bash -c 'exec -a "vim codex-fix-loop.sh" python3 -c "import time; time.sleep(600)"' >/dev/null 2>&1 & echo $! >> "$STUB/pids")
 sleep 0.3
+# Both must be alive, or "still started" below holds for the wrong reason (#480).
+alive=0; while read -r p; do kill -0 "$p" 2>/dev/null && alive=$((alive + 1)); done < "$STUB/pids"
+[ "$alive" -eq 2 ] && ok "the editor processes are running" || bad "only $alive of 2 editor processes are running"
 run 0 true "resume with an editor open on a loop script" -- resume --repo "$REPO"
 detail "the slot is still started" '.detail.started == [1,3]'
 
