@@ -27,6 +27,13 @@ once (Version Management in `docs/maintaining.md`).
   them and records `confirmed`, `not-confirmed` or `inconclusive` in
   `eval-confirmations.jsonl`, pointing at the selection decision without
   rewriting it. `/propose-fix` runs it after an accept.
+- A rejected self-improvement proposal keeps its record (#439). Every `eval-decide.py`
+  decision row now names the candidate sha and the evidence it was judged on: the results
+  ledger, plus each counted run's case, split, verdict, kept root and `traces.jsonl`. With
+  `--harness`, a reject also archives the candidate's commits as a patch under
+  `eval-rejected/`, because the branch is never pushed and its worktree is removed.
+  `analyze-traces.py` lists these rows under each finding as `attempts`. `/propose-fix`
+  passes `--harness` and reads earlier rejected patches before it designs a change.
 - After `train.redHold.releaseOn: landed` lifts a red-integration hold, the
   daemon keeps a CI watch on that tip (#429). No verdict yet leaves the hold
   lifted (`CI verdict pending`). A red verdict on the job the red names

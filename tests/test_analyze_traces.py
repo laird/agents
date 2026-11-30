@@ -20,7 +20,7 @@ A, B = "repo-a-1234abcd", "repo-b-5678efgh"
 
 
 def env_for(tmp_path, **extra):
-    e = {k: v for k, v in os.environ.items() if k not in ("AUTOCODER_TRACES", "AUTOCODER_TICKS")}
+    e = {k: v for k, v in os.environ.items() if k not in ("AUTOCODER_TRACES", "AUTOCODER_TICKS", "AUTOCODER_EVAL_DECISIONS")}
     e.update({"XDG_STATE_HOME": str(tmp_path / "state"), "TZ": "UTC", **extra})
     return e
 
@@ -438,3 +438,45 @@ def tick_hits(classifier_id, ticks):
 ])
 def test_tick_classifier_bounds(classifier_id, ticks, hits):
     assert tick_hits(classifier_id, ticks) == hits
+
+
+# ── a finding's history of tried changes (#439) ─────────────────────────────
+
+def test_each_finding_carries_the_changes_already_tried_against_it(tmp_path, corpus, full):
+    target = full["findings"][0]
+    name = target["id"] if target["key"] is None else f"{target['id']}:{target['key']}"
+    decisions = tmp_path / "decisions.jsonl"
+    rows = [
+        {"ts": "2026-11-01T00:00:00Z", "finding": name, "comparison": "c1", "before": "b1", "after": "a1",
+         "decision": "reject", "accepted": False, "reason": "dev pass rate did not rise (1/2 -> 1/2)",
+         "candidate": {"sha": "a1", "patch": {"path": "/archive/one.patch", "sha256": "00"}},
+         "evidence": {"results": "/r.jsonl", "runs": [{"traces": "/kept/1/traces.jsonl"}, {"traces": None},
+                                                      {"traces": "/kept/1/traces.jsonl"}]}},
+        {"ts": "2026-11-02T00:00:00Z", "finding": "some-other-finding", "decision": "accept", "accepted": True},
+        {"ts": "2026-11-03T00:00:00Z", "finding": name, "before": "b1", "after": "a2", "accepted": False,
+         "reason": "heldout pass rate fell (2/2 -> 1/2)"},   # a row written before #439: no candidate or evidence
+    ]
+    decisions.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n")
+    rep = report(tmp_path, corpus, "--decisions", str(decisions))
+    found = next(f for f in rep["findings"] if (f["id"], f["key"]) == (target["id"], target["key"]))
+    assert found["attempts"] == [
+        {"ts": "2026-11-01T00:00:00Z", "comparison": "c1", "before": "b1", "after": "a1", "decision": "reject",
+         "reason": "dev pass rate did not rise (1/2 -> 1/2)", "patch": "/archive/one.patch",
+         "results": "/r.jsonl", "traces": ["/kept/1/traces.jsonl"]},
+        {"ts": "2026-11-03T00:00:00Z", "comparison": None, "before": "b1", "after": "a2", "decision": "reject",
+         "reason": "heldout pass rate fell (2/2 -> 1/2)", "patch": None, "results": None, "traces": []},
+    ]
+    assert all(f["attempts"] == [] for f in rep["findings"] if f is not found)
+    text = analyze(tmp_path, corpus, "--decisions", str(decisions)).stdout
+    assert "- Tried 2026-11-01T00:00:00Z: reject `a1` (dev pass rate did not rise (1/2 -> 1/2)), patch /archive/one.patch" in text
+    assert "- Tried 2026-11-03T00:00:00Z: reject `a2` (heldout pass rate fell (2/2 -> 1/2))" in text
+
+
+def test_attempts_default_to_the_state_ledger_and_to_none(tmp_path, corpus):
+    assert all(f["attempts"] == [] for f in report(tmp_path, corpus)["findings"])
+    ledger = tmp_path / "elsewhere.jsonl"
+    target = report(tmp_path, corpus)["findings"][0]
+    name = target["id"] if target["key"] is None else f"{target['id']}:{target['key']}"
+    ledger.write_text(json.dumps({"finding": name, "decision": "inconclusive", "reason": "r"}) + "\n")
+    rep = report(tmp_path, corpus, AUTOCODER_EVAL_DECISIONS=str(ledger))
+    assert [a["decision"] for a in rep["findings"][0]["attempts"]] == ["inconclusive"]

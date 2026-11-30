@@ -22,9 +22,15 @@ JUDGE (off by default): --judge CMD runs CMD once per trace no classifier matche
   non-array or an element without a string `rule` is a judge error: counted, never a finding.
   Judged findings sort after deterministic ones of equal severity and name the prompt file.
 
+ATTEMPTS (#439): each finding carries `attempts`, the harness changes already tried against it, read
+  from eval-decide.py's decisions ledger (--decisions, default ${AUTOCODER_EVAL_DECISIONS:-
+  ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-decisions.jsonl}) by the finding name
+  `<id>` or `<id>:<key>`, oldest first and whatever their date: a rejected change stays in the
+  history so the next proposal does not repeat it.
+
 USAGE
   analyze-traces.py [--traces PATH] [--json] [--since DATE] [--until DATE] [--tool-error-share F]
-                    [--judge CMD [--judge-all] [--spec PATH] [--judge-prompt PATH]]
+                    [--decisions PATH] [--judge CMD [--judge-all] [--spec PATH] [--judge-prompt PATH]]
   --since/--until keep attempts and ticks that started and plan drops that occurred in [since, until).
 """
 
@@ -390,6 +396,40 @@ def group_findings(hits: dict, judged: list[dict], sizes: dict[str, int], judge_
     return findings
 
 
+def finding_name(finding: dict) -> str:
+    """The name /propose-fix and eval-decide.py use for a finding: `<id>` or `<id>:<key>`."""
+    return finding["id"] if finding["key"] is None else f"{finding['id']}:{finding['key']}"
+
+
+def read_attempts(path: Path) -> dict[str, list[dict]]:
+    """{finding name: [attempt, ...]} from the decisions ledger, in ledger (time) order."""
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return {}
+    attempts: dict[str, list[dict]] = defaultdict(list)
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or not isinstance(row.get("finding"), str):
+            continue
+        candidate = row.get("candidate") if isinstance(row.get("candidate"), dict) else {}
+        patch = candidate.get("patch") if isinstance(candidate.get("patch"), dict) else {}
+        ev = row.get("evidence") if isinstance(row.get("evidence"), dict) else {}
+        runs = [r for r in ev.get("runs") or [] if isinstance(r, dict)]
+        attempts[row["finding"]].append({
+            "ts": row.get("ts"), "comparison": row.get("comparison"),
+            "before": row.get("before"), "after": candidate.get("sha") or row.get("after"),
+            "decision": row.get("decision") or ("accept" if row.get("accepted") is True else "reject"),
+            "reason": row.get("reason"), "patch": patch.get("path"),
+            "results": ev.get("results"),
+            "traces": list(dict.fromkeys(r["traces"] for r in runs if r.get("traces"))),
+        })
+    return attempts
+
+
 def window_text(window: dict) -> str:
     if not window["since"] and not window["until"]:
         return "all"
@@ -409,6 +449,10 @@ def markdown(report: dict) -> str:
             lines.append(f"- Judge prompt: {f['judge_prompt']}")
         lines += [f"- `{e['trace_id']}`: {json.dumps({k: v for k, v in e.items() if k != 'trace_id'})}"
                   for e in f["evidence"]]
+        for a in f.get("attempts") or []:
+            lines.append(f"- Tried {a['ts'] or '(no date)'}: {a['decision']} `{(a['after'] or '?')[:12]}`"
+                         f" ({a['reason'] or 'no reason recorded'})"
+                         + (f", patch {a['patch']}" if a["patch"] else ""))
         lines.append("")
     if not report["findings"]:
         lines += ["No findings." if report["corpus"] else "No traces in the corpus.", ""]
@@ -461,6 +505,13 @@ def default_traces_path() -> Path:
     return Path(state) / "autocoder" / "traces.jsonl"
 
 
+def default_decisions_path() -> Path:
+    if os.environ.get("AUTOCODER_EVAL_DECISIONS"):
+        return Path(os.environ["AUTOCODER_EVAL_DECISIONS"])
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(os.path.expanduser("~"), ".local", "state")
+    return Path(state) / "autocoder" / "eval-decisions.jsonl"
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Name the failures that repeat across a corpus of traces.")
     p.add_argument("--traces", type=Path, default=default_traces_path())
@@ -468,6 +519,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--since", type=parse_bound, help="keep traces started at or after (YYYY-MM-DD or ISO)")
     p.add_argument("--until", type=parse_bound, help="keep traces started before (YYYY-MM-DD or ISO)")
     p.add_argument("--tool-error-share", type=float, default=DEFAULT_TOOL_ERROR_SHARE)
+    p.add_argument("--decisions", type=Path, default=default_decisions_path(),
+                   help="eval-decide.py's ledger; its rows become each finding's attempts")
     p.add_argument("--judge", metavar="CMD", help="judge command; reads the prompt on stdin, prints a JSON array")
     p.add_argument("--judge-all", action="store_true", help="judge every trace, not only unmatched ones")
     p.add_argument("--spec", type=Path, default=PLUGIN_ROOT / "BEHAVIOR.md")
@@ -512,6 +565,9 @@ def main(argv: list[str] | None = None) -> int:
         "findings": group_findings(hits, judged, {"attempt": len(traces) - ticks - plan_only, "plan-dropped": len(traces) - ticks, "tick": ticks},
                                    judge and judge["prompt"]),
     }
+    attempts = read_attempts(args.decisions)
+    for finding in report["findings"]:
+        finding["attempts"] = attempts.get(finding_name(finding), [])
     print(json.dumps(report, indent=2) if args.json else markdown(report))
     return 0
 

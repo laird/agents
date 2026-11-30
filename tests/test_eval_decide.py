@@ -28,7 +28,7 @@ def runs(sha, split, case, passes, total, tool_calls=None):
 def decide(tmp_path, rows, *extra, finding="gate-red-suite:tests/test_x.sh"):
     results = tmp_path / "results.jsonl"
     results.write_text("".join(json.dumps(r) + "\n" for r in rows))
-    env = {k: v for k, v in os.environ.items() if k not in ("AUTOCODER_EVAL_RESULTS", "AUTOCODER_EVAL_DECISIONS")}
+    env = {k: v for k, v in os.environ.items() if k not in ("AUTOCODER_EVAL_RESULTS", "AUTOCODER_EVAL_DECISIONS", "AUTOCODER_EVAL_ARCHIVE")}
     env["XDG_STATE_HOME"] = str(tmp_path / "state")
     return subprocess.run([sys.executable, str(SCRIPT), "--finding", finding, "--before", BEFORE, "--after", AFTER,
                            "--results", str(results), *extra], capture_output=True, text=True, env=env)
@@ -74,6 +74,8 @@ def test_the_decision_row_is_appended_with_the_tallies_per_split(tmp_path):
     assert decide(tmp_path, rows).returncode == 0
     assert decide(tmp_path, rows, "--min-runs", "3").returncode == 3
     first, second = decisions(tmp_path)
+    assert first.pop("candidate") == {"sha": AFTER, "patch": None}
+    assert len(first.pop("evidence")["runs"]) == 8   # the cccc3333 row is not evidence either
     assert {k: v for k, v in first.items() if k != "ts"} == {
         "finding": "gate-red-suite:tests/test_x.sh", "comparison": None,
         "before": BEFORE, "after": AFTER,
@@ -259,3 +261,110 @@ def test_uncertain_heldout_decline_remains_visible(tmp_path):
     assert record["protected_regressions"] == ["unstable"]
     assert record["cases"]["heldout"]["unstable"]["status"] == "regressed"
     assert record["cases"]["heldout"]["unstable"]["conflicting"] is True
+
+
+# ── rejected proposals keep their patch and evidence (#439) ─────────────────
+
+def git(repo, *args):
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    return subprocess.run(["git", "-C", str(repo), "-c", "commit.gpgsign=false", *args],
+                          capture_output=True, text=True, env=env, check=True).stdout.strip()
+
+
+def harness(tmp_path):
+    """A checkout with a baseline commit and one candidate commit: (repo, before, after)."""
+    repo = tmp_path / "harness"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    (repo / "step.md").write_text("old wording\n")
+    git(repo, "add", "step.md")
+    git(repo, "commit", "-qm", "baseline")
+    before = git(repo, "rev-parse", "HEAD")
+    (repo / "step.md").write_text("new wording\n")
+    git(repo, "commit", "-qam", "candidate: reword the step the finding names")
+    return repo, before, git(repo, "rev-parse", "HEAD")
+
+
+def rejected_rows(before, after, comparison="cmp-1"):
+    rows = (runs(before, "dev", "dev-1", 0, 2) + runs(after, "dev", "dev-1", 0, 2)
+            + runs(before, "heldout", "ho-1", 2, 2) + runs(after, "heldout", "ho-1", 2, 2))
+    for i, r in enumerate(rows):
+        r["comparison"] = comparison
+        r["repeat"] = i % 2 + 1
+        if not r["pass"]:
+            r["root"] = f"/kept/{r['split']}-{i}"
+    return rows
+
+
+def test_a_reject_archives_the_candidate_patch_and_names_its_evidence(tmp_path):
+    repo, before, after = harness(tmp_path)
+    rows = rejected_rows(before, after) + [{**row(after, "dev", "dev-1", True), "comparison": "other"}]
+    results = tmp_path / "results.jsonl"
+    results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    archive = tmp_path / "archive"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AUTOCODER_EVAL_")}
+    env["XDG_STATE_HOME"] = str(tmp_path / "state")
+    r = subprocess.run([sys.executable, str(SCRIPT), "--finding", "reclaimed:x/y", "--before", before[:8],
+                        "--after", after[:8], "--comparison", "cmp-1", "--results", str(results),
+                        "--harness", str(repo), "--archive", str(archive), "--json"],
+                       capture_output=True, text=True, env=env)
+    assert r.returncode == 1, r.stderr
+    printed = json.loads(r.stdout)
+    assert printed["decision"] == "reject" and printed == decisions(tmp_path)[-1]
+    patch = printed["candidate"]["patch"]
+    path = Path(patch["path"])
+    assert path.parent == archive and path.name == f"reclaimed_x_y-{after[:8]}-cmp-1.patch"
+    body = path.read_bytes()
+    assert b"candidate: reword the step the finding names" in body and b"+new wording" in body
+    assert patch["sha256"] == __import__("hashlib").sha256(body).hexdigest()
+    ev = printed["evidence"]
+    assert ev["results"] == str(results)
+    assert len(ev["runs"]) == 8                       # the row under another comparison is not evidence
+    failing = [x for x in ev["runs"] if not x["pass"]]
+    assert [(x["side"], x["split"], x["case"]) for x in failing] == [("before", "dev", "dev-1")] * 2 + [("after", "dev", "dev-1")] * 2
+    assert all(x["traces"] == x["root"] + "/traces.jsonl" for x in failing)
+    assert all(x["root"] is None and x["traces"] is None for x in ev["runs"] if x["pass"])
+
+
+def test_a_reject_without_a_harness_says_the_patch_was_not_kept(tmp_path):
+    _repo, before, after = harness(tmp_path)
+    r = decide(tmp_path, [{**x, "comparison": None} for x in rejected_rows(before, after)])
+    r = subprocess.run([sys.executable, str(SCRIPT), "--finding", "f", "--before", before, "--after", after,
+                        "--results", str(tmp_path / "results.jsonl")], capture_output=True, text=True,
+                       env={**{k: v for k, v in os.environ.items() if not k.startswith("AUTOCODER_EVAL_")},
+                            "XDG_STATE_HOME": str(tmp_path / "state")})
+    assert r.returncode == 1 and "patch is not archived" in r.stderr
+    assert decisions(tmp_path)[-1]["candidate"] == {"sha": after, "patch": None}
+
+
+def test_a_bad_range_records_the_error_and_still_decides(tmp_path):
+    repo, before, _after = harness(tmp_path)
+    rows = rejected_rows(before, "dead" * 10)     # a candidate sha the checkout does not have
+    results = tmp_path / "results.jsonl"
+    results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    r = subprocess.run([sys.executable, str(SCRIPT), "--finding", "f", "--before", before, "--after", "dead" * 10,
+                        "--comparison", "cmp-1", "--results", str(results), "--harness", str(repo),
+                        "--archive", str(tmp_path / "archive")], capture_output=True, text=True,
+                       env={**{k: v for k, v in os.environ.items() if not k.startswith("AUTOCODER_EVAL_")},
+                            "XDG_STATE_HOME": str(tmp_path / "state")})
+    assert r.returncode == 1 and "could not archive" in r.stderr
+    patch = decisions(tmp_path)[-1]["candidate"]["patch"]
+    assert patch["path"] is None and patch["error"]
+    assert not (tmp_path / "archive").exists()
+
+
+def test_an_accept_archives_nothing(tmp_path):
+    repo, before, after = harness(tmp_path)
+    rows = (runs(before, "dev", "dev-1", 1, 2) + runs(after, "dev", "dev-1", 2, 2)
+            + runs(before, "heldout", "ho-1", 2, 2) + runs(after, "heldout", "ho-1", 2, 2))
+    results = tmp_path / "results.jsonl"
+    results.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    r = subprocess.run([sys.executable, str(SCRIPT), "--finding", "f", "--before", before, "--after", after,
+                        "--results", str(results), "--harness", str(repo), "--archive", str(tmp_path / "archive")],
+                       capture_output=True, text=True,
+                       env={**{k: v for k, v in os.environ.items() if not k.startswith("AUTOCODER_EVAL_")},
+                            "XDG_STATE_HOME": str(tmp_path / "state")})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert decisions(tmp_path)[-1]["candidate"] == {"sha": after, "patch": None}
+    assert not (tmp_path / "archive").exists()

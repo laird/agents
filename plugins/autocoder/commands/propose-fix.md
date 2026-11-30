@@ -68,6 +68,12 @@ Then read, in this order, and nothing else: the finding's entry in the latest an
 above (their `task.md`, `seed/` and `case.json`), and the harness surface the finding names (a
 command file section, a script, a prompt) in `$HARNESS`.
 
+The finding's `attempts` list is every change already judged against it (#439), oldest first:
+the verdict, its reason, and for a reject the archived `patch`. Read each rejected patch and its
+reason before you design. Do not propose a change an earlier attempt already made and lost; if
+the evidence still points at the same surface, say what differs this time. Its `traces` are kept
+dev and held-out roots alike: open only the dev ones, as step 5 says.
+
 ### 2. Make the proposal worktree, without the held-out cases
 
 ```bash
@@ -152,7 +158,8 @@ is needed to understand a failure, that one is yours to read.
 ### 6. The verdict
 
 ```bash
-python3 "$SCRIPT_DIR/eval-decide.py" --finding "$FINDING" --before "$BEFORE" --after "$AFTER" --min-runs "$REPEAT" --comparison "$CMP"
+python3 "$SCRIPT_DIR/eval-decide.py" --finding "$FINDING" --before "$BEFORE" --after "$AFTER" --min-runs "$REPEAT" --comparison "$CMP" \
+  --harness "$WT"
 VERDICT=$?
 ```
 
@@ -167,8 +174,11 @@ VERDICT=$?
   sha as `AFTER`, keep the same `CMP`, and repeat only the `$AFTER` measurements in step 5
   (dev on the branch, held-out for `$AFTER` only), then check the feature branch out again.
   Do not run `$BEFORE` again, and do not return to step 4. A second reject ends the
-  proposal: leave the branch unpushed, and record the decision rows (both are in
-  `eval-decisions.jsonl`) in your summary so the next attempt starts from them.
+  proposal: leave the branch unpushed, and name both decision rows in your summary. Each
+  reject's row in `eval-decisions.jsonl` already keeps the candidate sha, its patch (archived
+  from `$WT` by `--harness`, so removing the worktree loses nothing), the comparison id, the
+  reason, and the result rows and traces it was judged on; the analyst lists them under the
+  finding's `attempts`, so the next attempt starts from them.
 - **inconclusive (exit 3):** say the reason, and do not treat it as a pass.
   - `no <split> case was run`: that split has no rows yet, so the first run does not pool.
     Author a case if none exists. For dev, check `$BEFORE` out, run the step 3 eval line, check

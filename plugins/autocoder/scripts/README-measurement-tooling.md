@@ -348,7 +348,7 @@ rule with a trace signal has a classifier.
 ### `analyze-traces.py`
 
 ```
-analyze-traces.py [--traces PATH] [--json] [--since DATE] [--until DATE]
+analyze-traces.py [--traces PATH] [--json] [--since DATE] [--until DATE] [--decisions PATH]
                   [--tool-error-share F] [--judge CMD [--judge-all] [--spec PATH] [--judge-prompt PATH]]
 ```
 
@@ -360,7 +360,10 @@ error share above `--tool-error-share` (default 0.25) with at least ten calls. `
 fires on an attempt released within two minutes of its claim with no READY and no gate (B13,
 surface `scripts/claim-issue.sh`): a claim refused or dropped before any work began (#402). A finding carries
 id, key, rules, surface, count, traces, share of the corpus, three examples with evidence, and
-severity (count times the classifier's weight). Findings sort by severity, then count, then
+severity (count times the classifier's weight), plus `attempts`: the harness changes already
+judged against it, read from `eval-decide.py`'s ledger (`--decisions`, see `eval-decide.py`), each
+`{ts, comparison, before, after, decision, reason, patch, results, traces}`. The markdown report
+prints one `Tried` line per attempt. Findings sort by severity, then count, then
 deterministic before judged. The report ends with the corpus size, the window and the traces no
 classifier matched.
 
@@ -565,7 +568,7 @@ under the same id, past the planned repeat count, is inconclusive rather than po
 
 ```
 eval-decide.py --finding F --before SHA --after SHA [--comparison ID] [--results PATH]
-               [--decisions PATH] [--min-runs N] [--json]
+               [--decisions PATH] [--min-runs N] [--json] [--harness DIR] [--archive DIR]
 ```
 
 Decides whether to keep one harness change. It reads the eval result rows of the two harness shas
@@ -590,8 +593,21 @@ Each call appends one row to `--decisions` (default
 `{ts, finding, comparison, before, after, dev: {before: [passes, runs], after: [...]}, heldout: {...},
 manifest: {before: {dev, heldout}, after: {...}}, grader: {before, after}, worker: {before, after},
 settings: {before: {dev, heldout}, after: {...}}, repeats: {before: {dev: {case: n}, heldout: {...}}, after: {...}},
-tool_calls: {before, after}, decision, accepted, reason}`. Fields the rows did not carry are null.
+tool_calls: {before, after}, decision, accepted, reason, candidate: {sha, patch}, evidence: {results, runs}}`.
+Fields the rows did not carry are null.
 `--json` prints that row in place of the verdict line. The week page counts these rows.
+
+A rejected change is normally never pushed, so its row is the record of what was tried (#439).
+`evidence.runs` lists every result row the verdict counted (`side`, `split`, `case`, `repeat`,
+`ts`, `pass`, the kept `root` and its `traces.jsonl`, null for a root that was deleted), and
+`evidence.results` names the ledger they came from. With `--harness DIR`, a checkout holding both
+shas, a reject writes the candidate's commits (`git format-patch --stdout before..after`) to
+`--archive` (default `${AUTOCODER_EVAL_ARCHIVE:-$XDG_STATE_HOME/autocoder/eval-rejected}`) as
+`<finding>-<after>-<comparison>.patch`, and `candidate.patch` is `{path, sha256}`. When git cannot
+produce it, `candidate.patch` is `{path: null, error}` and the verdict stands. Without
+`--harness`, or on any other decision, `candidate.patch` is null. `analyze-traces.py` reads the
+decisions ledger (`--decisions`, the same default) and lists each row under its finding as
+`attempts`, matched by `<id>` or `<id>:<key>` and kept whatever its date.
 
 ### The confirmation suite (`eval-confirm.py`)
 

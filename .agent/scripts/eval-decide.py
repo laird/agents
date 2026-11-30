@@ -26,6 +26,15 @@ THE RULE, per split (dev, heldout), on pass rates:
                 rows that carry it fell.
   reject        anything else, with the reason.
 
+REJECTED PROPOSALS (#439): a rejected change is usually never pushed, and its worktree is removed,
+  so the decision row is the only record of what was tried. Every row names the candidate
+  (`candidate.sha`) and the evidence it was judged on (`evidence`: the results ledger and, per run
+  of either sha, the case, split, verdict, kept root and that root's traces.jsonl). With --harness
+  (a git checkout holding both shas) a reject also writes the candidate's commits as a patch
+  (`git format-patch --stdout before..after`) under --archive (default ${AUTOCODER_EVAL_ARCHIVE:-
+  ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-rejected}) and records its path and sha256 in
+  `candidate.patch`. analyze-traces.py reads these rows back as the finding's `attempts`.
+
 OUTPUT: `accept`, `reject <reason>` or `inconclusive <reason>` on stdout (--json prints the
   decision row instead); one row appended to --decisions (default ${AUTOCODER_EVAL_DECISIONS:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-decisions.jsonl}) in one O_APPEND write.
@@ -35,8 +44,11 @@ OUTPUT: `accept`, `reject <reason>` or `inconclusive <reason>` on stdout (--json
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
+import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -283,6 +295,37 @@ def compare_cases(before, after, min_runs):
     return cases
 
 
+def evidence(rows: list[dict], shas: dict[str, str], comparison: str | None, results: Path) -> dict:
+    """Where the verdict's runs live: one entry per result row of either side, in ledger order.
+    A kept root (a failing run, or any run under --keep) holds that run's traces.jsonl."""
+    runs = []
+    for row in rows:
+        for side, sha in shas.items():
+            if selected(row, sha, comparison):
+                root = row.get("root")
+                runs.append({"side": side, "split": row["split"], "case": str(row["case"]),
+                             "repeat": row.get("repeat"), "ts": row.get("ts"), "pass": row.get("pass") is True,
+                             "root": root, "traces": str(Path(root) / "traces.jsonl") if root else None})
+                break
+    return {"results": str(results), "runs": runs}
+
+
+def archive_patch(harness: Path, before: str, after: str, archive: Path, finding: str,
+                  comparison: str | None) -> dict:
+    """Write the candidate's commits as a patch; {path, sha256}, or {error} when git cannot."""
+    r = subprocess.run(["git", "-C", str(harness), "format-patch", "--stdout", f"{before}..{after}"],
+                       capture_output=True)
+    if r.returncode != 0 or not r.stdout:
+        why = r.stderr.decode(errors="replace").strip() or f"no commits in {before}..{after}"
+        return {"path": None, "error": why.splitlines()[-1]}
+    name = "-".join(x for x in (re.sub(r"[^A-Za-z0-9._-]+", "_", finding)[:80], after[:12],
+                                 (comparison or "")[:8]) if x) + ".patch"
+    archive.mkdir(parents=True, exist_ok=True)
+    path = archive / name
+    path.write_bytes(r.stdout)
+    return {"path": str(path), "sha256": hashlib.sha256(r.stdout).hexdigest()}
+
+
 def append_row(path: Path, row: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
@@ -302,6 +345,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--decisions", type=Path, default=state_path("AUTOCODER_EVAL_DECISIONS", "eval-decisions.jsonl"))
     p.add_argument("--min-runs", type=int, default=2, help="runs each case needs on each sha (default 2)")
     p.add_argument("--json", action="store_true", help="print the decision row instead of the verdict line")
+    p.add_argument("--harness", type=Path, default=None,
+                   help="git checkout holding both shas; a reject archives the candidate's patch from it")
+    p.add_argument("--archive", type=Path, default=state_path("AUTOCODER_EVAL_ARCHIVE", "eval-rejected"),
+                   help="directory for rejected candidates' patches")
     args = p.parse_args(argv)
     if args.min_runs < 1:
         p.error("--min-runs must be at least 1")
@@ -345,7 +392,18 @@ def main(argv: list[str] | None = None) -> int:
         "cases": cases, "protected_regressions": protected,
         "tool_calls": calls,
         "decision": decision, "accepted": decision == "accept", "reason": reason,
+        "candidate": {"sha": args.after, "patch": None},
+        "evidence": evidence(rows, {"before": args.before, "after": args.after}, args.comparison, args.results),
     }
+    if decision == "reject":
+        if args.harness is None:
+            print("eval-decide: no --harness, so the rejected candidate's patch is not archived", file=sys.stderr)
+        else:
+            row["candidate"]["patch"] = archive_patch(args.harness, args.before, args.after, args.archive,
+                                                      args.finding, args.comparison)
+            if row["candidate"]["patch"].get("error"):
+                print(f"eval-decide: could not archive the candidate's patch: {row['candidate']['patch']['error']}",
+                      file=sys.stderr)
     append_row(args.decisions, row)
     print(json.dumps(row, indent=2) if args.json else ("accept" if decision == "accept" else f"{decision} {reason}"))
     return EXIT[decision]
