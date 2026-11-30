@@ -8,8 +8,10 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 # parked issue, never re-queued a dead merge job's issue, and pruned tip refs a
 # parked issue still needed. The file backend lists only its open/ bucket, so an
 # issue it keeps in working/ is missed the same way. `issue_list_open_labelled`
-# lists every state and keeps the open rows. Both backends run for real here: the GitHub one against a stubbed
-# `gh` that honours --state and --label, the file one in a throwaway repo.
+# lists every state and keeps the open rows.
+#
+# Both backends run for real here: the GitHub one against a stubbed `gh` that
+# honours --state and --label, the file one in a throwaway repo.
 
 PASS=0; FAIL=0
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/../plugins/autocoder/scripts" && pwd)"
