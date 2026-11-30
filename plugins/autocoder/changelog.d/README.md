@@ -11,8 +11,9 @@ headings with the entries under them:
 ```
 
 The file must start with a section heading. Sections: `Added`, `Changed`,
-`Deprecated`, `Removed`, `Fixed`, `Security`. A fragment may use several. Because every branch adds its own file, parallel
-branches no longer conflict on the changelog.
+`Deprecated`, `Removed`, `Fixed`, `Security`. A fragment may use several.
+Because every branch adds its own file, parallel branches no longer conflict on
+the changelog.
 
 The release step folds the fragments into `CHANGELOG.md` and deletes them:
 `python3 scripts/fold-changelog.py --release <version>` (Version Management in

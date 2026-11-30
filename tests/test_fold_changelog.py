@@ -160,3 +160,18 @@ def test_release_with_nothing_to_release_fails(tmp_path):
     p = plugin(tmp_path, {}, changelog=empty)
     r = run("--plugin-dir", str(p), "--release", "1.1.0")
     assert r.returncode == 1 and "nothing to release" in r.stderr
+
+
+def test_a_longer_fence_holds_a_shorter_one(tmp_path):
+    fence = "````markdown\n```\n### Fixed\n```\n````"
+    p = plugin(tmp_path, {"8.md": f"### Added\n\n- Nested (#8):\n\n{fence}\n"})
+    r = run("--plugin-dir", str(p))
+    assert r.returncode == 0, r.stderr
+    assert f"- Nested (#8):\n\n{fence}\n\n### Fixed\n\n- Existing fix (#1)." in (p / "CHANGELOG.md").read_text()
+
+
+def test_an_unclosed_fence_fails_and_changes_nothing(tmp_path):
+    p = plugin(tmp_path, {"9.md": "### Added\n\n- Open (#9):\n\n```\n### Fixed\n"})
+    r = run("--plugin-dir", str(p))
+    assert r.returncode == 1 and "unclosed code fence" in r.stderr
+    assert (p / "CHANGELOG.md").read_text() == BASE

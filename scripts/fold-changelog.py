@@ -49,28 +49,36 @@ def fragments(directory: Path) -> list[Path]:
     return sorted((p for p in directory.glob("*.md") if p.name != "README.md"), key=fragment_key)
 
 
-FENCE = re.compile(r"\s*(```|~~~)")
+FENCE = re.compile(r"\s*(`{3,}|~{3,})(.*)$")
 
 
-def outside_fences(lines: list[str]):
-    """Yield (line, is_markdown_structure): False for lines inside a fenced code block."""
+def outside_fences(lines: list[str], source: str):
+    """Yield (line, is_markdown_structure): False for lines inside a fenced code block.
+
+    A fence closes only on a run of the same character at least as long as the one that
+    opened it, with nothing after it, so a ``` line inside a ```` block stays content.
+    An unclosed fence is an error: it would swallow every heading after it.
+    """
     fence = None
     for line in lines:
         m = FENCE.match(line)
-        if m and fence is None:
+        if fence is None and m:
             fence = m.group(1)
             yield line, False
-        elif m and line.strip().startswith(fence):
+        elif fence is not None and m and m.group(1)[0] == fence[0] \
+                and len(m.group(1)) >= len(fence) and not m.group(2).strip():
             fence = None
             yield line, False
         else:
             yield line, fence is None
+    if fence is not None:
+        raise FoldError(f"{source}: unclosed code fence ({fence})")
 
 
 def parse_sections(lines: list[str], source: str) -> list[tuple[str, list[str]]]:
     """Split `### Heading` blocks; text before the first heading is an error."""
     sections: list[tuple[str, list[str]]] = []
-    for line, structural in outside_fences(lines):
+    for line, structural in outside_fences(lines, source):
         m = re.match(r"###\s+(.+?)\s*$", line) if structural else None
         if m:
             sections.append((m.group(1), []))
@@ -98,7 +106,7 @@ def fold(changelog: str, frags: list[tuple[str, str]], release: str | None = Non
         start = lines.index(UNRELEASED)
     except ValueError:
         raise FoldError(f"CHANGELOG.md has no '{UNRELEASED}' heading") from None
-    rest = list(outside_fences(lines[start + 1:]))
+    rest = list(outside_fences(lines[start + 1:], "CHANGELOG.md"))
     end = next((start + 1 + i for i, (line, structural) in enumerate(rest)
                 if structural and line.startswith("## ")), len(lines))
 
@@ -156,8 +164,13 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write(result)
         return 0
     tmp = changelog.with_name(changelog.name + ".fold-tmp")
-    tmp.write_text(result)
-    os.replace(tmp, changelog)  # all or nothing: a crash never leaves a half-written changelog
+    try:
+        tmp.write_text(result)
+        os.replace(tmp, changelog)  # all or nothing: a crash never leaves a half-written changelog
+    except OSError as e:
+        tmp.unlink(missing_ok=True)
+        print(f"fold-changelog: could not write {changelog}: {e}", file=sys.stderr)
+        return 1
     stuck = []
     for p in paths:
         try:
