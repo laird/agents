@@ -39,11 +39,13 @@ once (Version Management in `docs/maintaining.md`).
 
 - Dependency checks fail closed (#462). An issue whose own record cannot be read
   is not free to start (`issue_unmet_dependencies`, used by `claim-issue.sh`);
-  a GitHub blocked-by scan that fails (a rate limit, an outage) leaves every
-  open issue waiting, "waits on GitHub blocked-by (unreadable)", instead of
-  dropping every native blocker. A server without issue dependencies still
-  reads as no blockers. A failed final pass of the queue filter lists no issue
-  as ready instead of every one.
+  a GitHub blocked-by scan that fails (a rate limit, an outage, a failed
+  `gh repo view`, a page with errors) fails the open-issue listing (exit 1,
+  nothing listed) instead of dropping every native blocker, so a claim finds
+  no work and the test-failure dedupe errors instead of filing a duplicate. A
+  server without issue dependencies still reads as no blockers. A failed final
+  pass of the queue filter fails the listing the same way, where it listed
+  every issue as ready. `issue_unmet_dependencies` joins its list with ", ".
 
 - The merge train lists a READY whose dependency is still open (#458). It used
   to vanish: `issue_list --state open` is the claimable queue, which drops

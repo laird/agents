@@ -74,7 +74,7 @@ WAITS=$(run_err "issue_list --state open")
 case "$WAITS" in *"#13 waits on #11, #12"*) ok "waiting issues are reported on stderr" ;; *) bad "stderr names #13's dependencies — got: $WAITS" ;; esac
 
 OUT=$(run "issue_unmet_dependencies 13; echo rc=\$?")
-check "unmet dependencies of #13" "$OUT" "#11 #12
+check "unmet dependencies of #13" "$OUT" "#11, #12
 rc=1"
 OUT=$(run "issue_unmet_dependencies 11; echo rc=\$?")
 check "#11's only dependency is closed" "$OUT" "rc=0"
@@ -163,8 +163,13 @@ NODEPS
 NATIVE=$(bash -c "source '$TMP/no-deps-gh.sh'; source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_repo() { echo acme/shop; }; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
 check "a server without issue dependencies has no blockers" "$NATIVE" "{}
 rc=0"
-NATIVE=$(bash -c "gh() { return 1; }; source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_repo() { return 1; }; _ideps_gh_blockers")
-check "no origin or no gh: nothing to ask, no blockers" "$NATIVE" "{}"
+mkdir -p "$TMP/noorigin" && git -C "$TMP/noorigin" init -q
+NATIVE=$(cd "$TMP/noorigin" && bash -c "gh() { return 1; }; source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers")
+check "no origin: nothing to ask, no blockers" "$NATIVE" "{}"
+# A page with data AND errors (a field-level error nulls that node's blockedBy) is a failed scan, not "unblocked".
+NATIVE=$(bash -c "gh() { echo '{\"data\":{\"repository\":{\"issues\":{\"nodes\":[{\"number\":5,\"blockedBy\":null}]}}},\"errors\":[{\"message\":\"timeout\"}]}'; return 1; }
+  source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_repo() { echo acme/shop; }; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
+check "a page with errors beside its data fails the scan" "$NATIVE" "rc=1"
 
 # #380: a dependency the tracker could not READ (a rate limit, an outage) is unmet and said so; a clean
 # "no such issue" (#16's typo above) still counts as met. The stub backend proxies every call to the real
@@ -204,11 +209,12 @@ cat > "$TMP/ghbin/gh" <<GH
 #!/bin/bash
 echo "\$*" >> "$TMP/gh-batch-calls"
 case "\$1 \$2" in
-  "repo view") echo 'acme/shop' ;;
+  "repo view") [ -f "$TMP/gh-repoview-fail" ] && { echo 'GraphQL: API rate limit exceeded' >&2; exit 1; }; echo 'acme/shop' ;;
   "issue view") python3 "$SCRIPT_DIR/issues-file.py" get "\$3" ;;
   "api graphql")
     query=\$(printf '%s\n' "\$@" | sed -n '/^query=/,\$p' | sed '1s/^query=//')
-    [ -f "$TMP/gh-outage" ] && { echo '{"errors":[{"message":"API rate limit exceeded"}]}'; exit 1; }
+    # gh-outage: the batched dependency read fails (the blocked-by scan has its own flag below).
+    [ -f "$TMP/gh-outage" ] && case "\$query" in *blockedBy*) ;; *) echo '{"errors":[{"message":"API rate limit exceeded"}]}'; exit 1 ;; esac
     # gh-blockers-outage: only the blocked-by scan fails (#462).
     [ -f "$TMP/gh-blockers-outage" ] && case "\$query" in *blockedBy*) echo '{"errors":[{"message":"Something went wrong"}]}'; exit 1 ;; esac
     # gh-outage-second-chunk: the request carrying alias i300 (the second chunk of a 101-number batch) fails alone.
@@ -290,19 +296,26 @@ check "a failed second chunk gates the issue" "$BIG2" "[]"
 grep -q "#300 could not be read" "$TMP/gh-batch-err" && ok "the failed chunk's numbers are named" || bad "chunk stderr: $(cat "$TMP/gh-batch-err")"
 grep -q "#200 could not be read" "$TMP/gh-batch-err" && bad "the answered chunk was marked unreadable too" || ok "the answered chunk keeps its answers"
 rm -f "$TMP/gh-outage-second-chunk"
-# #462: a failed blocked-by scan leaves every open issue waiting, said once per issue, and names no cycle.
+# #462: a failed blocked-by scan fails the open listing (rc 1, nothing listed): a claim finds no work,
+# and a lookup that checks the exit (the test-failure dedupe) errors instead of reading "none open".
 touch "$TMP/gh-blockers-outage"
-NB=$(run_gh "issue_list --state open | jq -c 'length'")
-check "a failed blocked-by scan leaves no open issue ready" "$NB" "0"
-grep -q "#301 waits on GitHub blocked-by (unreadable)" "$TMP/gh-batch-err" && ok "the waiting line names the unread scan" || bad "blockers stderr: $(cat "$TMP/gh-batch-err")"
+NB=$(run_gh "out=\$(issue_list --state open); echo rc=\$? n=\${#out}")
+check "a failed blocked-by scan fails the open listing and lists nothing" "$NB" "rc=1 n=0"
 grep -q "blocked-by relationships could not be read" "$TMP/gh-batch-err" && ok "the failed scan is said" || bad "blockers stderr: $(cat "$TMP/gh-batch-err")"
-grep -q "cycle:.*blocked-by" "$TMP/gh-batch-err" && bad "the unread scan entered the cycle graph: $(grep cycle "$TMP/gh-batch-err")" || ok "the unread scan names no cycle"
+NB=$(run_gh "issue_any_claimable; echo rc=\$?")
+NB_LIST=$(run_gh "issue_list --state open | jq -c 'length'")
+check "a claim reading the failed listing finds no issue" "${NB_LIST:-empty}" "empty"
 UNB=$(run_gh "issue_unmet_dependencies 11; echo rc=\$?")
 check "explicit dispatch waits on a failed blocked-by scan" "$UNB" "GitHub blocked-by (unreadable)
 rc=1"
 rm -f "$TMP/gh-blockers-outage"
 UNB=$(run_gh "issue_unmet_dependencies 11; echo rc=\$?")
 check "with the scan answered, the same issue is free" "$UNB" "rc=0"
+# A failed `gh repo view` (itself GraphQL, so rate-limited with the rest) is a failed scan, not "no origin".
+touch "$TMP/gh-repoview-fail"
+RV=$(run_gh "_IDEPS_GH_REPO=''; _ideps_gh_blockers; echo rc=\$?")
+check "a failed repo view fails the blocked-by scan (#462)" "$RV" "rc=1"
+rm -f "$TMP/gh-repoview-fail"
 
 [ -f "$TMP/gh-was-called" ] && bad "gh was invoked: $(cat "$TMP/gh-was-called")"
 

@@ -85,7 +85,9 @@ issue_list() {
   if _ifns_is_open_list "$@"; then
     local out
     out=$("$_ifns_BACKEND_BIN" list "$@") || return $?
-    printf '%s' "$out" | _ideps_filter | _ifns_drop_decomposed
+    # A dependency filter that could not decide fails the listing (#462), never lists all or none.
+    out=$(printf '%s' "$out" | _ideps_filter) || return 1
+    printf '%s' "$out" | _ifns_drop_decomposed
   else
     "$_ifns_BACKEND_BIN" list "$@"
   fi
