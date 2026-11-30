@@ -41,6 +41,11 @@ herdr_socket_start
 export AUTOCODER_REBOOT_PANE_WAIT=0
 export AUTOCODER_REBOOT_STATE_DIR="$T/state" AUTOCODER_BOOT_ID_FILE="$T/boot_id"
 unset AUTOCODER_REBOOT_RECOVER AUTOCODER_AGENT HERDR_PANE_ID
+# The shim also searches Grok's plugin dir under the caller's HOME (#463): an
+# operator with autocoder installed for Grok would otherwise run that real
+# reboot-recover.sh in the fallback case instead of the fake one.
+mkdir -p "$T/no-grok-plugins"
+export AUTOCODER_GROK_PLUGINS="$T/no-grok-plugins"
 STAMP="$T/state/last-boot-id"
 mkdir -p "$T/bin"
 
