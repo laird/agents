@@ -118,6 +118,11 @@ assert_contains "aggregate comment says a session reported no cost" \
   '| Cost | $1.50 (1 of 2 sessions reported no cost) |' "$(python3 "$PY" --log-dir "$NC" --markdown 905 2>&1)"
 assert_contains "session comment says the cost was not reported" \
   '| Cost | not reported |' "$(python3 "$PY" --session "$NC/worker-555-fix-905-100000.jsonl" --markdown 2>&1)"
+NC2="$LOGS/nocost-only"; mkdir -p "$NC2"; cp "$NC/worker-555-fix-905-100000.jsonl" "$NC2/"
+assert_contains "table says not reported, not \$0.00, when no session reported a cost" \
+  'not rep.*' "$(python3 "$PY" --log-dir "$NC2" 2>&1)"
+assert_not_contains "table prints no \$0.00 for an issue with no reported cost" \
+  '$    0.00' "$(python3 "$PY" --log-dir "$NC2" 2>&1 | grep '^ *905 ')"
 assert_contains "table flags the issue whose total leaves a session out" \
   'reported no cost; the totals leave them out' "$(python3 "$PY" --log-dir "$NC" 2>&1)"
 

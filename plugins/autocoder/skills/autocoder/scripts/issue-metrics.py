@@ -59,6 +59,7 @@ REVIEW OUTCOMES (--reviews):
 import argparse
 import datetime as dt
 import json
+import math
 import os
 import re
 import subprocess
@@ -90,7 +91,7 @@ def new_agg():
 
 def cost_of(value):
     """A reported cost as a float, or None when the result carries none (#470)."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value or value < 0:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         return None
     return float(value)
 
@@ -447,10 +448,12 @@ def main():
         a = data[issue]
         tc += a["cost_usd"]
         missing += a["cost_missing"]
+        unreported = a["sessions"] and a["cost_missing"] == a["sessions"]
+        cost = f"{'not rep.':>9}" if unreported else f"${a['cost_usd']:>8,.2f}"
         tt += a["duration_ms"]
         print(f"{issue:>7} {a['sessions']:>5} {a['in_flight']:>4} "
               f"{hms(a['duration_ms']):>9} {a['num_turns']:>7,} "
-              f"${a['cost_usd']:>8,.2f}{'*' if a['cost_missing'] else ' '}{a['output_tokens']:>10,} "
+              f"{cost}{'*' if a['cost_missing'] else ' '}{a['output_tokens']:>10,} "
               f"{a['cache_read']:>12,}"
               + (f"  {review_summary(a['review'])}" if args.reviews else ""))
     print(f"{'TOTAL':>7} {'':>5} {'':>4} {hms(tt):>9} {'':>7} ${tc:>8,.2f}{'*' if missing else ''}")

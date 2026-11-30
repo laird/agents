@@ -211,6 +211,19 @@ def test_session_counts_errors_per_tool(traces):
         "Bash": {"calls": 5, "errors": 4}, "Edit": {"calls": 1, "errors": 0}, "Read": {"calls": 6, "errors": 0}}}
 
 
+def test_finished_session_without_a_cost_reports_none_not_zero(tmp_path):
+    """#470: a result with no total_cost_usd has no cost; read_session used to make it 0.0."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("trace_build_cost", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod  # its dataclasses look the module up by name
+    spec.loader.exec_module(mod)
+    path = tmp_path / "worker-1-fix-9-090000.jsonl"
+    path.write_text('{"type":"result","is_error":false,"duration_ms":1000,"num_turns":2}\n')
+    s = mod.session_of(path)
+    assert (s["num_turns"], s["cost_usd"], s["is_error"]) == (2, None, False)
+
+
 def test_in_flight_session_reports_tools_so_far(traces):
     s = traces[a(13)]["session"]
     assert (s["num_turns"], s["duration_ms"], s["cost_usd"], s["is_error"]) == (None, None, None, None)

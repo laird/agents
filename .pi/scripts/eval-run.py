@@ -29,11 +29,12 @@ BACKENDS: case.json's `backend` is `file` (the default) or `fake-github`. The fi
 
 RESULTS: one JSON line per run appended to --results (default ${AUTOCODER_EVAL_RESULTS:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-results.jsonl}). harness.sha is
-  AUTOCODER_HARNESS_SHA, else this script directory's git HEAD, else null. The row is graded on the
-  issue's last attempt, but cost_usd, tokens and tool_calls total every attempt's worker session
-  (#470). cost_usd is the sessions' total_cost_usd, null when a session wrote no result (#437) or no
-  figure. tokens is their usage {input, output, cache_read, cache_write, total}, null when none
-  reported any, and a count a session did not report is null, never 0 (#441). The summary adds `cost`, per split: the totals of
+  AUTOCODER_HARNESS_SHA, else this script directory's git HEAD, else null. The row is graded on
+  the issue's last attempt, but cost_usd, tokens and tool_calls total the worker sessions joined
+  to any of its attempts (#470); an attempt with no joined session adds nothing. cost_usd is the
+  sessions' total_cost_usd, null when a session wrote no result (#437) or no figure. tokens is
+  their usage {input, output, cache_read, cache_write, total}, null when none reported any, and a
+  count a session did not report is null, never 0 (#441). The summary adds `cost`, per split: the totals of
   cost_usd, tokens, tool_calls and elapsed seconds, each with how many runs were measured and how
   many were not (eval-cost.py); the table prints them as `split <name> spent:`. With --comparison the
   row also carries that id plus the case-manifest fingerprint, the grader fingerprint (the --spec
@@ -159,7 +160,9 @@ def summed(values: list):
 def spent_over(traces: list[dict]) -> dict:
     """cost_usd, tokens and tool_calls over every attempt that has a worker session (#470), each
     transcript counted once. A trace carries only its own attempt's session, so the last attempt
-    alone undercounts a run that took several. A figure some session did not report is None."""
+    alone undercounts a run that took several. An attempt with no joined session (its transcript
+    went to a neighbouring attempt, or was never written) adds nothing. A figure some session did
+    not report is None."""
     seen, sessions = set(), []
     for t in traces:
         path = (t.get("session") or {}).get("path")
