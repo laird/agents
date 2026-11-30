@@ -287,6 +287,9 @@ detail "the script's exit and message come back"    '.detail.exit == 1 and .deta
 run 0 true "stop-swarm"                              -- stop-swarm --repo "$REPO"
 has    "stop-parallel-agents runs in the repo with the manifest's mux" "stop --mux|tmux cwd=$REPO"
 detail "it reports the swarm stopped"                '.detail.stopped == true and .detail.mux == "tmux"'
+detail "it marks the manifest stopped (#457)"        '.detail.manifests_stopped == ["claude-repo"]'
+jq -e '.state == "stopped" and (.workers | length) > 0' "$SW/claude-repo.json" >/dev/null \
+  && ok "the stopped manifest keeps its workers" || bad "manifest after stop: $(cat "$SW/claude-repo.json")"
 touch "$STUB/stop-none"
 run 0 true "stop-swarm with nothing running"         -- stop-swarm --repo "$REPO" --mux herdr
 detail "nothing running is ok, stopped false"        '.detail.stopped == false and .detail.mux == "herdr"'
@@ -298,11 +301,17 @@ detail "the session the script cannot stop is closed by name" '.detail.stopped a
 has    "it is killed by exact name"                  "tmux kill-session|-t|=codex-repo"
 [ ! -e "$STUB/alive-claude-repo" ] && ok "the claude session is left to the script" || bad "claude session still alive"
 touch "$STUB/alive-codex-repo"
+jq '.state = "running"' "$SW/codex-repo.json" > "$SW/codex-repo.json.tmp" && mv "$SW/codex-repo.json.tmp" "$SW/codex-repo.json"
 run 0 true "stop-swarm --mux herdr"                  -- stop-swarm --repo "$REPO" --mux herdr
-detail "it leaves tmux sessions alone"               '.detail.sessions_closed == []'
+detail "it leaves tmux sessions alone"               '.detail.sessions_closed == [] and .detail.manifests_stopped == []'
+jq -e '.state == "running"' "$SW/codex-repo.json" >/dev/null \
+  && ok "a tmux swarm's manifest is not marked stopped by a herdr stop" || bad "codex manifest: $(cat "$SW/codex-repo.json")"
 [ -e "$STUB/alive-codex-repo" ] && ok "the tmux codex session survives a herdr stop" || bad "tmux session killed by a herdr stop"
 rm -f "$SW/codex-repo.json" "$STUB/alive-codex-repo"; touch "$STUB/stop-fail"
+jq '.state = "running"' "$SW/claude-repo.json" > "$SW/claude-repo.json.tmp" && mv "$SW/claude-repo.json.tmp" "$SW/claude-repo.json"
 run 1 false "stop-parallel-agents failing"           -- stop-swarm --repo "$REPO"
+jq -e '.state == "running"' "$SW/claude-repo.json" >/dev/null \
+  && ok "a failed stop does not mark the manifest stopped" || bad "manifest after a failed stop: $(cat "$SW/claude-repo.json")"
 rm -f "$STUB/stop-fail"
 rm -f "$SW"/*.json
 run 0 true "stop-swarm with no manifest lets the script pick the mux" -- stop-swarm --repo "$REPO"

@@ -136,6 +136,10 @@ OUT=$(run "$T/herdrbin")
 has "paused swarm reported" "$T/beta: paused (manifest); skipped" "$OUT"
 hasnt "paused swarm not started" "beta" "$(cat "$HERDR_DIR/sentinel")"
 [ ! -e "$T/beta/.autocoder/wake" ] && pass "paused swarm gets no wake file" || fail "wake file written for a paused swarm"
+manifest beta stopped
+OUT=$(run "$T/herdrbin")
+has "a stopped swarm is skipped like a paused one (#457)" "$T/beta: paused (manifest); skipped" "$OUT"
+[ ! -e "$T/beta/.autocoder/wake" ] && pass "stopped swarm gets no wake file" || fail "wake file written for a stopped swarm"
 manifest beta running
 OUT=$(run "$T/herdrbin")
 has "running manifest is not skipped" "SENTINEL --once --project $T/beta" "$(cat "$HERDR_DIR/sentinel")"

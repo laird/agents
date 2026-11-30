@@ -18,7 +18,8 @@
 #   remove-worker <N> [<N>...] [--repo R] [--session S] [--remove-worktree]
 #       remove-worker.sh for those worker numbers.
 #   stop-swarm [--repo R] [--mux M]
-#       stop-parallel-agents.sh for the repo.
+#       stop-parallel-agents.sh for the repo, then marks each stopped swarm's
+#       manifest `stopped` (resume, in ctl-resume.sh, starts it again).
 #
 # start and add-worker then read the new panes and report any trust or consent
 # prompt the agent is waiting on, in detail.prompts. They never answer one: that is
@@ -427,12 +428,27 @@ ctl_verb_stop_swarm() {
     done
     shopt -u nullglob
   fi
+  # A deliberate stop is kept in each stopped swarm's manifest (#457): the idle
+  # sentinel and reboot recovery leave a `stopped` swarm alone, and `resume` starts
+  # it again from the topology the manifest still holds.
+  local marked=()
+  if [ "$_S_RC" -eq 0 ] && [ "${#left[@]}" -eq 0 ]; then
+    shopt -s nullglob
+    for f in "$_S_ROOT/$SWARM_STATE_DIR"/*.json; do
+      [ -z "$mux" ] || [ "$(jq -r '.mux // ""' "$f" 2>/dev/null)" = "$mux" ] || continue
+      jq -e 'type == "object"' "$f" >/dev/null 2>&1 || continue
+      manifest_set_state "$f" stopped && marked+=("$(basename "$f" .json)")
+    done
+    shopt -u nullglob
+  fi
   local detail
   detail=$(jq -cn --arg repo "$_S_ROOT" --arg mux "$mux" --argjson stopped "$stopped" --argjson rc "$_S_RC" --arg out "$_S_LAST" \
     --argjson killed "$(printf '%s\n' "${killed[@]+"${killed[@]}"}" | jq -R . | jq -cs 'map(select(. != ""))')" \
     --argjson left "$(printf '%s\n' "${left[@]+"${left[@]}"}" | jq -R . | jq -cs 'map(select(. != ""))')" \
+    --argjson marked "$(printf '%s\n' "${marked[@]+"${marked[@]}"}" | jq -R . | jq -cs 'map(select(. != ""))')" \
     '{repo: $repo, mux: (if $mux == "" then null else $mux end), stopped: $stopped,
-      sessions_closed: $killed, sessions_still_running: $left, exit: $rc, output: $out}')
+      sessions_closed: $killed, sessions_still_running: $left, manifests_stopped: $marked,
+      exit: $rc, output: $out}')
   if [ "$_S_RC" -ne 0 ] || [ "${#left[@]}" -gt 0 ]; then ctl_fail "$_S_ROOT" "$detail" --json; return; fi
   ctl_ok "$_S_ROOT" "$detail" --json
 }

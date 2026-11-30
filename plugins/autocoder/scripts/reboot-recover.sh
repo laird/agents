@@ -15,7 +15,7 @@
 #    --project (repeatable) and from the working directories of herdr's agent
 #    panes and workspaces; each is resolved to its main checkout. A swarm whose
 #    every manifest (.autocoder/swarm/*.json) says "paused" (the sentinel's
-#    step-down, #218) is skipped.
+#    step-down, #218) or "stopped" (autocoder-ctl stop-swarm, #457) is skipped.
 # 2. For each swarm, exactly one manager:
 #    - restored herdr agent panes in the repo root → pick the manager and
 #      prompt only it with the sentinel's wake prompt (manager-resume
@@ -447,13 +447,17 @@ swarm_worktrees() {
   done
 }
 
-# swarm_paused <root>: true when manifests exist and every one says paused.
+# swarm_paused <root>: true when manifests exist and every one says paused, or
+# stopped (autocoder-ctl stop-swarm, #457: a deliberate stop outlasts a reboot).
 swarm_paused() {
   local f any=false
   for f in "$1"/.autocoder/swarm/*.json; do
     [ -f "$f" ] || continue
     any=true
-    [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state",""))' "$f" 2>/dev/null)" = paused ] || return 1
+    case "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state",""))' "$f" 2>/dev/null)" in
+      paused|stopped) ;;
+      *) return 1 ;;
+    esac
   done
   [ "$any" = true ]
 }

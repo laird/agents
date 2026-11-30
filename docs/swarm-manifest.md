@@ -31,6 +31,7 @@ covers what is written today; the code is in
 | `start-workers.sh` | starting paused workers | worker `state`: `starting`, then `started` or `failed` |
 | `restart-worker.sh` | restarting a worker | worker `state: paused` |
 | `remove-worker.sh` | removing workers | deletes worker entries |
+| `autocoder-ctl.sh stop-swarm` / `resume` | a deliberate stop, and starting the swarm again (#457) | `stop-swarm` sets `state: stopped` and keeps every entry; `resume` sets `resuming`, then each worker it starts to `started` with its new pane, then `running` (or `partial` if something failed) |
 | `idle-sentinel.sh` | manager verified dead, wedged, stepped down, found, or respawned | clears `manager` to `null`; refreshes its `pid`; writes a new manager entry after a respawn; sets `state: paused` on step-down; creates a minimal manifest if it must wake a manager and none exists |
 
 ## The lock
@@ -161,12 +162,16 @@ is never added as a worker unless a session is given explicitly.
 | `running` | A manager or at least one worker has registered or been started live, and the manager has not stepped down since. |
 | `partial` | Some worker is `started`, `starting` or `failed`, but not every worker is `started` (recomputed from the worker states whenever `start-workers.sh`, `restart-worker.sh` or `remove-worker.sh` changes them). |
 | `paused` | Launched without starting the manager agent (paused launch) and nothing has registered since, or the manager stepped down (the sentinel saw `.autocoder/stepped-down`). |
+| `stopped` | Stopped on purpose with `autocoder-ctl stop-swarm` (#457). The idle sentinel wakes no manager for it, whatever the reason, and reboot recovery skips it. The worker entries stay, so `autocoder-ctl resume` can start the same slots again. |
+| `resuming` | `autocoder-ctl resume` is starting it. The sentinel treats it like `running`. |
 
 Rules:
 
 - Registration sets `running` whenever it writes an entry. Recomputing from
   worker states sets `running` when every worker is `started`, even after a
   step-down.
+- Only `stop-swarm` writes `stopped`, and only `resume` (or a registration, or a
+  worker-state recompute) clears it.
 - Only a launch that does not start the manager agent, or an explicit step-down, writes `paused`.
   Recomputing from worker states never demotes a swarm to `paused`; with no
   started workers it keeps the current value.

@@ -681,6 +681,26 @@ run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
   && ok "a dead manager without a step-down is cleared but does not pause the swarm (#218)" \
   || bad "dead manager, no marker: pid=$(manifest_manager_field "$MF" pid) state=$(manifest_get "$MF" 'm.get("state")'), wanted cleared + running"
 
+# 6e. #457: a swarm stopped on purpose (autocoder-ctl stop-swarm) stays stopped:
+#     neither claimable work nor the wake file spawns a manager.
+P=$(new_project stopped file)
+SESSION="claude-$(basename "$P")"
+ISSUE_DIR_PATH="$P/.issues" python3 "$SCRIPTS/issues-file.py" create --title "work" --body "b" >/dev/null
+MF=$(write_manager_manifest "$P" "$SESSION" "$DEADPID" "1")
+manifest_set_state "$MF" stopped
+touch "$P/.autocoder/wake"
+run_sentinel "$BASEPATH" AUTOCODER_MUX=tmux AUTOCODER_AGENT=bogusagent -- --once --project "$P" >/dev/null 2>&1
+[ "$(state_get_t "$P" last_tick_result)" = "stopped" ] && [ -e "$P/.autocoder/wake" ] \
+  && [ "$(manifest_get "$MF" 'm.get("state")')" = "stopped" ] \
+  && ok "a stopped swarm gets no wake, for work or the wake file (#457)" \
+  || bad "stopped swarm: last_tick_result=$(state_get_t "$P" last_tick_result) state=$(manifest_get "$MF" 'm.get("state")'), wanted stopped"
+manifest_set_state "$MF" resuming
+run_sentinel "$BASEPATH" AUTOCODER_MUX=tmux AUTOCODER_AGENT=bogusagent -- --once --project "$P" >/dev/null 2>&1
+case "$(state_get_t "$P" last_tick_result)" in
+  wake-failed:*) ok "a resuming swarm is woken again (#457)" ;;
+  *) bad "resuming swarm: last_tick_result=$(state_get_t "$P" last_tick_result), wanted a wake attempt" ;;
+esac
+
 # ═════════════════════════════════════════════════════════════════════════════
 # 7+8(duty). Real wake on a PRIVATE tmux server: stale-counter reset, duty
 #    wake expiring ALL standing conditions, manifest identity recording, and

@@ -1831,6 +1831,16 @@ run_tick() {
   fi
   orphan_sweep
 
+  # A swarm stopped on purpose (autocoder-ctl stop-swarm, #457) stays stopped:
+  # no wake for work, a wake file or errors. `autocoder-ctl resume` marks it
+  # `resuming` before it asks this script for a manager.
+  if [ -f "$MANIFEST_PATH" ] && [ "$(manifest_get "$MANIFEST_PATH" 'm.get("state")' 2>/dev/null)" = stopped ]; then
+    TICK_RESULT="stopped"
+    state_merge "{\"consecutive_errors\": 0, \"last_tick_at\": \"$(now_iso)\", \"last_tick_result\": \"$TICK_RESULT\"}"
+    log_event "TICK result=stopped — the swarm was stopped; autocoder-ctl resume starts it again"
+    return 0
+  fi
+
   if [ "$tick_errors" -eq 0 ]; then
     evaluate_predicate
     tick_errors=$((tick_errors + PROBE_ERRORS))

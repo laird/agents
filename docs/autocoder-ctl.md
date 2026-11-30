@@ -78,6 +78,7 @@ dispatcher sources only the module of the verb being run.
 | workers | `ctl-workers.sh` | `nudge`, `stop`, `restart` | [autocoder-ctl/workers.md](autocoder-ctl/workers.md) |
 | issues | `ctl-issues.sh` | `approve`, `reject`, `request-changes`, `file` | [autocoder-ctl/issues.md](autocoder-ctl/issues.md) |
 | swarm | `ctl-swarm.sh` | `start`, `add-worker`, `remove-worker`, `stop-swarm` | [autocoder-ctl/swarm.md](autocoder-ctl/swarm.md) |
+| resume | `ctl-resume.sh` | `resume` | [autocoder-ctl/swarm.md](autocoder-ctl/swarm.md#resume) |
 | quota | `ctl-quota.sh` | `quota` | below |
 
 A verb whose module is not installed (an older or partial plugin copy) answers

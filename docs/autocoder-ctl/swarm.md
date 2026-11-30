@@ -1,7 +1,8 @@
 # autocoder-ctl: swarm verbs
 
 `start`, `add-worker`, `remove-worker` and `stop-swarm` start a swarm, change its
-size and stop it. They live in `plugins/autocoder/scripts/ctl-swarm.sh` and answer
+size and stop it; `resume` starts a stopped one again. They live in
+`plugins/autocoder/scripts/ctl-swarm.sh` (`resume` in `ctl-resume.sh`) and answer
 through the [autocoder-ctl result contract](../autocoder-ctl.md#result-contract):
 one JSON object on stdout, exit 0 done, 1 failed, 2 bad arguments.
 
@@ -157,7 +158,10 @@ Runs `stop-parallel-agents.sh` in the main worktree, which closes the repo's swa
 sessions or workspaces. Without `--mux`, the verb passes the multiplexer the
 repo's manifests agree on. If there is no manifest, or the manifests disagree, the
 script detects the multiplexer itself. Manifests are left in place, so a UI can
-still show what ran.
+still show what ran, and `resume` can start it again: when the stop succeeds, each
+stopped swarm's manifest (every one, or those on `--mux`) is marked
+`"state": "stopped"` and listed in `manifests_stopped`. A stopped swarm stays
+stopped: the idle sentinel wakes no manager for it and reboot recovery skips it.
 
 `stop-parallel-agents.sh` only knows tmux sessions named `claude-` and `gemini-`.
 So, unless `--mux` names another multiplexer, the verb then checks each tmux manifest's session by exact name and kills any
@@ -170,10 +174,76 @@ Nothing to stop is not a failure: the result is `ok` with `"stopped": false`.
 ```json
 {"ok": true, "action": "stop-swarm", "target": "/src/agents",
  "detail": {"repo": "/src/agents", "mux": "tmux", "stopped": true, "sessions_closed": [],
-            "sessions_still_running": [], "exit": 0, "output": "✅ Done"}}
+            "sessions_still_running": [], "manifests_stopped": ["claude-agents"],
+            "exit": 0, "output": "✅ Done"}}
+```
+
+## resume
+
+```bash
+autocoder-ctl.sh resume [--repo <path>] [--session <name>] [--prompt-wait S]
+```
+
+Starts a stopped swarm again from its manifest (module `ctl-resume.sh`, #457):
+the same agent, multiplexer and worker slots, each in its existing worktree. Its
+branch, its uncommitted edits and its issue claim are left as they are. Slots are
+taken from the manifest as they are, so a gap (worker 2 removed) stays a gap and
+no worktree is created.
+
+The manifest must name a known `agent` and `mux`, and every worker needs a whole
+`number` and an absolute `worktree`, with no number listed twice. Otherwise the
+verb fails (exit 1) with the `problems` and changes nothing.
+
+For each worker slot:
+
+| Slot | What happens | `status` |
+|---|---|---|
+| an agent process already runs in the worktree | nothing | `already_running` |
+| `paused` in the manifest | nothing; it stays paused | `skipped` |
+| the worktree is gone | nothing; it is not recreated | `failed` |
+| the worktree holds a `claimed` issue | the issue goes back to the worktree as a dispatch (`dispatch-issue.sh`), then `restart-worker.sh` starts the loop, whose first tick resumes it | `started` |
+| an `open` or `unknown` issue | `restart-worker.sh --prompt "/autocoder:fix N"`, so the worker resumes that issue and never claims fresh work | `started` |
+| a `closed` issue, or a branch naming none | `restart-worker.sh` with the plain loop | `started` |
+| not listed by `worktree-issue.sh` | nothing, since its claim cannot be checked | `failed` |
+
+These are the reboot-recovery rules (`worktree-issue.sh`, manager-resume Step 4b).
+Under tmux the verb first opens the session if it is gone, and a window in the
+worktree for each worker it starts. The started worker's new pane is written to
+the manifest.
+
+Then the manager: if none is alive (the manifest's `pid` with its start time, or
+a process carrying `AUTOCODER_MANAGER=<session>`), the verb creates
+`.autocoder/wake` and runs `idle-sentinel.sh --once` for the repo. The sentinel
+starts a manager only when none is alive and records it in the manifest.
+
+Afterwards the prompts on what was started are read and reported, as `start`
+does. They are never answered.
+
+**Repeats and retries.** Only one resume runs per swarm: a second one while the
+first runs fails at once (exit 1, "another resume ... is in progress"). Because
+whatever already runs is left alone, a resume of a running swarm starts nothing,
+and a retry after a partial failure starts only what is still missing. The
+manifest is `resuming` while the verb runs, then `running`, or `partial` when a
+worker or the manager failed. A failure gives exit 1 with the full `detail`.
+
+```json
+{"ok": true, "action": "resume", "target": "/src/agents",
+ "detail": {"session": "claude-agents", "manifest": "/src/agents/.autocoder/swarm/claude-agents.json",
+            "agent": "claude", "mux": "tmux", "previous_state": "stopped", "state": "running",
+            "manager": {"status": "started", "reason": null},
+            "workers": [{"number": 1, "worktree": "/src/agents-wt-1", "status": "started",
+                         "issue": 12, "issue_state": "claimed", "dispatched": true,
+                         "pane": "%7", "reason": null},
+                        {"number": 3, "worktree": "/src/agents-wt-3", "status": "already_running",
+                         "issue": null, "issue_state": null, "dispatched": false,
+                         "pane": null, "reason": null}],
+            "started": [1], "already_running": [3], "skipped": [], "failed": [],
+            "resumed": true, "retry_safe": true, "prompts": [], "prompts_pending": false}}
 ```
 
 ## Testing
 
 `tests/test_autocoder_ctl_swarm.sh` covers every verb, with the wrapped scripts,
-the agent CLI and tmux all stubbed.
+the agent CLI and tmux all stubbed. `tests/test_autocoder_ctl_resume.sh` covers
+stop then resume, an already-running swarm, sparse slots, bad manifests, a partial
+failure and its retry, and a concurrent resume.

@@ -33,18 +33,19 @@ _ctl_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Verb → module. Every verb of #192 is listed now, so a UI can tell "not installed
 # yet" (exit 3) from "no such verb" (exit 2). The modules by name, so the packager's
 # reference scan (scripts/package-plugin-scripts.py) ships them with this script:
-# ctl-core.sh, ctl-workers.sh, ctl-issues.sh, ctl-swarm.sh, ctl-quota.sh.
+# ctl-core.sh, ctl-workers.sh, ctl-issues.sh, ctl-swarm.sh, ctl-resume.sh, ctl-quota.sh.
 ctl_module_for() {
   case "$1" in
     release|status)                                  echo core ;;
     nudge|stop|restart)                              echo workers ;;
     approve|reject|request-changes|file)             echo issues ;;
     start|add-worker|remove-worker|stop-swarm)       echo swarm ;;
+    resume)                                          echo resume ;;
     quota)                                           echo quota ;;
     *) return 1 ;;
   esac
 }
-CTL_VERBS="release status nudge stop restart approve reject request-changes file start add-worker remove-worker stop-swarm quota"
+CTL_VERBS="release status nudge stop restart approve reject request-changes file start add-worker remove-worker stop-swarm resume quota"
 
 # ── Result ────────────────────────────────────────────────────────────────────
 # A verb sets the result; the dispatcher prints it once, through ctl_emit, which then
