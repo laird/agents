@@ -26,6 +26,7 @@ export AUTOCODER_TMP="$TMP/tmp"; mkdir -p "$AUTOCODER_TMP"
 export ISSUE_DIR_PATH="$TMP/issues"
 export AUTOCODER_GATE_CACHE_DIR="$TMP/gate-cache"
 export AUTOCODER_MERGE_EVENTS="$TMP/events.jsonl"
+export AUTOCODER_ISSUE_EVENTS="$TMP/issue-events.jsonl"   # this test's own: the suite's shared log has other tests' events
 export AUTOCODER_SPOT_CHECK_RATE=0
 export AUTOCODER_TRAIN_STATE="$TMP/train-state"; mkdir -p "$AUTOCODER_TRAIN_STATE"
 export AUTOCODER_TRAIN_GATE_DIRS="$TMP/gates"; mkdir -p "$TMP/gates"
