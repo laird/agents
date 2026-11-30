@@ -128,7 +128,13 @@ def test_the_repo_changelog_and_fragments_fold_cleanly():
     frags = [(str(f), f.read_text()) for f in mod.fragments(plugin_dir / "changelog.d")]
     changelog = (plugin_dir / "CHANGELOG.md").read_text()
     assert mod.fold(changelog, []) == changelog
-    mod.fold(changelog, frags, "9.9.9", "2026-01-01")  # raises on a malformed fragment
+    try:
+        mod.fold(changelog, frags, "9.9.9", "2026-01-01")  # raises on a malformed fragment
+    except mod.FoldError as e:
+        # A release commit leaves Unreleased empty and no fragments behind; that is the
+        # one FoldError a clean repo may raise here (the malformed-fragment errors say what
+        # is wrong with which file).
+        assert not frags and "nothing to release" in str(e), e
 
 
 def test_headings_inside_a_fenced_block_are_entry_text(tmp_path):
