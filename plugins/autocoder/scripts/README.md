@@ -653,6 +653,8 @@ branch), and no revert-breaker "pushed for review" park. Anything it cannot read
 label: an unreadable issue list, PR list, remote or integration branch stops the run with
 exit 1 and no changes.
 
+The integration branch is `--integration`, else `$INTEGRATION_BRANCH`, else the `### Integration Branch` section of CLAUDE.md or AGENTS.md (as `fix-config.sh` reads it), else the remote's default branch. A full page of open PRs (1000) counts as unreadable, since it may be truncated.
+
 It is a dry run by default. `--apply` comments on each issue and then removes the label.
 Only the GitHub backend has PRs to observe; other backends exit 0 without changes. Merge
 jobs are visible only on the host that launched them, so run it where the merge jobs run.

@@ -67,6 +67,18 @@ if [ "${ISSUE_SOURCE:-}" != github ]; then
   echo "reconcile-issue-labels: issue source '${ISSUE_SOURCE:-none}' has no pull requests to observe; nothing to reconcile"
   exit 0
 fi
+# The integration branch merge jobs land on: --integration, then $INTEGRATION_BRANCH, then
+# the `### Integration Branch` section fix-config.sh reads (CLAUDE.md, then AGENTS.md), then
+# the remote's default branch. Reading the wrong branch would find nothing landed and
+# strip the label from landed work.
+if [ -z "$INTEGRATION" ]; then
+  TOP=$(git rev-parse --show-toplevel 2>/dev/null) || TOP=.
+  for md in "$TOP/CLAUDE.md" "$TOP/AGENTS.md"; do
+    [ -f "$md" ] && grep -q "^### Integration Branch" "$md" || continue
+    INTEGRATION=$(sed -n "/^### Integration Branch/,/^###/{/^\`\`\`$/n;p;}" "$md" | grep -v "^#" | grep -v "^\`\`\`" | grep -v "^$" | head -1 | tr -d '[:space:]')
+    [ -n "$INTEGRATION" ] && break
+  done
+fi
 if [ -z "$INTEGRATION" ]; then
   INTEGRATION=$(git symbolic-ref --short "refs/remotes/${REMOTE}/HEAD" 2>/dev/null) && INTEGRATION="${INTEGRATION#"${REMOTE}/"}"
 fi
@@ -90,8 +102,12 @@ for r in json.load(sys.stdin):
 [ -n "$ROWS" ] || { echo "No open issue is labelled $LABEL."; exit 0; }
 
 # Issue number -> open PR number, from every open pull request.
-PRS=$("$GH" pr list --state open --limit 500 --json number,title,body,headRefName 2>/dev/null) \
+PR_LIMIT=1000
+PRS=$("$GH" pr list --state open --limit "$PR_LIMIT" --json number,title,body,headRefName 2>/dev/null) \
   || fail "cannot list open pull requests"
+# A full page may be a truncated one: an open PR past the cutoff would read as none.
+[ "$(printf '%s' "$PRS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)" -lt "$PR_LIMIT" ] \
+  || fail "the open pull request list may be truncated at $PR_LIMIT"
 PR_REFS=$(printf '%s' "$PRS" | python3 -c '
 import json, re, sys
 close = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b", re.I)
@@ -107,8 +123,10 @@ for pr in json.load(sys.stdin):
 # Landed work: tip refs on the remote, and commit subjects on the integration branch.
 TIP_REFS=$(git ls-remote "$REMOTE" "refs/autocoder/tips/${INTEGRATION}/*" 2>/dev/null) \
   || fail "cannot read tip refs from '$REMOTE'"
-git fetch -q "$REMOTE" "$INTEGRATION" 2>/dev/null || fail "cannot fetch ${REMOTE}/${INTEGRATION}"
-SUBJECTS=$(git log --format='%h %s' FETCH_HEAD 2>/dev/null) || fail "cannot read ${REMOTE}/${INTEGRATION}"
+# Fetch into a ref of our own: FETCH_HEAD is shared with any fetch running in this checkout.
+OWN_REF="refs/autocoder/reconcile/${INTEGRATION}"
+git fetch -q "$REMOTE" "+refs/heads/${INTEGRATION}:${OWN_REF}" 2>/dev/null || fail "cannot fetch ${REMOTE}/${INTEGRATION}"
+SUBJECTS=$(git log --format='%h %s' "$OWN_REF" 2>/dev/null) || fail "cannot read ${REMOTE}/${INTEGRATION}"
 
 TMP_ROOT=$(autocoder_tmp_root) || fail "cannot find the merge job state directory"
 REPO_ID=$(autocoder_repo_id "$PWD") || fail "cannot tell this repository's id"
@@ -121,7 +139,11 @@ keep_reason() {
   pr=$(printf '%s\n' "$PR_REFS" | awk -v n="$n" '$1 == n { print $2; exit }')
   [ -n "$pr" ] && { echo "open PR #${pr}"; return; }
   for base in "$TMP_ROOT/autocoder-merge-${REPO_ID}-${n}" "$TMP_ROOT/autocoder-merge-${n}"; do
-    [ -f "$base.pid" ] || continue
+    # A run.sh with no exit code is a job the sentinel may be re-running (it drops the pid first).
+    if [ ! -f "$base.pid" ]; then
+      [ -f "$base.run.sh" ] && [ ! -f "$base.exit" ] && { echo "merge job recorded with no exit code; the sentinel decides"; return; }
+      continue
+    fi
     pid=$(cat "$base.pid" 2>/dev/null)
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then echo "merge job running (pid ${pid})"; return; fi
     [ -f "$base.exit" ] || { echo "merge job ended with no recorded exit code; the sentinel decides"; return; }

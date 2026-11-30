@@ -119,6 +119,9 @@ add_issue 19 OPEN "bug,$AI" "🔀 **Pushed for review, not merged**: branch \`fe
 add_issue 20 CLOSED "bug,$AI"                  # closed: not considered
 add_issue 21 OPEN "bug,$AI"                    # only mentioned, PR for #210: removed
 add_issue 22 OPEN "bug"                        # no label: not considered
+add_issue 3 OPEN "bug,$AI"                     # tip ref is -13, not -3: removed
+add_issue 4 OPEN "bug,$AI"                     # commit is "#140:", not "#4": removed
+add_issue 23 OPEN "bug,$AI"                    # run.sh, no pid, no exit: kept
 
 cat > "$FAKE_PRS" <<'EOF'
 [{"number": 911, "title": "Some work", "body": "", "headRefName": "feature/issue-11"},
@@ -131,6 +134,7 @@ echo "$$" > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-16.pid"
 echo "$DEAD" > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-17.pid"
 echo "$DEAD" > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-18.pid"
 echo 0 > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-18.exit"
+echo true > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-23.run.sh"
 
 RUN() { bash "$S/reconcile-issue-labels.sh" --integration master "$@" 2>&1; }
 
@@ -152,6 +156,9 @@ assert_has "#14 kept for its landed commit" "#14 kept (landed on master as" "$ou
 assert_has "#15 kept while merging"         "#15 kept (labelled merging)" "$out"
 assert_has "#16 kept for a live merge job"  "#16 kept (merge job running (pid $$))" "$out"
 assert_has "#17 kept for a dead job with no exit code" "#17 kept (merge job ended with no recorded exit code" "$out"
+assert_has "#23 kept while a run.sh has no exit code" "#23 kept (merge job recorded with no exit code" "$out"
+assert_has "#3 is not matched by the -13 tip ref" "#3 -awaiting-integration" "$out"
+assert_has "#4 is not matched by the #140: commit" "#4 -awaiting-integration" "$out"
 assert_has "#19 kept when pushed for review" "#19 kept (pushed for review without a pull request)" "$out"
 assert_eq "a closed issue is not considered" "" "$(printf '%s\n' "$out" | grep '^#20 ')"
 assert_eq "an unlabelled issue is not considered" "" "$(printf '%s\n' "$out" | grep '^#22 ')"
@@ -170,19 +177,44 @@ out=$(bash "$S/reconcile-issue-labels.sh" --integration master --remote nowhere 
 assert_eq "unreadable remote exits 1" 1 "$rc"
 assert_eq "unreadable remote leaves #10 labelled" yes "$(has_label 10)"
 
+# A full page of open PRs may be truncated: nothing changes.
+python3 -c 'import json; print(json.dumps([{"number": 5000 + i, "title": "x", "body": "", "headRefName": "b%d" % i} for i in range(1000)]))' > "$TMP/many.json"
+out=$(FAKE_PRS="$TMP/many.json" RUN --apply); rc=$?
+assert_eq "a possibly truncated PR list exits 1" 1 "$rc"
+assert_has "a possibly truncated PR list says so" "may be truncated" "$out"
+assert_eq "a possibly truncated PR list leaves #10 labelled" yes "$(has_label 10)"
+
 # ── a non-GitHub backend has no PRs to observe ──
 out=$(cd "$TMP" && ISSUE_SOURCE=file bash "$S/reconcile-issue-labels.sh" --integration master 2>&1); rc=$?
 assert_eq "file backend exits 0" 0 "$rc"
 assert_has "file backend says why" "has no pull requests to observe" "$out"
 
+# ── the configured integration branch, not the remote's default ──
+# #30 landed on develop (tip ref and commit there); master is origin's default branch.
+git checkout -q -b develop
+gc commit -q --allow-empty -m "#30: landed on develop"
+git push -q origin develop
+git push -q origin "HEAD:refs/autocoder/tips/develop/$(git rev-parse HEAD)-30"
+git checkout -q master
+git remote set-head origin master >/dev/null 2>&1 || git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
+add_issue 30 OPEN "bug,$AI"
+out=$(bash "$S/reconcile-issue-labels.sh" 2>&1)
+assert_has "with no config the remote default (master) is read" "#30 -awaiting-integration" "$out"
+printf '# x\n\n### Integration Branch\n```\ndevelop\n```\n\n### Next\n' > CLAUDE.md
+out=$(bash "$S/reconcile-issue-labels.sh" 2>&1)
+assert_has "CLAUDE.md's Integration Branch is read" "#30 kept (landed as" "$out"
+out=$(INTEGRATION_BRANCH=master bash "$S/reconcile-issue-labels.sh" 2>&1)
+assert_has "INTEGRATION_BRANCH overrides CLAUDE.md" "#30 -awaiting-integration" "$out"
+rm -f CLAUDE.md "$FAKE_GH_DIR/30.json"
+
 # ── --apply ──
 out=$(RUN --apply); rc=$?
 assert_eq "--apply exits 0" 0 "$rc"
-for n in 10 18 21; do
+for n in 3 4 10 18 21; do
   assert_eq "--apply removes the label from #$n" no "$(has_label $n)"
   assert_eq "--apply comments on #$n" 1 "$(comments $n)"
 done
-for n in 11 12 13 14 15 16 17 19 20; do assert_eq "--apply keeps the label on #$n" yes "$(has_label $n)"; done
+for n in 11 12 13 14 15 16 17 19 20 23; do assert_eq "--apply keeps the label on #$n" yes "$(has_label $n)"; done
 assert_eq "--apply prints no dry-run footer" "" "$(printf '%s\n' "$out" | grep 'Dry run')"
 
 # ── consistent state: nothing to do ──
