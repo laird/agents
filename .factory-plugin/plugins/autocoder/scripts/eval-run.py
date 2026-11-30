@@ -30,8 +30,9 @@ BACKENDS: case.json's `backend` is `file` (the default) or `fake-github`. The fi
 RESULTS: one JSON line per run appended to --results (default ${AUTOCODER_EVAL_RESULTS:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-results.jsonl}). harness.sha is
   AUTOCODER_HARNESS_SHA, else this script directory's git HEAD, else null. The row is graded on
-  the issue's last attempt, but cost_usd, tokens and tool_calls total the worker sessions joined
-  to any of its attempts (#470); an attempt with no joined session adds nothing. cost_usd is the
+  the issue's last attempt, but cost_usd, tokens and tool_calls total every worker transcript in
+  the sandbox's logs/ that names the issue (#470, #472), whether or not trace-build joined it to an
+  attempt: it gives each attempt only its nearest transcript. cost_usd is the
   sessions' total_cost_usd, null when a session wrote no result (#437) or no figure. tokens is
   their usage {input, output, cache_read, cache_write, total}, null when none reported any, and a
   count a session did not report is null, never 0 (#441). The summary adds `cost`, per split: the totals of
@@ -85,6 +86,10 @@ _spec.loader.exec_module(FAKE_GH)
 _spec = importlib.util.spec_from_file_location("eval_cost", SCRIPTS / "eval-cost.py")
 COST = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(COST)
+_spec = importlib.util.spec_from_file_location("trace_build", SCRIPTS / "trace-build.py")
+TRACE = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = TRACE  # its @dataclass looks its module up while the class is built
+_spec.loader.exec_module(TRACE)
 
 DEFAULT_WORKER = 'claude -p --output-format stream-json --verbose "/autocoder:fix {issue}"'
 DEFAULT_TIMEOUT_S = 3600
@@ -135,20 +140,6 @@ def tool_calls(trace: dict) -> int | None:
     return (((trace.get("session") or {}).get("tools")) or {}).get("calls")
 
 
-def cost_usd(trace: dict) -> float | None:
-    """The worker session's reported cost; None when the session never wrote its result (#437),
-    or wrote one without a total_cost_usd (#441: a missing figure is not 0)."""
-    session = trace.get("session") or {}
-    if session.get("path"):
-        return COST.session_measures(session["path"])["cost_usd"]
-    return COST.number(session.get("cost_usd"))
-
-
-def tokens(trace: dict) -> dict | None:
-    """The worker session's token counts (#441); None when it reported none."""
-    return COST.session_measures((trace.get("session") or {}).get("path"))["tokens"]
-
-
 def summed(values: list):
     """The sum, or None when any value is None: a partial sum would read as the whole spend."""
     if not values or None in values:
@@ -157,28 +148,29 @@ def summed(values: list):
     return round(total, 6) if isinstance(total, float) else total
 
 
-def spent_over(traces: list[dict]) -> dict:
-    """cost_usd, tokens and tool_calls over every attempt that has a worker session (#470), each
-    transcript counted once. A trace carries only its own attempt's session, so the last attempt
-    alone undercounts a run that took several. An attempt with no joined session (its transcript
-    went to a neighbouring attempt, or was never written) adds nothing. A figure some session did
-    not report is None."""
-    seen, sessions = set(), []
-    for t in traces:
-        path = (t.get("session") or {}).get("path")
-        if t.get("session") and path not in seen:
-            seen.add(path)
-            sessions.append(t)
-    if not sessions:
+def transcripts_of(log_dir: Path, issue: int) -> list[Path]:
+    """Every worker transcript in the sandbox's logs/ that names the issue (#472). A sandbox holds
+    one run, so each of them is this run's spend, whichever attempt trace-build joined it to or
+    whether it joined one at all: trace-build gives an attempt only its nearest transcript, and
+    drops one outside every attempt window or on an attempt with no work rows."""
+    return TRACE.index_transcripts(log_dir).get(issue, [])
+
+
+def spent_over(paths: list[Path]) -> dict:
+    """cost_usd, tokens and tool_calls over the run's worker transcripts (#470, #472), each counted
+    once. A figure some transcript did not report is None (#441); with no transcript all three are."""
+    paths = sorted(set(paths))
+    if not paths:
         return {"cost_usd": None, "tokens": None, "tool_calls": None}
-    toks = [tokens(t) for t in sessions]
+    measures = [COST.session_measures(p) for p in paths]
+    toks = [m["tokens"] for m in measures]
     if all(x is None for x in toks):
         total_tokens = None
     else:
         total_tokens = {k: summed([(x or {}).get(k) for x in toks])
                         for k in ("input", "output", "cache_read", "cache_write", "total")}
-    return {"cost_usd": summed([cost_usd(t) for t in sessions]), "tokens": total_tokens,
-            "tool_calls": summed([tool_calls(t) for t in sessions])}
+    return {"cost_usd": summed([m["cost_usd"] for m in measures]), "tokens": total_tokens,
+            "tool_calls": summed([TRACE.count_tools(p)["calls"] for p in paths])}
 
 
 # ── One run ──────────────────────────────────────────────────────────────────
@@ -309,7 +301,7 @@ def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> 
         timed_out = run_worker(args.worker, issue, root, repo, env, args.timeout)
         traces = issue_traces(root, repo, issue, env)
         trace = traces[-1] if traces else None  # the last attempt is the one graded
-        spent = spent_over(traces)  # before a passing run's root, transcripts included, is deleted
+        spent = spent_over(transcripts_of(root / "logs", issue))  # before a passing run's root is deleted
         failed = (["timeout"] if timed_out else []) + verify(trace, case["verify"])
     passed = not failed
     if passed and not args.keep:

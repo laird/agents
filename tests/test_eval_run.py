@@ -399,33 +399,65 @@ def session_file(tmp_path, name: str, result: dict | None) -> str:
     return str(path)
 
 
-def attempt(path, calls, n):
-    return {"attempt": n, "session": {"path": path, "tools": {"calls": calls}} if path else None}
-
-
 USAGE = {"input_tokens": 100, "output_tokens": 10, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 50}
 
 
-def test_spent_totals_every_attempt_not_only_the_last(tmp_path):
-    """#470: a run that took two attempts spent both sessions' cost, tokens and tool calls."""
+def session_with_tools(tmp_path, name: str, result: dict | None, calls: int) -> Path:
+    path = Path(session_file(tmp_path, name, result))
+    tools = "".join(TOOL_CALL.format(n=n) for n in range(calls))
+    path.write_text(path.read_text().splitlines()[0] + "\n" + tools + "\n".join(path.read_text().splitlines()[1:]) + "\n")
+    return path
+
+
+def test_spent_totals_every_transcript_once(tmp_path):
+    """#470/#472: a run that wrote two sessions spent both sessions' cost, tokens and tool calls."""
     mod = load_runner()
-    first = session_file(tmp_path, "a.jsonl", {"total_cost_usd": 0.25, "usage": USAGE})
-    second = session_file(tmp_path, "b.jsonl", {"total_cost_usd": 0.5, "usage": USAGE})
-    spent = mod.spent_over([attempt(first, 4, 1), attempt(None, None, 2), attempt(second, 6, 3)])
+    first = session_with_tools(tmp_path, "a.jsonl", {"total_cost_usd": 0.25, "usage": USAGE}, 4)
+    second = session_with_tools(tmp_path, "b.jsonl", {"total_cost_usd": 0.5, "usage": USAGE}, 6)
+    spent = mod.spent_over([first, second])
     assert spent["cost_usd"] == 0.75
     assert spent["tokens"] == {"input": 200, "output": 20, "cache_read": 2000, "cache_write": 100, "total": 2320}
     assert spent["tool_calls"] == 10
-    # The same transcript joined to two attempts is counted once.
-    assert mod.spent_over([attempt(first, 4, 1), attempt(first, 4, 2)])["cost_usd"] == 0.25
+    # The same transcript named twice is counted once.
+    assert mod.spent_over([first, first])["cost_usd"] == 0.25
 
 
 def test_spent_is_null_when_any_session_lacks_the_figure(tmp_path):
     """A partial sum would read as the whole spend (#441), so one unreported figure nulls the total."""
     mod = load_runner()
-    costed = session_file(tmp_path, "a.jsonl", {"total_cost_usd": 0.25, "usage": USAGE})
-    bare = session_file(tmp_path, "b.jsonl", {"usage": {"input_tokens": 7}})
-    spent = mod.spent_over([attempt(costed, 4, 1), attempt(bare, None, 2)])
-    assert spent["cost_usd"] is None and spent["tool_calls"] is None
+    costed = session_with_tools(tmp_path, "a.jsonl", {"total_cost_usd": 0.25, "usage": USAGE}, 4)
+    bare = session_with_tools(tmp_path, "b.jsonl", {"usage": {"input_tokens": 7}}, 0)
+    spent = mod.spent_over([costed, bare])
+    assert spent["cost_usd"] is None and spent["tool_calls"] == 4
     assert spent["tokens"] == {"input": 107, "output": None, "cache_read": None, "cache_write": None, "total": None}
-    assert mod.spent_over([]) == mod.spent_over([attempt(None, None, 1)]) == \
-        {"cost_usd": None, "tokens": None, "tool_calls": None}
+    assert mod.spent_over([]) == {"cost_usd": None, "tokens": None, "tool_calls": None}
+
+
+def test_transcripts_of_takes_every_transcript_naming_the_issue(tmp_path):
+    """#472: a second transcript in one attempt window, or one outside every window, is still the run's."""
+    mod = load_runner()
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    for name in ("worker-1-fix-7-010000.jsonl", "worker-2-fix-7-010500.jsonl", "worker-3-fix-7-235959.jsonl",
+                 "worker-4-fix-8-010000.jsonl", "notes-fix-7.jsonl"):
+        (logs / name).write_text("")
+    assert [p.name for p in mod.transcripts_of(logs, 7)] == \
+        ["worker-1-fix-7-010000.jsonl", "worker-2-fix-7-010500.jsonl", "worker-3-fix-7-235959.jsonl"]
+    assert mod.transcripts_of(tmp_path / "absent", 7) == []
+
+
+# A second session inside the same attempt window: trace-build joins only one of the two.
+SECOND_SESSION = ('''cat > "$AUTOCODER_LOG_DIR/worker-99-fix-$issue-$(date +%H%M%S).jsonl" <<'JSONL'
+{"type":"system","subtype":"init","model":"model-a"}
+''' + TOOL_CALL.format(n=9) + '''{"type":"result","subtype":"success","is_error":false,"duration_ms":500,"num_turns":1,"total_cost_usd":0.02,"usage":{"input_tokens":10,"output_tokens":5,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}
+JSONL
+''')
+
+
+def test_a_second_session_in_one_attempt_is_counted(tmp_path, env):
+    """#472: the row's spend covers both sessions the worker wrote, not only the one trace-build joined."""
+    row = run_json(env, "--worker", fake(tmp_path, "two", SECOND_SESSION + LANDS), "--case", "case-b")["rows"][0]
+    assert row["pass"], row["failed"]
+    assert row["cost_usd"] == 0.03
+    assert row["tool_calls"] == 4
+    assert row["tokens"] == {"input": 130, "output": 35, "cache_read": 1000, "cache_write": 50, "total": 1215}

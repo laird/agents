@@ -559,9 +559,11 @@ repeat:
 5. One row is appended to `--results` (default
    `${AUTOCODER_EVAL_RESULTS:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-results.jsonl}`):
    `{ts, case, split, backend, repeat, pass, failed, outcome, gates, tool_calls, cost_usd, tokens,
-   duration_s, worker, harness: {sha}, root}`. `cost_usd` is the worker session's `total_cost_usd`
-   and `tokens` its usage `{input, output, cache_read, cache_write, total}` (#441). A figure the
-   session did not report is null, never 0: `cost_usd` is null with no result or no total, a
+   duration_s, worker, harness: {sha}, root}`. `cost_usd`, `tokens` and `tool_calls` total every
+   worker transcript in the sandbox's `logs/` that names the issue (#472), not only the sessions
+   trace-build joined to an attempt, which keeps one per attempt. `cost_usd` is the sessions'
+   `total_cost_usd` and `tokens` their usage `{input, output, cache_read, cache_write, total}`
+   (#441). A figure a session did not report is null, never 0: `cost_usd` is null with no result or no total, a
    token count it left out is null, `total` is null unless all four were reported, and `tokens` is
    null when none was. With `--comparison ID` the row also carries `comparison`, `manifest`
    (sha256[:16] of the selected `split/name`, `case.json`, `task.md`, `setup.sh` and `seed/`,

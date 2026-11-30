@@ -106,6 +106,10 @@ every manifest at once (Version Management in `docs/maintaining.md`).
   its tip ref, and a red run updates the open CI issue instead of filing a
   duplicate. When the parked listing fails, the sentinel's prune keeps every
   tip ref for that tick instead of deleting ones a parked issue still needs.
+- `eval-run.py` totals cost, tokens and tool calls over every worker transcript in the
+  sandbox's `logs/` that names the case's issue (#472). trace-build joins each attempt to only
+  its nearest transcript, so a worker that wrote two sessions in one attempt window, or one
+  outside every attempt window, still undercounted after #470.
 - `eval-run.py` totals cost, tokens and tool calls over the worker sessions joined to every
   attempt on the case's issue, not only the last one (#470). A trace carries only its own
   attempt's worker session, so a run that took several attempts undercounted the per-split
