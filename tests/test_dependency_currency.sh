@@ -1,0 +1,205 @@
+#!/bin/bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+# tests/test_dependency_currency.sh — dependency-currency.sh maps each ecosystem's
+# "outdated" output to finding lines: one grouped minor/patch finding per ecosystem
+# and one finding per major, with stable keys; missing tools are skipped (#487).
+# Every tool is a stub on a PATH that holds nothing else, so no real npm, cargo,
+# pip or go ever runs. Nothing touches the issue layer.
+
+PASS=0; FAIL=0
+SCRIPT="$(cd "$(dirname "$0")/.." && pwd)/plugins/autocoder/scripts/dependency-currency.sh"
+
+ok()  { echo "PASS: $1"; PASS=$((PASS + 1)); }
+bad() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+eq()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 — want '$2', got '$3'"; fi; }
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+# A PATH with only what the script itself needs, so the host's real tools stay out.
+BASE="$TMP/base"; mkdir -p "$BASE"
+for t in python3 mktemp rm head tr cat sed; do
+  p=$(command -v "$t") || { echo "FAIL: test needs $t"; exit 1; }
+  ln -s "$p" "$BASE/$t"
+done
+STUBS="$TMP/stubs"; mkdir -p "$STUBS"
+stub() {  # stub <name> <exit> <stdout file>: a tool that prints a fixture and logs its args
+  cat > "$STUBS/$1" <<EOF
+#!$(command -v bash)
+echo "\$*" >> "$TMP/calls.$1"
+[ "\$1" = --version ] && exit 0
+[ "\$1 \$2" = "outdated --version" ] && exit 0
+cat "$3"
+exit $2
+EOF
+  chmod +x "$STUBS/$1"
+}
+
+# field <jsonl> <key> <field>: one field of the finding with that key ("MISSING" if none)
+field() {
+  python3 -c '
+import json, sys
+for line in open(sys.argv[1]):
+    o = json.loads(line)
+    if o["key"] == sys.argv[2]:
+        v = o.get(sys.argv[3]); print("null" if v is None else v); break
+else:
+    print("MISSING")' "$1" "$2" "$3"
+}
+count() { grep -c . "$1" 2>/dev/null || true; }
+
+run() {  # run <project dir> <out> <err>
+  PATH="$STUBS:$BASE" "$BASH" "$SCRIPT" --dir "$1" > "$2" 2> "$3"
+}
+
+# ── fixtures ─────────────────────────────────────────────────────────────────
+cat > "$TMP/npm.json" <<'EOF'
+{
+  "lodash":  {"current": "4.17.20", "wanted": "4.17.21", "latest": "4.17.21", "location": "node_modules/lodash"},
+  "express": {"current": "4.18.2",  "wanted": "4.21.0",  "latest": "5.0.1",   "location": "node_modules/express"},
+  "chalk":   {"current": "5.2.0",   "wanted": "5.3.0",   "latest": "5.3.0",   "location": "node_modules/chalk"},
+  "left":    [{"current": "0.3.1", "latest": "0.4.0"}, {"current": "0.3.1", "latest": "0.4.0"}],
+  "gone":    {"current": "1.0.0",   "latest": "Removed"}
+}
+EOF
+cat > "$TMP/cargo.json" <<'EOF'
+{"crate_name":"app","dependencies":[{"name":"serde","project":"1.0.150","compat":"1.0.200","latest":"1.0.200","kind":"Normal"},{"name":"tokio","project":"0.2.25","compat":"0.2.25","latest":"1.38.0","kind":"Normal"},{"name":"same","project":"2.0.0","compat":"---","latest":"2.0.0","kind":"Normal"}]}
+{"crate_name":"lib","dependencies":[{"name":"serde","project":"1.0.150","compat":"1.0.200","latest":"1.0.200","kind":"Normal"}]}
+EOF
+cat > "$TMP/pip.json" <<'EOF'
+[{"name":"requests","version":"2.28.0","latest_version":"2.32.3","latest_filetype":"wheel"},
+ {"name":"Django","version":"3.2.20","latest_version":"5.0.6","latest_filetype":"wheel"}]
+EOF
+cat > "$TMP/go.json" <<'EOF'
+{"Path":"example.com/app","Main":true,"GoVersion":"1.22"}
+{"Path":"golang.org/x/text","Version":"v0.14.0","Update":{"Path":"golang.org/x/text","Version":"v0.16.0"}}
+{"Path":"github.com/pkg/errors","Version":"v0.9.1"}
+{"Path":"golang.org/x/sys","Version":"v0.1.0","Update":{"Path":"golang.org/x/sys","Version":"v0.2.0"},"Indirect":true}
+{"Path":"github.com/spf13/cobra","Version":"v1.7.0","Update":{"Path":"github.com/spf13/cobra","Version":"v1.8.1"}}
+EOF
+
+# ── 1. every ecosystem, all tools present ────────────────────────────────────
+P="$TMP/all"; mkdir -p "$P"
+echo '{}' > "$P/package.json"; echo '[package]' > "$P/Cargo.toml"
+echo 'requests' > "$P/requirements.txt"; echo 'module example.com/app' > "$P/go.mod"
+stub npm 1 "$TMP/npm.json"     # npm outdated exits 1 when something is outdated
+stub cargo 0 "$TMP/cargo.json"
+stub pip 0 "$TMP/pip.json"
+stub go 0 "$TMP/go.json"
+BEFORE=$(cd "$P" && cat package.json Cargo.toml requirements.txt go.mod | cksum)
+run "$P" "$TMP/out1" "$TMP/err1"; RC=$?
+eq "exit 0 with every tool present" 0 "$RC"
+eq "no skip lines when every tool works" "" "$(cat "$TMP/err1")"
+
+eq "npm minor/patch grouped: severity" low "$(field "$TMP/out1" outdated:npm:minor-patch severity)"
+eq "npm minor/patch grouped: update" minor "$(field "$TMP/out1" outdated:npm:minor-patch update)"
+eq "npm minor/patch grouped: kind" dependency "$(field "$TMP/out1" outdated:npm:minor-patch kind)"
+eq "npm minor/patch grouped: no package" null "$(field "$TMP/out1" outdated:npm:minor-patch package)"
+eq "npm minor/patch detail lists both, sorted" "chalk 5.2.0 -> 5.3.0; lodash 4.17.20 -> 4.17.21" \
+  "$(field "$TMP/out1" outdated:npm:minor-patch detail)"
+eq "npm major express: severity" medium "$(field "$TMP/out1" outdated:npm:express:major severity)"
+eq "npm major express: current" 4.18.2 "$(field "$TMP/out1" outdated:npm:express:major current)"
+eq "npm major express: fixed is latest" 5.0.1 "$(field "$TMP/out1" outdated:npm:express:major fixed)"
+eq "npm 0.x minor bump counts as major" major "$(field "$TMP/out1" outdated:npm:left:major update)"
+eq "npm 'Removed' latest is ignored" MISSING "$(field "$TMP/out1" outdated:npm:gone:major key)"
+
+eq "cargo minor/patch: serde once despite two members" "serde 1.0.150 -> 1.0.200" \
+  "$(field "$TMP/out1" outdated:cargo:minor-patch detail)"
+eq "cargo 0.2 -> 1.x is major" medium "$(field "$TMP/out1" outdated:cargo:tokio:major severity)"
+eq "cargo up-to-date crate is not reported" MISSING "$(field "$TMP/out1" outdated:cargo:same:major key)"
+eq "cargo source names the tool" cargo-outdated "$(field "$TMP/out1" outdated:cargo:minor-patch source)"
+
+eq "pip minor" "requests 2.28.0 -> 2.32.3" "$(field "$TMP/out1" outdated:pip:minor-patch detail)"
+eq "pip major" 5.0.6 "$(field "$TMP/out1" outdated:pip:Django:major fixed)"
+
+eq "go: direct minor updates grouped, main and indirect left out" \
+  "github.com/spf13/cobra v1.7.0 -> v1.8.1; golang.org/x/text v0.14.0 -> v0.16.0" \
+  "$(field "$TMP/out1" outdated:go:minor-patch detail)"
+eq "go: a v0 minor bump is not a major (no caret rule in go)" MISSING \
+  "$(field "$TMP/out1" outdated:go:golang.org/x/text:major key)"
+
+eq "total findings: npm 3, cargo 2, pip 2, go 1" 8 "$(count "$TMP/out1")"
+if python3 -c '
+import json, sys
+want = ["key","source","kind","severity","package","current","fixed","update","title","url","detail"]
+for line in open(sys.argv[1]):
+    assert sorted(json.loads(line)) == sorted(want), line
+' "$TMP/out1"; then ok "every line has exactly the #482 schema fields"; else bad "schema fields"; fi
+
+eq "go ran read-only (-mod=readonly reaches it via GOFLAGS)" "list -m -u -json all" "$(cat "$TMP/calls.go")"
+eq "manifests untouched" "$BEFORE" "$(cd "$P" && cat package.json Cargo.toml requirements.txt go.mod | cksum)"
+eq "no files created in the project" "Cargo.toml go.mod package.json requirements.txt" "$(cd "$P" && echo *)"
+
+# ── 2. stable keys: a second run gives the same keys ─────────────────────────
+run "$P" "$TMP/out2" "$TMP/err2"
+eq "keys are stable across runs" \
+  "$(python3 -c 'import json,sys;print(sorted(json.loads(l)["key"] for l in open(sys.argv[1])))' "$TMP/out1")" \
+  "$(python3 -c 'import json,sys;print(sorted(json.loads(l)["key"] for l in open(sys.argv[1])))' "$TMP/out2")"
+
+# ── 3. pnpm is preferred when its lockfile is present ────────────────────────
+P3="$TMP/pnpm"; mkdir -p "$P3"; echo '{}' > "$P3/package.json"; : > "$P3/pnpm-lock.yaml"
+stub pnpm 1 "$TMP/npm.json"; rm -f "$TMP/calls.npm"
+run "$P3" "$TMP/out3" "$TMP/err3"
+eq "pnpm used with pnpm-lock.yaml" "outdated --format json" "$(cat "$TMP/calls.pnpm")"
+eq "npm not called when pnpm is used" "" "$(cat "$TMP/calls.npm" 2>/dev/null)"
+eq "pnpm findings keep the npm ecosystem key" pnpm "$(field "$TMP/out3" outdated:npm:minor-patch source)"
+rm -f "$STUBS/pnpm"
+
+# ── 4. missing tools: skip lines, exit 0, no findings ────────────────────────
+rm -f "$STUBS"/*
+run "$P" "$TMP/out4" "$TMP/err4"; RC=$?
+eq "exit 0 with every tool missing" 0 "$RC"
+eq "no findings with every tool missing" 0 "$(count "$TMP/out4")"
+for s in npm cargo-outdated pip go; do
+  if grep -q "^autocoder-security: skip $s: " "$TMP/err4"; then ok "skip line for $s"; else bad "skip line for $s: $(cat "$TMP/err4")"; fi
+done
+
+# cargo installed but cargo-outdated not: still a skip
+cat > "$STUBS/cargo" <<EOF
+#!$(command -v bash)
+exit 101
+EOF
+chmod +x "$STUBS/cargo"
+run "$P" "$TMP/out4b" "$TMP/err4b"
+if grep -q '^autocoder-security: skip cargo-outdated: cargo-outdated not installed' "$TMP/err4b"; then
+  ok "cargo without cargo-outdated is skipped"; else bad "cargo without cargo-outdated: $(cat "$TMP/err4b")"; fi
+rm -f "$STUBS/cargo"
+
+# ── 5. no manifests: silent, exit 0 ──────────────────────────────────────────
+P5="$TMP/empty"; mkdir -p "$P5"
+run "$P5" "$TMP/out5" "$TMP/err5"; RC=$?
+eq "no manifests: exit 0" 0 "$RC"
+eq "no manifests: no output" "" "$(cat "$TMP/out5")"
+eq "no manifests: no skip lines" "" "$(cat "$TMP/err5")"
+
+# ── 6. a tool that fails or prints garbage is skipped, others still report ───
+echo 'this is not json' > "$TMP/garbage"
+printf '' > "$TMP/empty.out"
+stub npm 1 "$TMP/garbage"
+cat > "$STUBS/go" <<EOF
+#!$(command -v bash)
+echo "go: network unreachable" >&2; exit 1
+EOF
+chmod +x "$STUBS/go"
+stub pip 0 "$TMP/pip.json"
+run "$P" "$TMP/out6" "$TMP/err6"; RC=$?
+eq "failures: exit 0" 0 "$RC"
+if grep -q '^autocoder-security: skip npm: unparseable output' "$TMP/err6"; then ok "garbage npm output is skipped"; else bad "garbage npm: $(cat "$TMP/err6")"; fi
+if grep -q '^autocoder-security: skip go: go: network unreachable' "$TMP/err6"; then ok "failing go is skipped with its error"; else bad "failing go: $(cat "$TMP/err6")"; fi
+eq "pip still reports beside the failures" 2 "$(count "$TMP/out6")"
+
+# ── 7. nothing outdated: no findings ─────────────────────────────────────────
+rm -f "$STUBS"/*
+echo '{}' > "$TMP/none.json"; stub npm 0 "$TMP/none.json"
+P7="$TMP/clean"; mkdir -p "$P7"; echo '{}' > "$P7/package.json"
+run "$P7" "$TMP/out7" "$TMP/err7"
+eq "nothing outdated: no findings" "" "$(cat "$TMP/out7")"
+eq "nothing outdated: no skip line" "" "$(cat "$TMP/err7")"
+
+# ── 8. it never touches the issue layer ──────────────────────────────────────
+if grep -qE 'issue-fns|issue_(create|update|comment|close)|gh ' "$SCRIPT"; then
+  bad "script references the issue layer"; else ok "script never references the issue layer"; fi
+
+echo ""
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
