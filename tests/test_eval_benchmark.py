@@ -160,3 +160,21 @@ def test_the_table_names_every_arm_and_the_regressions(tmp_path):
 def test_the_same_sha_for_both_arms_is_inconclusive(tmp_path):
     code, report = bench(tmp_path, standard(), "--loop", FIXED)
     assert code == 3 and "same harness" in report["reason"]
+
+
+def test_a_failed_last_run_on_a_spent_budget_is_a_failed_trial_not_a_shortage(tmp_path):
+    rows = [row(FIXED, "dev", "x", False, cost=1.0), row(LOOP, "dev", "x", False, cost=1.0)]
+    for extra in (("--retry-attempts", "1"), ()):
+        code, report = bench(tmp_path, rows, *extra)
+        assert code == 0, report
+        assert report["arms"]["retry"]["splits"]["dev"] == {"runs": 1, "passes": 0, "regressions": [],
+                                                           "cost_usd": 1.0, "elapsed_s": 60.0}
+
+
+def test_a_malformed_harness_field_is_skipped_and_an_empty_sha_refused(tmp_path):
+    code, report = bench(tmp_path, standard() + [row(FIXED, "dev", "a", True, harness="zzz")])
+    assert code == 0 and report["arms"]["fixed"]["splits"]["dev"]["runs"] == 2
+    results = write(tmp_path / "r.jsonl", standard())
+    r = subprocess.run([sys.executable, str(SCRIPT), "--fixed", "", "--loop", LOOP, "--results", str(results)],
+                       capture_output=True, text=True)
+    assert r.returncode == 2 and "must name a harness sha" in r.stderr

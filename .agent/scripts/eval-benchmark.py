@@ -76,7 +76,8 @@ def read_rows(path: Path) -> list[dict]:
 
 
 def sha_of(row: dict) -> str:
-    return str(((row.get("harness") or {}).get("sha")) or "")
+    harness = row.get("harness")
+    return str(harness.get("sha") or "") if isinstance(harness, dict) else ""
 
 
 def held(row: dict):
@@ -137,15 +138,16 @@ def retry_chain(pool: list[dict], start: int, budget) -> tuple[list[dict], bool]
     used, spent = [], 0.0
     i = start
     while True:
+        # A spent budget ends the trial before the pool is consulted: the last fixed row
+        # failing on the last allowed attempt is a failed trial, not a shortage of rows.
+        if used and ((kind == "runs" and len(used) >= limit) or (kind == "usd" and spent >= limit - 1e-9)):
+            return used, False
         if i >= len(pool):
             raise Inconclusive("retry")
         row = pool[i]
         cost = number(row.get("cost_usd"))
-        if used:
-            if kind == "runs" and len(used) >= limit:
-                return used, False
-            if kind == "usd" and (cost is None or spent + cost > limit + 1e-9):
-                return used, False
+        if used and kind == "usd" and (cost is None or spent + cost > limit + 1e-9):
+            return used, False
         used.append(row)
         spent += cost or 0.0
         if row.get("pass") is True:
@@ -255,6 +257,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--retry-attempts", type=int, default=None, help="budget each retry trial in runs, not USD")
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
+    if not args.fixed.strip() or not args.loop.strip():
+        p.error("--fixed and --loop must name a harness sha")
     if args.retry_attempts is not None and args.retry_attempts < 1:
         p.error("--retry-attempts must be at least 1")
     if args.loop_cost < 0 or args.loop_elapsed < 0:
