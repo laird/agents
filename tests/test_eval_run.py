@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "plugins" / "autocoder" / "scripts"
 SCRIPT = SCRIPTS / "eval-run.py"
 SHA = "0123456789abcdef0123456789abcdef01234567"
-ROW_KEYS = {"ts", "case", "split", "backend", "repeat", "pass", "failed", "outcome", "gates", "tool_calls", "duration_s",
-            "worker", "harness", "root"}
+ROW_KEYS = {"ts", "case", "split", "backend", "repeat", "pass", "failed", "outcome", "gates", "tool_calls", "cost_usd",
+            "duration_s", "worker", "harness", "root"}
 VERIFY = {"outcome": "landed", "classifiers_silent": ["conflict-escalated-early", "tool-errors"], "max_gates": 1,
           "max_tool_calls": 5, "steps_present": ["claimed", "landed"], "steps_absent": ["verdict-nudged"]}
 
@@ -100,6 +100,7 @@ def test_passing_worker_passes_and_writes_result_rows(tmp_path, env):
     row = rows[0]
     assert set(row) == ROW_KEYS
     assert (row["pass"], row["failed"], row["outcome"], row["gates"], row["tool_calls"]) == (True, [], "landed", 1, 3)
+    assert row["cost_usd"] == 0.01  # the worker session's own total_cost_usd (#437)
     assert row["worker"] == worker and row["harness"] == {"sha": SHA} and row["backend"] == "file"
     assert row["root"] is None  # a passing run's sandbox is deleted
     assert isinstance(row["duration_s"], float)

@@ -29,7 +29,8 @@ BACKENDS: case.json's `backend` is `file` (the default) or `fake-github`. The fi
 
 RESULTS: one JSON line per run appended to --results (default ${AUTOCODER_EVAL_RESULTS:-
   ${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/eval-results.jsonl}). harness.sha is
-  AUTOCODER_HARNESS_SHA, else this script directory's git HEAD, else null. With --comparison the
+  AUTOCODER_HARNESS_SHA, else this script directory's git HEAD, else null. cost_usd is the worker
+  session's total_cost_usd, null when the session wrote no result (#437). With --comparison the
   row also carries that id plus the case-manifest fingerprint, the grader fingerprint (the --spec
   file) and the settings both sides of the comparison must share (#434). Exit 0 whatever the
   verdicts; 2 for a malformed or unknown case, before any worker runs.
@@ -123,6 +124,12 @@ def verify(trace: dict | None, spec: dict) -> list[str]:
 
 def tool_calls(trace: dict) -> int | None:
     return (((trace.get("session") or {}).get("tools")) or {}).get("calls")
+
+
+def cost_usd(trace: dict) -> float | None:
+    """The worker session's reported cost; None when the session never wrote its result (#437)."""
+    cost = (trace.get("session") or {}).get("cost_usd")
+    return cost if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
 
 
 # ── One run ──────────────────────────────────────────────────────────────────
@@ -258,6 +265,7 @@ def run_case(split: str, case_dir: Path, repeat: int, args, sha: str | None) -> 
     row = {"ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "case": case["id"], "split": split,
            "backend": backend, "repeat": repeat, "pass": passed, "failed": failed, "outcome": (trace or {}).get("outcome"),
            "gates": len(trace["gates"]) if trace else None, "tool_calls": tool_calls(trace) if trace else None,
+           "cost_usd": cost_usd(trace) if trace else None,
            "duration_s": round(time.monotonic() - began, 1), "worker": args.worker, "harness": {"sha": sha},
            "root": str(root) if root.exists() else None}
     if split == AUTHOR.CONFIRM:

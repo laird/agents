@@ -91,6 +91,23 @@ repository (`AUTOCODER_EVAL_CONFIRM`, else `$XDG_STATE_HOME/autocoder/eval-confi
 includes it) and writes its own ledger, `eval-confirm-results.jsonl`: report its counts only, and
 do not open the suite or its kept roots either.
 
+### 4. Benchmark the loop (optional)
+
+To ask whether the loop beats leaving the harness alone or simply retrying a failed fix (#437),
+run the cases on both harness commits under one `--comparison` id, the fixed one with a larger
+`--repeat` so retries have runs to draw on, then:
+
+```bash
+python3 "$SCRIPT_DIR/eval-benchmark.py" --fixed "$FIXED_SHA" --loop "$LOOP_SHA" --comparison "$CMP" \
+  --loop-cost "$LOOP_USD" --loop-elapsed "$LOOP_SECONDS"
+```
+
+It prints success, regressions, cost and elapsed time for the `fixed`, `loop` and equal-budget
+`retry` arms, per split. `inconclusive <reason>` (exit 3) means the arms did not share a worker,
+cases, grader or timeout, or a case lacks fixed runs: report the reason, not numbers. `retry  not
+computed: ...` means the rows carry no cost or too few fixed runs: pass `--retry-attempts N` or
+re-run with a larger `--repeat`.
+
 ## Settings
 
 | Setting | Default |

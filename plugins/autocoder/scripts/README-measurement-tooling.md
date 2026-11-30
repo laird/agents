@@ -636,3 +636,34 @@ Each call appends one row to `--confirmations` (default
 confirmation, confirmed, reason}`. `selection` points at the newest `eval-decide.py` row for the
 same finding, shas and comparison (`{ts, decision, comparison}`, or null). The decision row itself
 is never rewritten, so the selection verdict and the confirmation stay two records.
+
+### Benchmarking the loop (`eval-benchmark.py`)
+
+`eval-decide.py` and `eval-confirm.py` judge one change. `eval-benchmark.py` (#437) asks whether
+the loop beats the cheaper choices: keep the harness as it is, or spend the same money re-running
+a failed fix. It reads the rows of one `--comparison` from both ledgers (dev and held-out are the
+historical-failure cases, confirm the fresh ones) and reports three arms:
+
+| Arm | Runs | Cost and elapsed time |
+|---|---|---|
+| `fixed` | the case's first N rows on `--fixed`, where N is the case's loop row count | those runs |
+| `loop` | the rows on `--loop`, the harness the loop kept | those runs, plus `--loop-cost` USD and `--loop-elapsed` seconds the loop spent getting there |
+| `retry` | `--fixed` again; a failed run is retried with the next unused `--fixed` row until one passes or the trial's budget is spent | the runs each retry chain used |
+
+A retry trial's budget is the matching loop run's `cost_usd` plus an even share of `--loop-cost`;
+`--retry-attempts N` budgets in runs instead. Run `eval-run.py` on the fixed harness with a
+`--repeat` large enough to supply the retries. Each arm reports runs passed, regressions (cases
+that passed fewer trials than under `fixed`), cost (`-` when a run has no `cost_usd`) and elapsed
+seconds, per split and in total. `eval-run.py` rows carry `cost_usd`, the worker session's
+`total_cost_usd`.
+
+```
+eval-benchmark.py --fixed SHA --loop SHA [--comparison ID] [--results PATH] [--confirm-results PATH]
+                  [--loop-cost USD] [--loop-elapsed S] [--retry-attempts N] [--json]
+```
+
+The worker, cases, grader and timeout are held fixed: every row of a split, on both shas, must
+carry the same `settings` (`suite` for confirm), the repeat count aside. Unstamped rows, a
+mismatch, or a loop case with fewer fixed rows than loop rows print `inconclusive <reason>`, and
+nothing is compared. Exit 0 when every arm was computed; 3 when inconclusive, or when the retry arm
+could not be (no `cost_usd` and no `--retry-attempts`, or too few fixed rows for the retries).

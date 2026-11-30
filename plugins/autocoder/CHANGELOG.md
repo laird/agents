@@ -8,6 +8,13 @@ once (Version Management in `docs/maintaining.md`).
 
 ### Added
 
+- `eval-benchmark.py` compares the self-improvement loop with the fixed
+  harness and an equal-budget retry baseline (#437). It reads one
+  `--comparison` from the eval ledgers, holds worker, cases, grader and
+  timeout fixed (inconclusive otherwise), and reports success, regressions,
+  cost and elapsed time per arm and split. A retry trial may spend what the
+  matching loop run cost plus its share of `--loop-cost`, or `--retry-
+  attempts` runs. `eval-run.py` rows now carry `cost_usd`.
 - A confirmation suite for self-improvement proposals (#438), kept out of the
   dev/held-out selection cycle. Confirm cases name the later time window or
   other repository they were drawn from (`eval-author.py new --split confirm
