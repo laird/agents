@@ -351,7 +351,7 @@ echo ""
 echo "📋 Analyzing test results and managing GitHub issues..."
 
 # Fetch ALL test-failure issues (open and closed for analysis)
-issue_list --state open --label "test-failure" --limit 200 > /tmp/gh-open-issues.json 2>/dev/null || echo "[]" > /tmp/gh-open-issues.json
+issue_list_open_labelled "test-failure" > /tmp/gh-open-issues.json 2>/dev/null || echo "[]" > /tmp/gh-open-issues.json
 issue_list --state all --limit 200 > /tmp/gh-all-issues.json 2>/dev/null || echo "[]" > /tmp/gh-all-issues.json
 
 # Count results

@@ -90,6 +90,15 @@ every manifest at once (Version Management in `docs/maintaining.md`).
 
 ### Fixed
 
+- On GitHub, `main-sentinel.sh` saw no parked or merging issues (#473). Its lookups
+  by label went through the claimable queue, which drops every issue under
+  `awaiting-integration`, `merging` or `working`. As a result it never closed a parked
+  issue on a green tip, never re-ran or re-queued a dead merge job's issue, and could
+  prune a tip ref a parked issue still needed. The new `issue_list_open_labelled`
+  lists every state and keeps the open rows. The sentinel, `ci-watch.sh` and
+  `/full-regression-test` now use it, so a test-failure issue a worker holds is
+  found rather than filed again.
+
 - Label lookups no longer go through the claim queue's dependency filter
   (#466). The post-merge sentinel's parked, merging and test-failure lookups
   and `ci-watch.sh`'s CI-issue dedupe list with `AUTOCODER_IGNORE_DEPENDENCIES=1`,

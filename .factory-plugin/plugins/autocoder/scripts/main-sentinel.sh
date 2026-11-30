@@ -234,10 +234,10 @@ issue_is_open()   { issue_get "$1" 2>/dev/null | grep -q '"state": *"OPEN"'; }
 issue_has_label() { issue_get "$1" 2>/dev/null | grep -q "\"name\": *\"$2\""; }
 issue_mentions()  { issue_get "$1" 2>/dev/null | grep -q "$2"; }
 issue_ref()       { if [[ "$1" =~ ^[0-9]+$ ]]; then echo "#$1"; else echo "an unrecorded push"; fi; }
-# Label lookups are not the claim queue: an issue whose dependency is still open is still
-# parked, merging or a test failure, so they list without the dependency filter (#466).
+# Label lookups are not the claim queue: a parked, merging or held test-failure issue is
+# never claimable, and one whose dependency is still open is still parked (#466, #473).
 # A failed listing fails the call rather than reading as "none".
-labelled_open() { AUTOCODER_IGNORE_DEPENDENCIES=1 issue_list --state open --label "$1" 2>/dev/null; }
+labelled_open() { issue_list_open_labelled "$1" 2>/dev/null; }
 open_issues_with_label() {
   local rows
   rows=$(labelled_open "$1") || return 1

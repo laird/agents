@@ -92,6 +92,15 @@ issue_list() {
     "$_ifns_BACKEND_BIN" list "$@"
   fi
 }
+# Open issues carrying label $1, whoever holds them (#473). `list --state open` is the
+# claimable queue: every backend drops an issue under `working`, `merging` or
+# `awaiting-integration` there, so a lookup by label lists every state and keeps the
+# open rows. A failed listing, or one that is not a JSON array, fails the call.
+issue_list_open_labelled() {
+  local out
+  out=$("$_ifns_BACKEND_BIN" list --state all --label "$1" --limit "${AUTOCODER_LABEL_LIST_LIMIT:-1000}") || return $?
+  printf '%s' "$out" | jq -ce 'if type == "array" then [.[] | select(((.state // "OPEN") | ascii_upcase) == "OPEN")] else error("not a list") end'
+}
 issue_get()           { "$_ifns_BACKEND_BIN" get           "$@"; }
 issue_update() {
   "$_ifns_BACKEND_BIN" update "$@" || return $?

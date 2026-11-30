@@ -37,7 +37,10 @@ once, in both `plugins/autocoder/commands/` and `.agent/workflows/`.
   `issue_update`, `issue_comment`, `issue_close`, `issue_create`,
   `issue_claim`, `issue_release`, `issue_any_claimable`. Each function
   shells out to the configured backend script with the verb name and the
-  caller's arguments. No backend logic lives here.
+  caller's arguments. No backend logic lives here. `issue_list_open_labelled L`
+  lists the open issues carrying label `L` whoever holds them; use it for a lookup
+  by label, since `issue_list --state open` is the claimable queue and drops issues
+  under `working`, `merging` or `awaiting-integration` (#473).
 - **`issues-<backend>` scripts** — self-contained implementations. One
   bug in one backend cannot affect another.
 
