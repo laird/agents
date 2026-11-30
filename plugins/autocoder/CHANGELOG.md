@@ -38,9 +38,11 @@ once (Version Management in `docs/maintaining.md`).
   names its failing test file(s), from the gate's retest lines or a test path
   on an `::error::` line, a member whose diff contains that file, the source
   it tests by name (`x.test.ts` → `x.ts`, `test_x.py` → `x.py`), or a file it
-  imports one level down is a direct hit. When any member is a direct hit,
-  only the direct hits are returned. The `attribute` hook and then the path
-  scan apply only when no member is one. The log line and each return
+  imports one level down (on its import or `source` lines, never a comment)
+  is a direct hit; a hit on the file or its source outranks a hit on an
+  imported helper. When any member is a direct hit, only the direct hits are
+  returned. The `attribute` hook is still asked first; the path scan applies
+  only when neither names anyone. The log line and each return
   comment name the evidence: `direct hit: the failing file <f>; ...`,
   `named by the project's attribute hook`, or `path scan, not the failing
   file: ...`.

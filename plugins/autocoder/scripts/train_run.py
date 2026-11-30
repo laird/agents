@@ -113,6 +113,12 @@ TEST_DIRS = {"test", "tests", "__tests__", "spec"}
 REL_SPEC_RE = re.compile(r"""['"](\.{1,2}/[^'"\s]+)['"]""")
 # Stems too generic to tie a test to a source by name alone.
 GENERIC_STEMS = {"index", "main", "util", "utils", "lib", "mod", "init", "__init__", "helpers", "common", "conftest"}
+# A source file a test can be named after: code, never docs or data (`docs/config.md` is not `test_config.py`'s source).
+CODE_EXTS = {"py", "sh", "bash", "ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts", "rb", "go", "rs", "java", "kt",
+             "swift", "c", "cc", "cpp", "h", "hpp", "cs", "php", "lua", "pl", "ex", "exs", "scala", "vue", "svelte"}
+# The lines a test imports on: import/from/require/source/. and their kin; comment lines never count.
+IMPORT_LINE_RE = re.compile(r"^\s*(import\b|from\s|export\s.*\sfrom\s|source\s|\.\s|use\s|require\b|load\s|#include\b)|\brequire(_relative)?\s*\(|\bimport\s*\(")
+COMMENT_LINE_RE = re.compile(r"^\s*(#(?!include)|//|/\*|\*|--\s)")
 
 
 def is_test_path(path):
@@ -148,38 +154,47 @@ def _strip_ext(path):
 
 
 def test_file_refs(test_path, content):
-    """What a test file reaches one level down (#451): repo paths it names and relative specifiers it imports,
-    resolved against its own directory. Each is (path, suffix_ok): suffix_ok when the reference was rooted in a
-    variable (`$SCRIPTS/x.sh`) so only its tail is known."""
+    """What a test file imports one level down (#451): the paths on its import / source / require lines (never
+    a comment, a string in an assertion or a fixture), resolved against its own directory. Each is
+    (path, suffix_ok): suffix_ok when the reference was rooted in a variable (`$SCRIPTS/x.sh`), so only its
+    tail is known."""
     refs = []
     here = os.path.dirname(test_path)
-    for spec in REL_SPEC_RE.findall(content):
-        refs.append((os.path.normpath(os.path.join(here, spec)), False))
-    for tok in PATH_TOKEN_RE.findall(content):
-        if tok.startswith("."):
-            refs.append((os.path.normpath(os.path.join(here, tok)), False))
-        elif tok.startswith("/"):
-            refs.append((tok.lstrip("/"), True))
-        elif "/" in tok:
-            refs.append((tok, True))
+    for line in content.splitlines():
+        if COMMENT_LINE_RE.match(line) or not IMPORT_LINE_RE.search(line):
+            continue
+        for spec in REL_SPEC_RE.findall(line):
+            refs.append((os.path.normpath(os.path.join(here, spec)), False))
+        for tok in PATH_TOKEN_RE.findall(line):
+            if tok.startswith("."):
+                refs.append((os.path.normpath(os.path.join(here, tok)), False))
+            elif tok.startswith("/"):
+                refs.append((tok.lstrip("/"), True))
+            elif "/" in tok:
+                refs.append((tok, True))
     return [(p, s) for p, s in dict.fromkeys(refs) if p and not p.startswith("..")]
 
 
 def direct_hit(test_path, refs, changed):
-    """Why a member whose diff is `changed` reaches the failing test file, or None (#451)."""
+    """How a member whose diff is `changed` reaches the failing test file, as (rank, why), or None (#451).
+    Rank 1: the diff changes the test itself, or the source it tests by name (a code file with the test's
+    stem). Rank 2: the diff changes a file the test imports, which a shared helper can make several members do."""
     if test_path in changed:
-        return "the diff changes it"
+        return 1, "the diff changes it"
     stem = _source_stem(test_path)
     if stem and stem.lower() not in GENERIC_STEMS:
         for f in sorted(changed):
-            if f != test_path and not is_test_path(f) and _source_stem(f) == stem:
-                return f"the diff changes `{f}`, the source it tests"
+            if (f != test_path and not is_test_path(f) and f.rsplit(".", 1)[-1].lower() in CODE_EXTS
+                    and _source_stem(f) == stem):
+                return 1, f"the diff changes `{f}`, the source it tests"
     for f in sorted(changed):
         for ref, suffix_ok in refs:
             if f == ref or _strip_ext(f) == ref or (suffix_ok and (f.endswith("/" + ref) or _strip_ext(f).endswith("/" + ref))):
-                return f"the diff changes `{f}`, which it imports"
+                return 2, f"the diff changes `{f}`, which it imports"
     return None
-IDENT =["-c", "user.name=autocoder-train", "-c", "user.email=autocoder-train@localhost"]
+
+
+IDENT = ["-c", "user.name=autocoder-train", "-c", "user.email=autocoder-train@localhost"]
 
 
 def _lifted_shas(rows):
@@ -1087,34 +1102,21 @@ class Cycle:
     def attribute(self, base, members, text):
         """The members a red names, and for each the evidence that named it, strongest evidence first (#451):
 
-        1. direct hit: the red names its failing test file(s) (the gate's retest lines, else a test path on an
-           ::error:: line), and a member's diff contains that file, the source it tests by name (`x.test.ts` ->
-           `x.ts`, `test_x.py` -> `x.py`) or a file it imports one level down. When any member is a direct hit,
-           only the direct hits are returned, whatever else the text names;
-        2. the project's `attribute` hook: it gets the text on stdin and the members as `issue<TAB>tip` rows in
-           AUTOCODER_TRAIN_MEMBERS, and prints one issue per line;
+        1. the project's `attribute` hook, when set: it gets the text on stdin and the members as
+           `issue<TAB>tip` rows in AUTOCODER_TRAIN_MEMBERS, and prints one issue per line; a member it names
+           is believed;
+        2. direct hit: the red names its failing test file(s) (the gate's retest lines, else a test path on an
+           ::error:: line) and a member's diff contains that file or the source it tests by name
+           (`x.test.ts` -> `x.ts`, `test_x.py` -> `x.py`); failing that, a file the test imports one level down.
+           When any member is a direct hit, only the direct hits are returned, whatever else the text names;
         3. the path scan: members whose diff touches any path the text names. Used only when nothing above
            named anyone, and said so in the evidence.
 
-        At any rung, evidence that names every member of a set of two or more names nobody (a lockfile, a
+        Direct or scan evidence that names every member of a set of two or more names nobody (a lockfile, a
         shared helper): it does not tell the members apart, so the next rung, and finally bisection, decides."""
         def discriminates(hits):
-            return hits and (len(hits) < len(members) or len(members) == 1)
+            return bool(hits) and (len(hits) < len(members) or len(members) == 1)
 
-        changed = {m["issue"]: changed_files(self.cfg, base, m["tip"]) for m in members}
-        failing = failing_test_files(text)
-        if failing:
-            hits, why = [], {}
-            for f in failing:
-                refs = test_file_refs(f, self._test_file_content(f, [base] + [m["tip"] for m in members]))
-                for m in members:
-                    how = direct_hit(f, refs, changed[m["issue"]])
-                    if how and m["issue"] not in why:
-                        why[m["issue"]] = f"direct hit: the failing file `{f}`; {how}"
-                        hits.append(m)
-            hits = [m for m in members if m in hits]
-            if discriminates(hits):
-                return hits, why
         hook = self.rc.hooks.get("attribute")
         if hook:
             rows = "\n".join(f"{m['issue']}\t{m['tip']}" for m in members)
@@ -1124,17 +1126,35 @@ class Cycle:
             hits = [m for m in members if m["issue"] in named]
             if hits:
                 return hits, {m["issue"]: "named by the project's attribute hook" for m in hits}
-            # The hook named nobody: fall through to the path scan below rather than bisect at once. A
-            # walker test names the offending file in its assertion, never in its own path, so a hook
-            # that maps test files to their sources misses it while the text itself names the member.
+            # The hook named nobody: fall through rather than bisect at once. A walker test names the
+            # offending file in its assertion, never in its own path, so a hook that maps test files to
+            # their sources misses it while the text itself names the member.
+        changed = {m["issue"]: changed_files(self.cfg, base, m["tip"]) for m in members}
+        failing = failing_test_files(text)
+        reached = False
+        if failing:
+            found = {}   # issue -> (rank, why)
+            for f in failing:
+                refs = test_file_refs(f, self._test_file_content(f, [m["tip"] for m in members] + [base]))
+                for m in members:
+                    hit = direct_hit(f, refs, changed[m["issue"]])
+                    if hit and (m["issue"] not in found or hit[0] < found[m["issue"]][0]):
+                        found[m["issue"]] = (hit[0], f"direct hit: the failing file `{f}`; {hit[1]}")
+            reached = bool(found)
+            for rank in (1, 2):
+                hits = [m for m in members if found.get(m["issue"], (0,))[0] == rank]
+                if discriminates(hits):
+                    return hits, {m["issue"]: found[m["issue"]][1] for m in hits}
         tokens = {t.lstrip("./") for t in PATH_TOKEN_RE.findall(text)}
         hits, why = [], {}
-        missed = f"; no member's diff reaches the failing file {', '.join('`' + f + '`' for f in failing)}" if failing else ""
+        files = ", ".join("`" + f + "`" for f in failing)
+        note = (f"; every member's diff reaches the failing file {files}, so it does not tell them apart" if reached
+                else f"; no member's diff reaches the failing file {files}" if failing else "")
         for m in members:
             shared = sorted(changed[m["issue"]] & tokens)
             if shared:
                 hits.append(m)
-                why[m["issue"]] = f"path scan, not the failing file: the diff shares `{shared[0]}` with the failure text{missed}"
+                why[m["issue"]] = f"path scan, not the failing file: the diff shares `{shared[0]}` with the failure text{note}"
         return (hits, why) if discriminates(hits) else ([], {})
 
     def bisect_or_attribute(self, members):

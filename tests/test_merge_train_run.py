@@ -773,12 +773,20 @@ def test_a_one_file_red_reaching_one_member_of_five_returns_only_that_member(fx)
 def test_two_direct_hits_return_both_and_only_them(fx):
     members = _five(fx)
     members[0] = _branch(fx, 0, {TEST_FILE: "// changed\n", "scripts/alpha.ts": "a\n"})   # changes the test itself
-    members[2] = _branch(fx, 2, {"scripts/lib/shared.ts": "export const x = 2\n"})        # changes a file it imports
-    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)                                             # #102 changes its source
     base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
     hits, why = cyc.attribute(base, members, RED_ONE_FILE)
     assert hits == [members[0], members[2]]
-    assert "the diff changes it" in why["100"] and "which it imports" in why["102"]
+    assert "the diff changes it" in why["100"] and "the source it tests" in why["102"]
+
+
+def test_a_member_that_changes_only_a_file_the_test_imports_is_a_direct_hit(fx):
+    members = _five(fx)
+    members[2] = _branch(fx, 2, {"scripts/lib/shared.ts": "export const x = 2\n"})
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    hits, why = cyc.attribute(base, members, RED_ONE_FILE)
+    assert hits == [members[2]] and "`scripts/lib/shared.ts`, which it imports" in why["102"]
 
 
 def test_no_direct_hit_falls_through_to_the_path_scan_and_says_so(fx):
@@ -798,6 +806,43 @@ def test_a_direct_hit_every_member_shares_names_nobody_and_the_scan_decides(fx):
     base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
     hits, why = cyc.attribute(base, members, RED_ONE_FILE + "::error::at scripts/own1.ts:3\n")
     assert hits == [members[1]] and why["101"].startswith("path scan")
+    assert f"every member's diff reaches the failing file `{TEST_FILE}`" in why["101"]
+
+
+def test_a_hit_on_the_source_by_name_outranks_a_hit_on_an_imported_helper(fx):
+    members = _five(fx)
+    members[0] = _branch(fx, 0, {"scripts/lib/shared.ts": "export const x = 9\n"})   # imported helper only
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    hits, _ = cyc.attribute(base, members, RED_ONE_FILE)
+    assert hits == [members[2]]
+
+
+def test_a_doc_with_the_tests_stem_or_a_path_in_a_comment_is_no_direct_hit(fx):
+    _on_master(fx, {"tests/test_config.py": "# see plugins/x/notes.sh for history\nassert 'scripts/lib/data.sh'\n"})
+    members = [_branch(fx, 0, {"docs/config.md": "d\n"}), _branch(fx, 1, {"plugins/x/notes.sh": "n\n"}),
+               _branch(fx, 2, {"scripts/lib/data.sh": "d\n"}), _branch(fx, 3, {"src/config.py": "c\n"})]
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    red = "   tests/test_config.py: passes on origin/master (this change's)\n::error::pytest: 1 failed\n"
+    hits, why = cyc.attribute(base, members, red)
+    assert hits == [members[3]] and "`src/config.py`, the source it tests" in why["103"]
+
+
+def test_the_attribute_hook_is_still_asked_first(fx):
+    members = _five(fx)
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    cyc.rc.hooks["attribute"] = "cat >/dev/null; echo 104"
+    hits, why = cyc.attribute(base, members, RED_ONE_FILE)
+    assert hits == [members[4]] and why["104"] == "named by the project's attribute hook"
+    del cyc.rc.hooks["attribute"]
+
+
+def test_failing_test_files_reads_the_retest_lines_else_test_paths_on_error_lines():
+    assert R.failing_test_files(RED_ONE_FILE) == [TEST_FILE]
+    assert R.failing_test_files("::error::vitest: failed tests/a.test.ts and src/b.ts\nnoise tests/c.test.ts\n") == ["tests/a.test.ts"]
+    assert R.failing_test_files("::error::tests: 1 failed\n") == []
 
 
 def test_the_return_comment_and_log_name_the_failing_file_and_the_evidence(fx, monkeypatch, tmp_path):
