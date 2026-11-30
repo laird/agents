@@ -33,6 +33,17 @@ once (Version Management in `docs/maintaining.md`).
   the same way every time. Each shortfall is logged as
   `listing short: N of M listed`, and the per-state counts are kept in
   `plan.json`, `cycle.json` and a `plan: listing <state>` log line.
+- Merge train attribution no longer returns members a red's failing test
+  file never reaches (#451, the attribution asks of #450). When the red
+  names its failing test file(s), from the gate's retest lines or a test path
+  on an `::error::` line, a member whose diff contains that file, the source
+  it tests by name (`x.test.ts` → `x.ts`, `test_x.py` → `x.py`), or a file it
+  imports one level down is a direct hit. When any member is a direct hit,
+  only the direct hits are returned. The `attribute` hook and then the path
+  scan apply only when no member is one. The log line and each return
+  comment name the evidence: `direct hit: the failing file <f>; ...`,
+  `named by the project's attribute hook`, or `path scan, not the failing
+  file: ...`.
 
 - A manager-gated hotfix issue is no longer re-claimed after its fix lands (#456).
   `fix-loop-gate.sh` and `claim-issue.sh` skip a candidate carrying a ready or lane

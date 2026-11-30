@@ -721,6 +721,103 @@ def test_a_path_every_member_touches_names_nobody(fx, tmp_path):
     del cyc.rc.hooks["attribute"]
 
 
+# ── attribution ranks direct hits on the failing file above the path scan (#451, #450) ─────
+def _on_master(fx, files):
+    for p, c in files.items():
+        (fx.work / p).parent.mkdir(parents=True, exist_ok=True)
+        (fx.work / p).write_text(c)
+    sh("git", "add", "-A", cwd=fx.work)
+    sh("git", "commit", "-q", "-m", "base files", cwd=fx.work)
+    sh("git", "push", "-q", "origin", "master", cwd=fx.work)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+
+
+def _branch(fx, n, files):
+    name = f"feature/d{n}"
+    sh("git", "checkout", "-q", "-B", name, "origin/master", cwd=fx.work)
+    for p, c in files.items():
+        (fx.work / p).parent.mkdir(parents=True, exist_ok=True)
+        (fx.work / p).write_text(c)
+    sh("git", "add", "-A", cwd=fx.work)
+    sh("git", "commit", "-q", "-m", f"d{n}", cwd=fx.work)
+    sh("git", "push", "-q", "-f", "origin", name, cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    return {"issue": str(100 + n), "branch": name, "tip": T.git(fx.work, "rev-parse", name).stdout.strip()}
+
+
+TEST_FILE = "tests/scripts/health-full-status.test.ts"
+RED_ONE_FILE = (f"❌ Tests fail on the integrated tree 73ed0986 (1 named failure(s)).\n"
+                f"   {TEST_FILE}: passes on origin/master (this change's)\n"
+                "::error::vitest: 1 failed in tests/scripts/health-full-status.test.ts "
+                "(stack: scripts/alpha.ts scripts/beta.ts scripts/gamma.ts)\n")
+
+
+def _five(fx):
+    _on_master(fx, {TEST_FILE: "import { status } from '../../scripts/health-full-status'\nimport { x } from '../../scripts/lib/shared'\n",
+                    "scripts/health-full-status.ts": "export const status = 1\n", "scripts/lib/shared.ts": "export const x = 1\n"})
+    return [_branch(fx, 0, {"scripts/alpha.ts": "a\n"}), _branch(fx, 1, {"scripts/beta.ts": "b\n"}),
+            _branch(fx, 2, {"scripts/health-full-status.ts": "export const status = 2\n"}),
+            _branch(fx, 3, {"scripts/gamma.ts": "c\n"}), _branch(fx, 4, {"docs/notes.md": "n\n"})]
+
+
+def test_a_one_file_red_reaching_one_member_of_five_returns_only_that_member(fx):
+    members = _five(fx)
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    hits, why = cyc.attribute(base, members, RED_ONE_FILE)
+    # the path scan alone would name #100, #101 and #103 too: the failure text names their files
+    assert hits == [members[2]]
+    assert TEST_FILE in why["102"] and "direct hit" in why["102"] and "the source it tests" in why["102"]
+
+
+def test_two_direct_hits_return_both_and_only_them(fx):
+    members = _five(fx)
+    members[0] = _branch(fx, 0, {TEST_FILE: "// changed\n", "scripts/alpha.ts": "a\n"})   # changes the test itself
+    members[2] = _branch(fx, 2, {"scripts/lib/shared.ts": "export const x = 2\n"})        # changes a file it imports
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    hits, why = cyc.attribute(base, members, RED_ONE_FILE)
+    assert hits == [members[0], members[2]]
+    assert "the diff changes it" in why["100"] and "which it imports" in why["102"]
+
+
+def test_no_direct_hit_falls_through_to_the_path_scan_and_says_so(fx):
+    members = _five(fx)[:4]
+    members[2] = _branch(fx, 2, {"scripts/unrelated.ts": "u\n"})
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    hits, why = cyc.attribute(base, members, RED_ONE_FILE.replace("scripts/beta.ts scripts/gamma.ts", ""))
+    assert hits == [members[0]]
+    assert why["100"].startswith("path scan, not the failing file") and f"no member's diff reaches the failing file `{TEST_FILE}`" in why["100"]
+
+
+def test_a_direct_hit_every_member_shares_names_nobody_and_the_scan_decides(fx):
+    members = _five(fx)[:2]
+    members = [_branch(fx, i, {"scripts/lib/shared.ts": f"export const x = {i + 5}\n", f"scripts/own{i}.ts": "o\n"}) for i in range(2)]
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    hits, why = cyc.attribute(base, members, RED_ONE_FILE + "::error::at scripts/own1.ts:3\n")
+    assert hits == [members[1]] and why["101"].startswith("path scan")
+
+
+def test_the_return_comment_and_log_name_the_failing_file_and_the_evidence(fx, monkeypatch, tmp_path):
+    members = _five(fx)
+    logs, returned = [], []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    red_log = tmp_path / "red.log"
+    red_log.write_text(RED_ONE_FILE)
+    cyc.record = {"lastRed": {"train": "train/x", "line": "::error::vitest: 1 failed", "log": str(red_log)}}
+    monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path: returned.append((m["issue"], why)))
+    regated = []
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False: regated.append([m["issue"] for m in ms]) or "green")
+    cyc.bisect_or_attribute(members)
+    assert [r[0] for r in returned] == ["102"]
+    assert "the one the failure names" in returned[0][1] and TEST_FILE in returned[0][1] and "direct hit" in returned[0][1]
+    assert regated == [["100", "101", "103", "104"]]                # the re-gated set is the other four
+    line = next(ln for ln in logs if ln.startswith("returned"))
+    assert "#102 (direct hit: the failing file" in line and "re-gating the remaining 4" in line
+
+
 # ── member accounting survives a failed tracker call ────────────────────────────────────
 def test_a_failed_tracker_call_does_not_change_the_member_set(fx, monkeypatch):
     issues = fx.members(4)
