@@ -25,6 +25,10 @@ export AUTOCODER_TRAIN_STATE="$TMP/train-state"; mkdir -p "$AUTOCODER_TRAIN_STAT
 
 # A live train is a runner holding the state dir's lease (train_run.Lease, an flock): hold it from a
 # sleeper for the carried cases, and release it for the "no live train" case.
+# The poll below takes LOCK_SH for an instant to see whether the lease is held, and on a loaded
+# machine that instant can overlap the holder's attempt, so the holder retries (#354, #356).
+# The poll allows 10s (was 5s) because the holder is a fresh python3 that may start slowly under the
+# same load (#356).
 hold_lease() {
   python3 - "$AUTOCODER_TRAIN_STATE/lease.lock" <<'HOLD' &
 import fcntl, os, sys, time
@@ -43,7 +47,7 @@ print("held", flush=True)
 time.sleep(120)
 HOLD
   LEASE_PID=$!
-  for _ in $(seq 1 50); do python3 -c '
+  for _ in $(seq 1 100); do python3 -c '
 import fcntl, os, sys
 fd = os.open(sys.argv[1], os.O_RDONLY)
 try:
