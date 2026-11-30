@@ -3,7 +3,8 @@
 # fix-loop-gate.sh — pure-script pre-LLM gate for the fix-loop cron tick.
 #
 # Decides whether there is autonomous work to do, and if so, atomically
-# claims one issue via `issue_claim`. Candidates are tried in priority order
+# claims one issue via `issue_claim`. Candidates are tried by tier (#484: hotfix
+# or P0, then security or dependencies, then the rest), then in priority order
 # (priority bugs, then enhancements); the first successful claim wins. Exits
 # 0 + writes a work plan to ${AUTOCODER_WORK_JSON:-/tmp/autocoder-work.json}
 # when work was claimed. Exits 1 (silently) when the queue is empty or every
@@ -242,11 +243,17 @@ TRAIN_READY_LABELS="$(jq -c 'if (.train | type) == "object"
 #   an ordered candidate list, one per line, best first:
 #     FIX <issue_num> <priority>   (priority bugs, highest priority first)
 #     ENHANCE <issue_num>          (then enhancements, highest priority first)
+#   ranked by tier first (#484, claim_tiers.py): hotfix or P0, then security or
+#   dependencies, then the rest; `.autocoder.json` `tiers` overrides the label sets.
+#   Inside a tier the order above is unchanged.
 classify() {
   # Note: heredoc IS python stdin; the issues JSON must come via env var
   # (heredoc overrides any `< file` redirect, so we use ALL_JSON_PATH).
-  ALL_JSON_PATH="$ALL_JSON" CLAIMED_BY_BRANCH="$CLAIMED_BY_BRANCH" TRAIN_READY_LABELS="$TRAIN_READY_LABELS" DISPATCHED_ELSEWHERE="$DISPATCHED_ELSEWHERE" python3 - <<'PY'
+  ALL_JSON_PATH="$ALL_JSON" CLAIMED_BY_BRANCH="$CLAIMED_BY_BRANCH" TRAIN_READY_LABELS="$TRAIN_READY_LABELS" DISPATCHED_ELSEWHERE="$DISPATCHED_ELSEWHERE" \
+    CLAIM_TIERS_DIR="$SCRIPT_DIR" TIERS_CONFIG="${MAIN_WT:-.}/.autocoder.json" python3 - <<'PY'
 import json, os, random, sys
+sys.path.insert(0, os.environ["CLAIM_TIERS_DIR"])
+from claim_tiers import load_tiers, tier_key
 
 with open(os.environ["ALL_JSON_PATH"]) as f:
     issues = json.load(f)
@@ -261,6 +268,7 @@ try:
 except ValueError:
     dispatched_elsewhere = set()
 train_ready = set(json.loads(os.environ["TRAIN_READY_LABELS"]))
+tiers = load_tiers(os.environ["TIERS_CONFIG"])
 
 PRIORITY_LABELS = ("P0", "P1", "P2", "P3")
 BLOCKING = {
@@ -276,8 +284,9 @@ def labels(issue):
     return {l["name"] for l in issue.get("labels", [])}
 
 unprioritized = []
-priority = []     # (priority_index, rank, tiebreak, kind, number); rank 0 = fresh
-enhancements = []
+# (tier, tier_sub, is_enhancement, priority_index, rank, tiebreak, kind, number);
+# rank 0 = fresh. One list: a tier-2 enhancement goes before a tier-3 bug (#484).
+candidates = []
 ready_for_train = 0
 
 for issue in issues:
@@ -295,8 +304,8 @@ for issue in issues:
             kind = "enhance" if ENHANCEMENT in ls else "fix"
             # Shuffled within a priority (random tiebreak), so the per-tick
             # check cap cannot starve the same abandoned issue forever.
-            (enhancements if kind == "enhance" else priority).append(
-                (p_idx, 1, random.random(), "TAKEOVER", issue["number"]))
+            candidates.append(tier_key(ls, tiers) + (
+                int(kind == "enhance"), p_idx, 1, random.random(), "TAKEOVER", issue["number"]))
         continue
 
     # After the takeover branch, so a `working` issue keeps today's takeover rule.
@@ -325,9 +334,9 @@ for issue in issues:
         continue  # awaiting human approval
 
     if ENHANCEMENT in ls:
-        enhancements.append((p_idx, 0, 0.0, "ENHANCE", issue["number"]))
+        candidates.append(tier_key(ls, tiers) + (1, p_idx, 0, 0.0, "ENHANCE", issue["number"]))
     else:
-        priority.append((p_idx, 0, float(issue["number"]), "FIX", issue["number"]))
+        candidates.append(tier_key(ls, tiers) + (0, p_idx, 0, float(issue["number"]), "FIX", issue["number"]))
 
 if ready_for_train:
     print(f"fix-loop-gate: ready (train): {ready_for_train}", file=sys.stderr)
@@ -337,23 +346,20 @@ if unprioritized:
     print("TRIAGE " + " ".join(str(n) for n in unprioritized))
     sys.exit(0)
 
-priority.sort()
-enhancements.sort()
-if not priority and not enhancements:
+if not candidates:
     print("IDLE")
     sys.exit(0)
 
-# A fresh issue goes before a takeover at the same priority.
-for p_idx, _, _, kind, num in priority:
+# By tier, then bugs before enhancements, then priority; a fresh issue goes
+# before a takeover at the same priority.
+candidates.sort(key=lambda c: c[:6])
+for _, _, is_enh, p_idx, _, _, kind, num in candidates:
     if kind == "TAKEOVER":
-        print(f"TAKEOVER {num} {PRIORITY_LABELS[p_idx]} fix")
+        print(f"TAKEOVER {num} {PRIORITY_LABELS[p_idx]} {'enhance' if is_enh else 'fix'}")
+    elif is_enh:
+        print(f"ENHANCE {num}")
     else:
         print(f"FIX {num} {PRIORITY_LABELS[p_idx]}")
-for p_idx, _, _, kind, num in enhancements:
-    if kind == "TAKEOVER":
-        print(f"TAKEOVER {num} {PRIORITY_LABELS[p_idx]} enhance")
-    else:
-        print(f"ENHANCE {num}")
 PY
 }
 

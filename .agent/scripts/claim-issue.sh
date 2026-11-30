@@ -263,9 +263,19 @@ else
         elif (.labels | map(.name) | any(. == "P3")) then 3
         else 4
         end
-      )
+      ),
+      labels: [.labels[].name]
     }] | sort_by(.priority)
   ' "$WORK/all-issues.json" > "$WORK/candidate-issues.json"
+  # Tier order (#484), shared with fix-loop-gate.sh: hotfix or P0, then security or
+  # dependencies, then the rest; `.autocoder.json` `tiers` overrides the label sets.
+  TIERS_MAIN_WT="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')" || TIERS_MAIN_WT=""
+  if python3 "${SCRIPT_DIR}/claim_tiers.py" sort --config "${TIERS_MAIN_WT:-.}/.autocoder.json" \
+       < "$WORK/candidate-issues.json" > "$WORK/candidate-issues.tiered.json"; then
+    mv "$WORK/candidate-issues.tiered.json" "$WORK/candidate-issues.json"
+  else
+    echo "⚠️  Could not apply the claim tier order; using plain priority order" >&2
+  fi
 
   CANDIDATE_COUNT=$(jq 'length' "$WORK/candidate-issues.json" 2>/dev/null || echo 0)
 
