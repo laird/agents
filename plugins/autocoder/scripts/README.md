@@ -791,7 +791,7 @@ and the hold lifts the moment the red closes), `dep-held` (#458: the issue has a
 `Depends on:` line or a native blocker; the planner lists READYs without the claimable queue's dependency filter so
 the item still has a row, and the note names the dependency; never planned, told once per tip and dependency set; the
 dependency closing, or a `first <issue>` override, admits it; the check is one `_ideps_filter` call per plan; an unreadable dependency holds the
-item, and a call that exits non-zero plans nothing; #462 covers the paths where issue-deps.sh itself fails open), `unchecked`
+item, and a call that exits non-zero plans nothing, a failed GitHub blocked-by scan included, #462), `unchecked`
 (`classifyLimit` launchable items were already found), `no-branch` (the READY names nothing on the remote),
 `foreign-branch` (the READY names a branch that EXISTS but does not belong to the issue, where `no-branch` names none that exists: no `issue-<n>` or `<n>-`
 in its name and no `stack:` line naming it with `#<n>`; never planned; a cycle tells the issue once per tip, naming
