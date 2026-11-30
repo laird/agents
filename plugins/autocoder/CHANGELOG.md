@@ -43,10 +43,10 @@ once (Version Management in `docs/maintaining.md`).
   now lists without the dependency filter and checks dependencies itself, once
   per plan and by the same rule. Such an item gets a `dep-held` row naming the
   dependency, is told once per tip and dependency set, and is planned when the
-  dependency closes or a `first <issue>` override is set. A failed check plans
-  nothing. This also holds READYs listed under `readyStates: working`, which
-  were never dependency-filtered. A `decomposed` parent is still left out of
-  the listing.
+  dependency closes or a `first <issue>` override is set. An unreadable
+  dependency holds the item, and a check that exits non-zero plans nothing.
+  This also holds READYs listed under `readyStates: working`, which were never
+  dependency-filtered. A `decomposed` parent is still left out of the listing.
 - The merge queue no longer takes a short READY listing as the whole queue
   (#452). Each ready state is listed twice, and again after a pause while two
   listings differ; when none agree the plan takes their union. Every item the

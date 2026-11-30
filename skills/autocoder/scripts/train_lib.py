@@ -1345,7 +1345,8 @@ def waiting_on(cfg: Config, items) -> dict:
     issue-deps.sh `_ideps_filter` over the items as listed (body `Depends on:` lines, the backend's native blockers,
     a sub-task never gating its parent, an unreadable dependency counted as open), in ONE call per plan: the
     GitHub backend reads the native blockers once and the outside dependencies in one batched request. A call that
-    fails raises, as a listing does: the queue is then not planned at all, never planned as if nothing waited.
+    exits non-zero raises, as a listing does: the queue is then not planned at all. Where issue-deps.sh itself
+    fails open (a failed GitHub blocker scan reads as no blockers) the item is planned; #462.
     AUTOCODER_IGNORE_DEPENDENCIES=1 in the planner's environment makes every item free, as it does for a claim."""
     if not items:
         return {}
