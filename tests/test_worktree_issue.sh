@@ -87,6 +87,33 @@ OUT=$(mo "$(mj "$(cm hostB-1 "$T/x"),{\"body\":\"🔓 **Releasing claim**\"},$(c
 OUT=$(mo "$(mj '{"body":"🔒 claim my-custom-id 1700000000000 wt=/nonexistent"}')")
 [ -z "$OUT" ] && pass "AUTOCODER_WORKER_ID-style id is never this host's" || fail "got '$OUT'"
 
+# GitHub orphan scan end to end, through the real issues-gh.sh filter (#474). The
+# claimable queue drops every `working` issue, so listing claims as `--state open
+# --label working` always came back empty and no orphan was ever found.
+G="$T/ghproj"
+git init -q "$G"
+printf '{"issueSource":"github"}\n' > "$G/.autocoder.json"
+git -C "$G" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init
+mkdir -p "$T/ghbin"
+cat > "$T/ghbin/gh" <<STUB
+#!/bin/bash
+case "\$1 \$2" in
+  "issue list") cat <<'JSON'
+[{"number":7,"title":"t7","body":"","labels":[{"name":"working"}],"state":"OPEN"},
+ {"number":8,"title":"t8","body":"","labels":[{"name":"P2"}],"state":"OPEN"}]
+JSON
+  ;;
+  "issue view") printf '{"number":%s,"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"🔒 claim hostA-1 1700000000000 start=1 wt=$T/gone-gh-wt"}]}\n' "\$3" ;;
+  *) echo "unhandled gh: \$*" >&2; exit 1 ;;
+esac
+STUB
+chmod +x "$T/ghbin/gh"
+OUT=$(cd "$G" && BASH_ENV="" PATH="$T/ghbin:$PATH" ISSUE_SOURCE=github AUTOCODER_HOST_ID=hostA \
+  bash "$SCRIPT" --project "$G" --orphan-claims 2>&1); RC=$?
+[ "$RC" -eq 0 ] && pass "github orphan scan exits 0" || fail "github orphan scan rc=$RC: $OUT"
+has "github: working claim on a vanished worktree is an orphan" "7${TAB}$T/gone-gh-wt" "$OUT"
+hasnt "github: an issue without working is not a claim" "8${TAB}" "$OUT"
+
 OUT=$(bash "$SCRIPT" --project /nonexistent 2>&1); RC=$?
 [ "$RC" -eq 1 ] && pass "outside a checkout exits 1" || fail "rc=$RC"
 OUT=$(bash "$SCRIPT" --bogus 2>&1); RC=$?

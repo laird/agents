@@ -770,9 +770,7 @@ after Step 6.
 **An iteration is quiescent only when ALL of these hold:**
 
 1. Zero claimable issues — `issue_list --state open` returns `[]`
-2. Zero `working` labels — `issue_list --label working --state open` returns `[]`
-   (this tree's backends predate the 9-verb contract and reject
-   `--state working`; the label filter expresses the same set)
+2. Zero `working` labels — `issue_list --state working` returns `[]`
 3. Zero non-standing `awaiting-integration` issues — subtract issues declared as
    standing conditions in the ```` ```sentinel-standing ```` block of
    `MANAGER-STATE.md` (written by `/manager-handoff`)
