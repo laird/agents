@@ -276,9 +276,9 @@ plan_worker_switch() {
   fi
   [ "$DRY" = true ] && return 0
   if [ -n "$prompt" ]; then
-    "$RESTART" --worktree "$wt" --mux "$mux" --agent "$agent" "${sess[@]}" --prompt "$prompt"
+    "$RESTART" --worktree "$wt" --mux "$mux" --agent "$agent" ${sess[@]+"${sess[@]}"} --prompt "$prompt"
   else
-    "$RESTART" --worktree "$wt" --mux "$mux" --agent "$agent" "${sess[@]}"
+    "$RESTART" --worktree "$wt" --mux "$mux" --agent "$agent" ${sess[@]+"${sess[@]}"}
   fi
 }
 
