@@ -114,6 +114,8 @@ case " $L " in *" ready-for-review "*) ok "its ready label stays" ;; *) bad "rea
 python3 "$ISSUES_PY" get "$CODE" | grep -q "Waiting for the next merge train" && ok "the issue is told" || bad "no comment on the issue"
 grep -q '"outcome": *"joined-train"\|outcome=joined-train\|"joined-train"' "$AUTOCODER_MERGE_EVENTS" 2>/dev/null \
   && ok "the attempt is recorded as joined-train" || bad "attempt event: $(tail -2 "$AUTOCODER_MERGE_EVENTS" 2>/dev/null)"
+jq -e --argjson n "$CODE" 'select(.issue == $n and .event == "released")' "$AUTOCODER_ISSUE_EVENTS" >/dev/null 2>&1 \
+  && bad "the join was recorded as a released claim" || ok "the join records no released claim (a hand-off, not a release)"
 ls "$AUTOCODER_TMP"/autocoder-merge-worktree-* >/dev/null 2>&1 && bad "a merge worktree was left behind" || ok "no merge worktree was created"
 
 # the train's own queue says the same of a listed non-lane READY, and never of a lane item

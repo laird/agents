@@ -191,7 +191,8 @@ merge_queue_train_hold() {
   # The question runs under the host's landing lock, so it is bounded (AUTOCODER_TRAIN_JOIN_TIMEOUT, default
   # 180 s: the tracker's own retry pauses fit inside it). Its stderr is kept apart, so a warning never
   # spoils the verdict line or reaches the issue comment.
-  err=$(mktemp "${TMPDIR:-/tmp}/merge-train-join.err.XXXXXX" 2>/dev/null || echo /dev/null)
+  declare -F autocoder_tmp_root >/dev/null || source "$(dirname "${BASH_SOURCE[0]}")/repo-id-fns.sh"
+  err=$(mktemp "$(autocoder_tmp_root 2>/dev/null || echo "${TMPDIR:-/tmp}")/merge-train-join.err.XXXXXX" 2>/dev/null || echo /dev/null)
   if command -v timeout >/dev/null 2>&1; then
     out=$(timeout "${AUTOCODER_TRAIN_JOIN_TIMEOUT:-180}" python3 "$here/merge-train.py" --repo "$dir" --no-fetch next-train --issue "$issue" --branch "$feature" 2>"$err"); rc=$?
   else

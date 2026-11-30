@@ -859,8 +859,8 @@ once its turn on the host's landing queue comes, before it fetches or checks any
 take the item: it carries every `readyLabels` label (and an `anyLabels` one when set), its READY names this branch,
 it waits on no open dependency, and `readyStates` lists `open`. The job then lands nothing, logs
 `🚂 … waiting for the next merge train` with the reason (the members the train is gating), puts the issue back in
-the open queue with a comment (`issue_requeue`: out of `merging`; its branch on the remote is a claim, so no worker
-takes it up again) and exits 0, recorded as `joined-train`; the next cycle plans it and closes it when it lands.
+the open queue with a comment (the backend's requeue verb, recording no release: out of `merging`; the train's ready label keeps
+`/fix-loop` workers off it, #405) and exits 0, recorded as `joined-train`; the next cycle plans it and closes it when it lands.
 Landing it alone would publish between the train's gate and its push and cost the train a re-sync and a re-gate.
 Every other job lands as before (`land`, with the reason): no live train, no daemon, a lane-labelled item
 (`laneLabels`), the fix of an open red (`redMaster`), a documents-only diff, or an item the next plan would not

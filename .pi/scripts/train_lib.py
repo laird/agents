@@ -1025,8 +1025,8 @@ def next_train(cfg: Config, issue, branch: str):
 
     `join`: a train is live, a daemon runs to launch the next one, and the next plan would take the item: it carries
     every ready label (and an `anyLabels` one when set), its READY names this branch, it waits on no open dependency,
-    and `readyStates` lists `open`, where the job puts a joined issue back (issue_requeue: out of `merging`; its branch
-    on the remote keeps workers off it). Landing it alone now would publish between the train's gate and its push
+    and `readyStates` lists `open`, where the job puts a joined issue back (the backend's requeue: out of `merging`; the
+    train's ready label keeps /fix-loop workers off it, #405). Landing it alone now would publish between the train's gate and its push
     and cost the train a re-sync and a re-gate, so the job lands nothing and the next train takes it.
     `land`: anything else, said why: no live train, no daemon to replan it, a lane-labelled item (`laneLabels`), the
     fix of an open red (`redMaster`), a documents-only diff, or an item the next plan would not take. Those keep

@@ -1017,11 +1017,14 @@ if [ "$OWN_ISSUE" -eq 1 ] \
   MERGE_OUTCOME=joined-train MERGE_REASON="$MERGE_QUEUE_TRAIN_NOTE"
   echo "🚂 Issue #${ISSUE_NUM}: waiting for the next merge train, not landing alone: ${MERGE_QUEUE_TRAIN_NOTE}"
   # Back to the open queue, where the next plan lists it (next-train answered join only when `readyStates`
-  # lists `open`). `merging` comes off; the branch on the remote is a claim, so no worker takes it up again.
-  if ! issue_requeue "$ISSUE_NUM" --comment "🚂 **Waiting for the next merge train** (\`${FEATURE}\` @ \`${FEATURE_SHA:0:8}\`): ${MERGE_QUEUE_TRAIN_NOTE}.
+  # lists `open`). `merging` comes off; the train's ready label keeps /fix-loop workers off it (#405). The
+  # backend's requeue verb is called directly: issue_requeue records a release, and this is a hand-off.
+  if ! "$_ifns_BACKEND_BIN" requeue "$ISSUE_NUM" --comment "🚂 **Waiting for the next merge train** (\`${FEATURE}\` @ \`${FEATURE_SHA:0:8}\`): ${MERGE_QUEUE_TRAIN_NOTE}.
 
-This job landed nothing. The READY stands and the issue is back in the open queue, where the next train plans it; its branch on the remote keeps workers off it. The train closes this issue when it lands the branch." 2>/dev/null; then
+This job landed nothing. The READY stands and the issue is back in the open queue, where the next train plans it; its ready label keeps fix-loop workers off it. The train closes this issue when it lands the branch." >/dev/null 2>&1; then
     echo "⚠️  Could not hand #${ISSUE_NUM} back to the open queue; landing it alone instead."
+    issue_handoff "$ISSUE_NUM" >/dev/null 2>&1 || true   # a requeue that failed partway may have dropped `merging`
+    MERGE_OUTCOME="" MERGE_REASON=""
   else
     exit 0
   fi
