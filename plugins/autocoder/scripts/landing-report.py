@@ -1283,7 +1283,8 @@ def observe(finding, ledgers, deployed, until, repo_id):
         failed = {t for f in report.get("findings") or [] if finding_matches(finding, f) for t in f.get("traces") or []}
         out[side] = {"since": iso(lo), "until": iso(hi), "failures": len(failed),
                      "eligible": (report.get("corpus") or 0) - (report.get("ticks") or 0)}
-    out["seen"] = any(o["failures"] for o in out.values())
+    # a name that matches nothing reads as "0 failing": say so, unless there was nothing to observe
+    out["seen"] = any(o["failures"] for o in out.values()) or not any(o["eligible"] for o in out.values())
     return out
 
 
