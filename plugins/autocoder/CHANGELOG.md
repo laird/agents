@@ -34,6 +34,18 @@ once (Version Management in `docs/maintaining.md`).
   `cost`. A figure that was not measured is null and counted as missing,
   never 0; a session result with no `total_cost_usd` now gives a null
   `cost_usd` instead of 0.
+- An overlapping push re-sync re-gates only the tests its incoming files
+  reach (#459, option 2 of #387). A project sets `AUTOCODER_GATE_SELECT_CMD`
+  to its diff-to-test selection. The command reads the incoming code paths
+  on stdin and prints their tests. `merge-to-integration.sh` runs those
+  tests through the gate command as `AUTOCODER_GATE_RETEST_FILES`, and a
+  pass lands as the new basis `scoped`, which closes the issue like `tested`.
+  The full gate still runs when any incoming file cannot be mapped: the
+  variable is unset, a global or gate-command path arrived, or the
+  selection exits non-zero or names nothing. A failed scoped run is judged
+  by a full run. Every re-sync logs a `🧪 Re-gate: full|scoped|disjoint|docs-resync — <why>`
+  line, so the saving can be measured. Disjoint and documents-only
+  re-syncs behave as before.
 - A confirmation suite for self-improvement proposals (#438), kept out of the
   dev/held-out selection cycle. Confirm cases name the later time window or
   other repository they were drawn from (`eval-author.py new --split confirm

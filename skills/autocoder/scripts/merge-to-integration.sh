@@ -48,6 +48,18 @@
 #         reason to re-run it, whatever this change touched.
 #       AUTOCODER_SCOPED_REGATE  default 1; 0 re-gates every re-sync that brought in work,
 #         for a repo that wants the integration branch itself kept strictly green.
+#   - An overlapping re-sync re-gates only the tests its INCOMING files reach (#459) when the
+#     project names its diff-to-test selection:
+#       AUTOCODER_GATE_SELECT_CMD  run in the re-synced worktree; reads the incoming code
+#         paths on stdin (documents left out), prints the tests to run one per line, and
+#         exits non-zero when any path has no rule. Those tests run through the gate command
+#         as AUTOCODER_GATE_RETEST_FILES (the #298 contract), and a pass is recorded as basis
+#         `scoped`, which closes the issue like `tested`. The FULL gate runs instead whenever
+#         the selection cannot vouch for every incoming file: the variable unset, a global
+#         path or a gate-command path among them, a failing or empty selection, or a tree
+#         whose last gate was not a pass of this change. A failed scoped run is judged by a
+#         full run, never on its own. Each re-sync logs one `🧪 Re-gate: <kind> — <why>` line
+#         (full, scoped, disjoint, docs-resync).
 #   - A re-sync whose incoming files are ALL documents (test-cmd-fns.sh's is_docs_path:
 #     Markdown, reStructuredText, AsciiDoc, docs/, plus AUTOCODER_DOCS_PATHS, minus
 #     AUTOCODER_DOCS_CODE_PATHS), none of them a file this change touched or a path the
@@ -819,7 +831,7 @@ _close_or_park() {
     if [ "$PUSHED" -eq 1 ]; then
       local basis_note=""
       case "$PUBLISH_BASIS" in
-        tested|docs-only|docs-resync|already-landed) ;;
+        tested|docs-only|docs-resync|scoped|already-landed) ;;
         *) basis_note="
 
 ⚠️ It was closed before this job could decide: it landed on basis \`${PUBLISH_BASIS}\`, which would normally park it under \`awaiting-integration\` until a green tip. ${PARK_NOTE}" ;;
@@ -840,7 +852,7 @@ ${summary}${basis_note}
     issue_update "$ISSUE_NUM" --remove-label "working" 2>/dev/null || true
     if [ "$PUSHED" -eq 1 ]; then
       case "$PUBLISH_BASIS" in
-        tested|docs-only|docs-resync|already-landed)
+        tested|docs-only|docs-resync|scoped|already-landed)
           if "${_MTI_DIR}/verify-shipped.sh" "$landed" >/dev/null 2>&1; then
             issue_update "$ISSUE_NUM" --remove-label "awaiting-integration" 2>/dev/null || true
           fi ;;
@@ -849,7 +861,7 @@ ${summary}${basis_note}
     return 0
   fi
   case "$PUBLISH_BASIS" in
-    tested|docs-only|docs-resync|already-landed) ;;
+    tested|docs-only|docs-resync|scoped|already-landed) ;;
     *)
       MERGE_OUTCOME=parked
       _park "⏳ **Landed on \`${INTEGRATION_BRANCH}\` as \`${landed}\`, not closed.** ${PARK_NOTE}
@@ -1304,6 +1316,9 @@ echo "ℹ️  Rebased ${FEATURE} (${FEATURE_SHA:0:8}) onto origin/${INTEGRATION_
 #                 the gate passed on TESTED_TREE; a later re-sync brought in documents
 #                 only, which no test stage reads, so the published tree differs from
 #                 the tested one in documents alone (DOCS_RESYNC_FILES of them)
+#      scoped     the full gate passed on this change; an overlapping re-sync was then
+#                 re-gated on only the tests its incoming files reach (#459), and those
+#                 passed on TESTED_TREE. Closes like tested.
 #      disjoint   the gate passed on TESTED_TREE; a later re-sync brought in files that
 #                 touch neither this change nor a global path, so the published tree is
 #                 by construction not the tested one
@@ -1311,7 +1326,8 @@ echo "ℹ️  Rebased ${FEATURE} (${FEATURE_SHA:0:8}) onto origin/${INTEGRATION_
 #      red-base-disjoint
 #                 red-base, then a disjoint re-sync: the published tree is neither tree
 #                 the gate ran on
-#    Only tested and docs-only let _close_or_park close the issue; the rest park it.
+#    Only tested, docs-only, docs-resync and scoped let _close_or_park close the issue; the
+#    rest park it.
 TESTED_TREE=""
 PUBLISH_BASIS=""
 # Re-syncs a failed gate made because origin/<integration> moved past the tree's base (#375).
@@ -1323,6 +1339,8 @@ RED_BASE_TREE=""
 RED_BASE_FAILURES=""
 RED_BASE_EXTRA=""   # failures the base named alone, beyond the shared ones (#326)
 DOCS_RESYNC_FILES=0
+GATE_SCOPE_TESTS=""      # the next _gate_integrated_tree runs only these tests (#459)
+SCOPED_REGATE_TESTS=""   # the tests the last scoped re-gate passed, for the success line
 
 # The host could not run the gate on <where> (trees <started> -> <left>; <line> decided
 # it). That is no verdict about master or this change: forget any fail the cache just
@@ -1383,13 +1401,22 @@ _gate_integrated_tree() {
   local tree head_before after base_sha base_tree base_left at base_at infra
   local -a integrated_failures base_failures
   local only_integrated only_base retest_files
+  # GATE_SCOPE_TESTS (#459): this run is a scoped re-gate of those tests only, through the
+  # retest contract (#298). It is consumed here, so every later call is a full gate.
+  local scope="${GATE_SCOPE_TESTS:-}"
+  GATE_SCOPE_TESTS=""
   MERGE_RED_BASE=0   # a re-gate on a new tip measures the base again
   RED_BASE_EXTRA=""
-  unset AUTOCODER_GATE_RETEST_FILES   # set only for the base run below (#298)
+  unset AUTOCODER_GATE_RETEST_FILES   # set only for the base run below (#298), or a scoped run
   head_before=$(git rev-parse HEAD)
   tree=$(git rev-parse "HEAD^{tree}")
   at=$(_gate_log_size)
-  echo "🧪 Gating the integrated tree ${tree:0:8}: $TEST_CMD"
+  if [ -n "$scope" ]; then
+    export AUTOCODER_GATE_RETEST_FILES="$scope"
+    echo "🧪 Scoped re-gate of the integrated tree ${tree:0:8}: AUTOCODER_GATE_RETEST_FILES=\"${scope}\" $TEST_CMD"
+  else
+    echo "🧪 Gating the integrated tree ${tree:0:8}: $TEST_CMD"
+  fi
   : > "$GATE_LAST"
   # A gate already ran on an earlier tree: that run is thrown away by this re-gate.
   DISCARDED_S=$((DISCARDED_S + GATE_LAST_S)) GATE_LAST_S=0
@@ -1408,11 +1435,24 @@ _gate_integrated_tree() {
     fi
     TESTED_TREE="$after"
     PUBLISH_BASIS=tested
+    if [ -n "$scope" ]; then
+      unset AUTOCODER_GATE_RETEST_FILES
+      PUBLISH_BASIS=scoped
+      SCOPED_REGATE_TESTS="$scope"
+    fi
     return 0
   fi
 
   _landing_gate_done $((SECONDS - _g0))
   _stage_timings_end; STAGE_ARGS="$RUN_STAGE_ARGS"
+  if [ -n "$scope" ]; then
+    # A scoped run judges nothing on its own: the full gate decides what the failure means
+    # (this change, a red base, a flake, the host), as it would have without the scope.
+    unset AUTOCODER_GATE_RETEST_FILES
+    echo "🧪 Re-gate: full — the scoped re-gate failed on tree ${tree:0:8}; running the full gate to judge it"
+    _gate_integrated_tree
+    return
+  fi
   # The command may have committed inside its worktree before failing; the tree it left
   # is the one its fail record (and any refusal) is about as much as the one it started on.
   after=$(git rev-parse "HEAD^{tree}")
@@ -1644,6 +1684,45 @@ _resync_overlap() {
   return 1
 }
 
+# The tests an overlapping re-sync's INCOMING files reach (#459), from the project's own
+# diff-to-test selection, AUTOCODER_GATE_SELECT_CMD. It runs in the re-synced worktree, reads
+# the incoming code paths on stdin (one per line; documents are left out, no test reads
+# them), prints the tests to run, one per line, and exits non-zero when any path has no rule.
+# rc 0 prints "<n>\t<tests, space-separated>"; rc 1 prints why the full gate must run instead.
+# Full whenever the selection cannot vouch for every file: no command, a global path or a path
+# the gate command runs (build, config, CI), a failing or empty selection, or a tree whose last
+# gate was not a pass of this change (a scoped pass never stands in for the first full one).
+_scoped_regate_tests() {
+  local old="$1" new="$2" f why errf sel rc
+  local -a code=()
+  [ -n "${AUTOCODER_GATE_SELECT_CMD:-}" ] \
+    || { echo "no AUTOCODER_GATE_SELECT_CMD (the project's diff-to-test selection) is set"; return 1; }
+  case "$PUBLISH_BASIS" in
+    tested|scoped|docs-resync) ;;
+    *) echo "the tree's last gate is not a pass of this change (basis ${PUBLISH_BASIS:-none})"; return 1 ;;
+  esac
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    if why=$(_path_is_global "$f"); then
+      echo "$f is $why, which no test selection covers"
+      return 1
+    fi
+    is_docs_path "$f" || code+=("$f")
+  done < <(git diff --name-only --no-renames "$old" "$new")
+  [ "${#code[@]}" -gt 0 ] \
+    || { echo "the incoming files are documents only, one of them a file this change touched"; return 1; }
+  errf=$(mktemp "${TMP_ROOT:-/tmp}/autocoder-select.XXXXXX") || { echo "could not make a temp file"; return 1; }
+  sel=$(cd "$WORKTREE_DIR" && printf '%s\n' "${code[@]}" | bash -c "$AUTOCODER_GATE_SELECT_CMD" 2>"$errf"); rc=$?
+  why=$(grep -m1 . "$errf"); rm -f "$errf"
+  if [ "$rc" -ne 0 ]; then
+    echo "the selection maps no tests for an incoming file (exit ${rc}${why:+: $why})"
+    return 1
+  fi
+  sel=$(printf '%s\n' "$sel" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep . | paste -sd' ' -)
+  [ -n "$sel" ] || { echo "the selection named no tests for ${#code[@]} incoming code file(s)"; return 1; }
+  printf '%s\t%s\n' "${#code[@]}" "$sel"
+}
+
 
 # AUTOCODER_DOCS_RESYNC_CMD on the re-synced tree (a repo's cheap document checks): rc 0
 # when unset or passing; on failure says so and returns 1, so the delta is re-gated as code.
@@ -1690,7 +1769,7 @@ for attempt in 1 2 3 4 5; do
   # so anything else moved HEAD behind the gate's back (a hook, a stage that committed
   # after the record). That tree goes through the gate again BEFORE the push, instead of
   # being pushed and then declared an internal error afterwards.
-  if [ "$PUBLISH_BASIS" = tested ]; then
+  if [ "$PUBLISH_BASIS" = tested ] || [ "$PUBLISH_BASIS" = scoped ]; then
     HEAD_TREE=$(git rev-parse "HEAD^{tree}")
     if [ "$HEAD_TREE" != "$TESTED_TREE" ]; then
       echo "⚠️  HEAD's tree ${HEAD_TREE:0:8} is not the tested tree ${TESTED_TREE:0:8} (last commit: $(git log -1 --format='%h %s')); not pushing an untested tree. Re-gating it."
@@ -1719,25 +1798,37 @@ for attempt in 1 2 3 4 5; do
     # Someone else landed the same changes while we gated.
     _nothing_left_to_land "$INT_NEW_SHA"
   fi
+  # Every branch below logs one "🧪 Re-gate: <kind> — <why>" line (#459): full, scoped,
+  # disjoint or docs-resync, so a job log shows which re-gate each re-sync cost.
   if [ "$REBASE_RESOLVED" -eq 1 ]; then
     echo "ℹ️  Re-sync needed a conflict resolution; re-gating the merged tree"
+    echo "🧪 Re-gate: full — the re-sync needed a conflict resolution"
     _gate_integrated_tree
   elif [ "$(git rev-parse HEAD)" != "$BEFORE_RESYNC" ]; then
     if DOCS_COUNT=$(_resync_docs_only "$INT_SEEN_SHA" "$INT_NEW_SHA") && _docs_resync_checks_pass; then
       echo "ℹ️  Documents-only re-sync (${DOCS_COUNT} incoming files, all documents, none this change touched): test stages not re-run; pushing the gated work"
+      echo "🧪 Re-gate: docs-resync — ${DOCS_COUNT} incoming files, all documents"
       _note_docs_resync "$DOCS_COUNT"
     elif [ "$SCOPED_REGATE" != "1" ]; then
       echo "ℹ️  Re-sync brought in new work and the scoped re-gate is off; re-gating the merged tree"
+      echo "🧪 Re-gate: full — the scoped re-gate is off"
       _gate_integrated_tree
     elif OVERLAP=$(_resync_overlap "$INT_SEEN_SHA" "$INT_NEW_SHA"); then
       echo "ℹ️  Re-sync brings in ${OVERLAP}; re-gating the merged tree"
+      if SCOPE=$(_scoped_regate_tests "$INT_SEEN_SHA" "$INT_NEW_SHA"); then
+        echo "🧪 Re-gate: scoped: ${SCOPE%%$'\t'*} files -> ${SCOPE#*$'\t'} — every incoming code file maps to its tests"
+        GATE_SCOPE_TESTS="${SCOPE#*$'\t'}"
+      else
+        echo "🧪 Re-gate: full — ${SCOPE}"
+      fi
       _gate_integrated_tree
     else
       INCOMING_COUNT=$(git diff --name-only --no-renames "$INT_SEEN_SHA" "$INT_NEW_SHA" | wc -l | tr -d ' ')
       echo "ℹ️  Disjoint re-sync (${INCOMING_COUNT} incoming files, none overlap this change); pushing the already-gated work"
+      echo "🧪 Re-gate: disjoint — ${INCOMING_COUNT} incoming files, none overlap this change"
       case "$PUBLISH_BASIS" in
-        tested|docs-resync) PUBLISH_BASIS=disjoint ;;
-        red-base)           PUBLISH_BASIS=red-base-disjoint ;;
+        tested|docs-resync|scoped) PUBLISH_BASIS=disjoint ;;
+        red-base)                  PUBLISH_BASIS=red-base-disjoint ;;
       esac
     fi
   fi
@@ -1804,6 +1895,8 @@ case "$PUBLISH_BASIS" in
       echo "❌ Internal error: published tree ${LOCAL_TREE:0:8} is not the tree the tests passed on (${TESTED_TREE:0:8})." >&2
       _fail 1 "internal error: published tree ${LOCAL_TREE:0:8} is not the tested tree ${TESTED_TREE:0:8}"
     fi ;;
+  scoped)
+    echo "✅ Issue #${ISSUE_NUM} merged into '${INTEGRATION_BRANCH}': the full gate passed on this change; an overlapping re-sync was then re-gated on the tests its incoming files reach (${SCOPED_REGATE_TESTS}), which passed on tree ${TESTED_TREE:0:8}$([ "$DOCS_RESYNC_FILES" -gt 0 ] && echo ", and ${DOCS_RESYNC_FILES} document files arrived after it"); published tree ${LOCAL_TREE:0:8}." ;;
   docs-resync)
     echo "✅ Issue #${ISSUE_NUM} merged into '${INTEGRATION_BRANCH}': tests passed on tree ${TESTED_TREE:0:8}; a documents-only re-sync (${DOCS_RESYNC_FILES} document files) then published tree ${LOCAL_TREE:0:8} without re-running the test stages." ;;
   disjoint)
