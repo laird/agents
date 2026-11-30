@@ -87,13 +87,14 @@ _ideps_gh_blockers() {
   if ! git remote get-url origin >/dev/null 2>&1 || ! command -v gh >/dev/null 2>&1; then
     echo '{}'; return 0
   fi
-  # An origin that is a local path (a bare repo, a test fixture) is no GitHub repository,
-  # whatever gh says: without a login, gh fails its auth check before it looks at the
-  # remote, and that must not read as a failed scan (#479).
-  if _ideps_origin_is_local; then
-    echo '{}'; return 0
-  fi
   if ! repo=$(_ideps_gh_repo); then
+    # An origin that is a local path (a bare repo, a test fixture) is no GitHub repository.
+    # Without a login gh fails its auth check before it reads the remote, so its error text
+    # never says so; that failure must not read as a failed scan (#479). gh is still asked
+    # first: a stand-in gh (the eval harness's fake) answers for a local origin.
+    if _ideps_origin_is_local; then
+      echo '{}'; return 0
+    fi
     # An origin that is not a GitHub repository (a local bare repo, another host) has nothing
     # to ask: gh says so plainly. Any other failure (a rate limit, an outage) is a failed scan.
     # Text first, then match: a caller under pipefail (fix-loop-gate.sh) would read gh's exit 1 as no match.

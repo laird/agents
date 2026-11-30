@@ -173,14 +173,14 @@ NATIVE=$(cd "$TMP/noorigin" && git remote add origin /nowhere.git 2>/dev/null; b
 check "an origin that is not a GitHub repository: no blockers" "$NATIVE" "{}
 rc=0"
 # #479: with no gh login, gh fails its auth check before it reads the remote. A local-path
-# origin still has nothing to ask, and gh is not asked at all.
+# origin still has nothing to ask: the failure there is not a failed scan.
 GH_NOAUTH="gh() { echo gh-called >> '$TMP/gh-noauth-calls'; echo 'To get started with GitHub CLI, please run:  gh auth login' >&2; return 4; }"
 rm -f "$TMP/gh-noauth-calls"
 NATIVE=$(cd "$TMP/noorigin" && bash -c "set -o pipefail; $GH_NOAUTH
   source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
 check "no gh login, local-path origin: no blockers" "$NATIVE" "{}
 rc=0"
-check "no gh login, local-path origin: gh is not asked" "$([ -e "$TMP/gh-noauth-calls" ] && echo asked || echo not-asked)" "not-asked"
+check "no gh login, local-path origin: gh was asked first" "$([ -e "$TMP/gh-noauth-calls" ] && echo asked || echo not-asked)" "asked"
 mkdir -p "$TMP/fileorigin" && git -C "$TMP/fileorigin" init -q && git -C "$TMP/fileorigin" remote add origin "file:///nowhere.git"
 NATIVE=$(cd "$TMP/fileorigin" && bash -c "set -o pipefail; $GH_NOAUTH
   source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
