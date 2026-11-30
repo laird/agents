@@ -139,9 +139,14 @@ keep_reason() {
   pr=$(printf '%s\n' "$PR_REFS" | awk -v n="$n" '$1 == n { print $2; exit }')
   [ -n "$pr" ] && { echo "open PR #${pr}"; return; }
   for base in "$TMP_ROOT/autocoder-merge-${REPO_ID}-${n}" "$TMP_ROOT/autocoder-merge-${n}"; do
-    # A run.sh with no exit code is a job the sentinel may be re-running (it drops the pid first).
+    # A fresh run.sh (or .rerun) with no pid and no exit code is a job being launched, or
+    # one the sentinel is re-running (it drops the pid first). An old one is a leftover the
+    # sentinel already gave up on, and waits on nothing.
     if [ ! -f "$base.pid" ]; then
-      [ -f "$base.run.sh" ] && [ ! -f "$base.exit" ] && { echo "merge job recorded with no exit code; the sentinel decides"; return; }
+      if [ -f "$base.run.sh" ] && [ ! -f "$base.exit" ] \
+         && [ -n "$(find "$base.run.sh" "$base.rerun" -maxdepth 0 -mmin -10 2>/dev/null)" ]; then
+        echo "merge job starting with no pid yet; the sentinel decides"; return
+      fi
       continue
     fi
     pid=$(cat "$base.pid" 2>/dev/null)

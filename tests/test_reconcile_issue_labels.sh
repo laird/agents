@@ -21,6 +21,7 @@ assert_has() {
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 export ISSUE_SOURCE=github
+unset INTEGRATION_BRANCH   # a worker shell may export it; the tests pick the branch themselves
 export FAKE_GH_DIR="$TMP/issues"
 export AUTOCODER_TMP="$TMP/merge-state"
 export FAKE_PRS="$TMP/prs.json"
@@ -121,7 +122,8 @@ add_issue 21 OPEN "bug,$AI"                    # only mentioned, PR for #210: re
 add_issue 22 OPEN "bug"                        # no label: not considered
 add_issue 3 OPEN "bug,$AI"                     # tip ref is -13, not -3: removed
 add_issue 4 OPEN "bug,$AI"                     # commit is "#140:", not "#4": removed
-add_issue 23 OPEN "bug,$AI"                    # run.sh, no pid, no exit: kept
+add_issue 23 OPEN "bug,$AI"                    # fresh run.sh, no pid, no exit: kept
+add_issue 24 OPEN "bug,$AI"                    # hour-old run.sh left behind: removed
 
 cat > "$FAKE_PRS" <<'EOF'
 [{"number": 911, "title": "Some work", "body": "", "headRefName": "feature/issue-11"},
@@ -135,6 +137,8 @@ echo "$DEAD" > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-17.pid"
 echo "$DEAD" > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-18.pid"
 echo 0 > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-18.exit"
 echo true > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-23.run.sh"
+echo true > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-24.run.sh"
+touch -d "1 hour ago" "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-24.run.sh"
 
 RUN() { bash "$S/reconcile-issue-labels.sh" --integration master "$@" 2>&1; }
 
@@ -156,7 +160,8 @@ assert_has "#14 kept for its landed commit" "#14 kept (landed on master as" "$ou
 assert_has "#15 kept while merging"         "#15 kept (labelled merging)" "$out"
 assert_has "#16 kept for a live merge job"  "#16 kept (merge job running (pid $$))" "$out"
 assert_has "#17 kept for a dead job with no exit code" "#17 kept (merge job ended with no recorded exit code" "$out"
-assert_has "#23 kept while a run.sh has no exit code" "#23 kept (merge job recorded with no exit code" "$out"
+assert_has "#23 kept while a run.sh has no exit code" "#23 kept (merge job starting with no pid yet" "$out"
+assert_has "#24 loses the label to an old leftover run.sh" "#24 -awaiting-integration" "$out"
 assert_has "#3 is not matched by the -13 tip ref" "#3 -awaiting-integration" "$out"
 assert_has "#4 is not matched by the #140: commit" "#4 -awaiting-integration" "$out"
 assert_has "#19 kept when pushed for review" "#19 kept (pushed for review without a pull request)" "$out"
@@ -210,7 +215,7 @@ rm -f CLAUDE.md "$FAKE_GH_DIR/30.json"
 # ── --apply ──
 out=$(RUN --apply); rc=$?
 assert_eq "--apply exits 0" 0 "$rc"
-for n in 3 4 10 18 21; do
+for n in 3 4 10 18 21 24; do
   assert_eq "--apply removes the label from #$n" no "$(has_label $n)"
   assert_eq "--apply comments on #$n" 1 "$(comments $n)"
 done
