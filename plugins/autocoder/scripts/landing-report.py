@@ -1238,7 +1238,7 @@ def loop_changes(path, since, until):
                 "finding": r.get("finding"), "counts": dict(counts), "cases": cases,
                 "protected_regressions": [case for case in protected if isinstance(case, str)] if isinstance(protected, list) else [], "reason": r.get("reason"),
             })
-        if r.get("finding") and r["finding"] not in out[d]["findings"]:
+        if isinstance(r.get("finding"), str) and r["finding"] and r["finding"] not in out[d]["findings"]:
             out[d]["findings"].append(r["finding"])
     return out
 
@@ -1256,10 +1256,13 @@ def same_sha(a, b):
 
 def git_contains(repo, ancestor, descendant):
     """True when the harness checkout `repo` has `ancestor` in `descendant`'s history; False when it can tell it does not."""
-    if not repo:
+    if not repo or not all(re.fullmatch(r"[0-9a-fA-F]{7,64}", str(x)) for x in (ancestor, descendant)):
         return False
-    r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", str(ancestor), str(descendant)],
-                       capture_output=True, text=True)
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "merge-base", "--is-ancestor", str(ancestor), str(descendant)],
+                           capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return False
     return r.returncode == 0
 
 
@@ -1280,6 +1283,7 @@ def observe(finding, ledgers, deployed, until, repo_id):
         failed = {t for f in report.get("findings") or [] if finding_matches(finding, f) for t in f.get("traces") or []}
         out[side] = {"since": iso(lo), "until": iso(hi), "failures": len(failed),
                      "eligible": (report.get("corpus") or 0) - (report.get("ticks") or 0)}
+    out["seen"] = any(o["failures"] for o in out.values())
     return out
 
 
@@ -1292,15 +1296,17 @@ def loop_tracked(decisions_path, track_path, ledgers, since, until, repo_id, har
     start = since - timedelta(weeks=TRACK_LOOKBACK_WEEKS)
     accepted = {}
     for t, r in rows:
+        finding, after = r.get("finding"), r.get("after")
         if decision_of(r) == "accept" and start <= t < until:
-            key = (r.get("finding"), str(r.get("after") or ""))
+            # a field of the wrong type is a partial record: show it unnamed rather than fail the week page
+            key = (finding if isinstance(finding, str) else None, after if isinstance(after, str) else "")
             if key not in accepted or t < accepted[key]:
                 accepted[key] = t
     if not accepted:
         return {"na": f"no change accepted in the week or the {TRACK_LOOKBACK_WEEKS} weeks before it"}
     track = [(t, r) for t, r in (dated_rows(track_path) or []) if t < until]
     merges = sorted(((t, r) for t, r in track if r.get("event") == "merged"), key=lambda x: x[0])
-    deploys = sorted(((t, r) for t, r in track if r.get("event") == "deployed" and r.get("sha")), key=lambda x: x[0])
+    deploys = sorted(((t, r) for t, r in track if r.get("event") == "deployed" and isinstance(r.get("sha"), str) and r["sha"]), key=lambda x: x[0])
     out = []
     for (finding, after), t in sorted(accepted.items(), key=lambda kv: kv[1]):
         item = {"finding": finding, "after": after or None, "accepted": iso(t), "merged": None, "deployed": None, "observed": None}
@@ -1343,7 +1349,8 @@ def tracked_text(tr):
                 sides.append(f"{side} {x['failures']} failing of {x['eligible']} attempts" if x["eligible"]
                              else f"{side}: no attempt observed")
             stages.append(f"observed (attempts started within {OBSERVE_WINDOW.days} days of the deployment): " + ", ".join(sides)
-                          + ("" if o["after"]["eligible"] else ", so the after-count is not a result yet"))
+                          + ("" if o["after"]["eligible"] else ", so the after-count is not a result yet")
+                          + ("" if o["seen"] else "; the finding was seen in neither window, so check its name"))
         out.append(f"    - {c['finding'] or 'Unnamed finding'} ({str(c['after'] or 'no sha')[:10]}): " + "; ".join(stages))
     return out
 

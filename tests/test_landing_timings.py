@@ -1339,7 +1339,7 @@ def test_week_page_finding_key_narrows_the_observed_failure(tmp_path):
     _, (item,) = tracked_lines(out)
     # test_y.sh's red is the 17:00 attempt, after the deployment; test_x.sh's (11:00) is a different key
     assert "merged: not recorded; deployed 2026-11-20 15:30Z as an unnamed version (bbbb2222)" in item
-    assert item.endswith("before 0 failing of 6 attempts, after 1 failing of 17 attempts")
+    assert item.endswith("before 0 failing of 7 attempts, after 1 failing of 16 attempts")
 
 
 def test_week_page_a_deployment_before_any_attempt_is_not_a_result_yet(tmp_path):
@@ -1379,3 +1379,19 @@ def test_week_page_says_na_when_nothing_was_accepted_or_there_is_no_track(tmp_pa
     decisions = jsonl(tmp_path / "d2.jsonl", [accepted("2026-11-18T12:00:00Z", "reclaimed", "bbbb2222")])
     out = report(*LOOP_LEDGERS, "--eval-decisions", str(decisions), "--harness-track", str(tmp_path / "no-track.jsonl"), env=loop_env(tmp_path)).stdout
     assert tracked_lines(out)[1] == ["    - reclaimed (bbbb2222): accepted 2026-11-18 12:00Z; merged: not recorded; deployed: not recorded; observed: n/a (not deployed)"]
+
+
+def test_week_page_flags_a_finding_seen_in_neither_window_and_survives_malformed_rows(tmp_path):
+    decisions = jsonl(tmp_path / "d.jsonl", [
+        accepted("2026-11-18T12:00:00Z", "reclaimd", "bbbb2222"),                       # a misspelt finding
+        {**accepted("2026-11-18T13:00:00Z", "x", "cccc3333"), "finding": ["a"], "after": {"b": 1}}])   # a partial record
+    ledger = tmp_path / "t.jsonl"
+    track(ledger, "deployed", "--sha", "bbbb2222", "--ts", "2026-11-20T20:00:00Z")
+    with ledger.open("a") as f:
+        f.write(json.dumps({"ts": "2026-11-20T21:00:00Z", "event": "deployed", "sha": ["--output=x"]}) + "\n")
+    r = report(*LOOP_LEDGERS, "--eval-decisions", str(decisions), "--harness-track", str(ledger), env=loop_env(tmp_path))
+    assert r.returncode == 0, r.stderr
+    _, items = tracked_lines(r.stdout)
+    assert items[0].endswith("before 0 failing of 11 attempts, after 0 failing of 12 attempts; "
+                             "the finding was seen in neither window, so check its name")
+    assert items[1].startswith("    - Unnamed finding (no sha): accepted 2026-11-18 13:00Z; merged: not recorded; deployed: not recorded")
