@@ -45,6 +45,7 @@ READY_TIPS = ("named", "current")   # `readyTip`: hold the branch's tip to the s
 # A sha anywhere else on the line (another branch of a stack quoted before the tip, a base, a CI number)
 # names nothing, so the rule fails open to the branch's current tip, never to a refusal.
 NAMED_SHA_RE = re.compile(r"^\s*(?:@|at|:)?\s*`?([0-9a-f]{7,40})`?(?![0-9A-Za-z])")
+NEXT_TRAIN_NOTE = "waits for the next train: a train is live, and a non-lane READY joins the next one rather than landing beside it (#460)"
 PREFLIGHT_NOTE = "preflight READY (enqueued from a host that does not gate): the batch gate is its first full test"
 # A READY comment SAYS so first. Its first line matches readyPattern, and the lead before the match (a swarm
 # or worker prefix: `[swarm] worker `w`: **READY**`) names no branch, no sha and no issue reference and
@@ -1001,6 +1002,55 @@ def train_carries(cfg: Config, branch: str):
     return None
 
 
+def train_members(cfg: Config) -> list:
+    """The live train's member issues (current.tsv's first column), in its order; [] when it has none yet."""
+    cur = cfg.state_dir / "current.tsv"
+    if not cur.is_file():
+        return []
+    return [ln.split("\t")[0] for ln in cur.read_text().splitlines() if ln.strip()]
+
+
+def next_train(cfg: Config, issue, branch: str):
+    """(verdict, reason) for a solo merge job about to land <branch> for <issue> (#460, #387 option 3).
+
+    `join`: a train is live, and the item is a READY the train can plan (it carries the first ready label and its
+    READY names this branch). Landing it alone now would publish between the train's gate and its push and cost
+    the train a re-sync and a re-gate, so the job lands nothing and the item waits for the next train, which takes
+    it as it takes any READY. `land`: anything else, said why: no live train, a lane-labelled item (`laneLabels`),
+    the fix of an open red (`redMaster`), a documents-only diff, or an item the train cannot see (no ready label,
+    no READY naming this branch). Those keep their immediate paths, as the red-hold rule does.
+
+    A tracker read that fails raises RuntimeError; the caller lands as configured, since a train that cannot be
+    asked must never strand a landing."""
+    if not train_live(cfg):
+        return "land", "no merge train is live"
+    names = {branch, branch.removeprefix("refs/heads/"), branch.removeprefix(f"refs/remotes/{cfg.remote}/"), branch.removeprefix(f"{cfg.remote}/")}
+    r = tracker(cfg, "issue_get", str(issue), check=False)
+    if r.returncode != 0:
+        raise RuntimeError(f"issue_get {issue} exited {r.returncode}: {(r.stderr or r.stdout).strip()[:200]}")
+    try:
+        data = json.loads(r.stdout)
+    except ValueError as e:
+        raise RuntimeError(f"issue_get {issue}: unreadable body ({e})")
+    labels = [(lb["name"] if isinstance(lb, dict) else str(lb)) for lb in (data.get("labels") or [])]
+    lane = [lb for lb in labels if lb in cfg.lane_labels]
+    if lane:
+        return "land", f"lane-labelled (`{lane[0]}`): a lane item lands at once"
+    if cfg.ready_labels[0] not in labels:
+        return "land", f"no `{cfg.ready_labels[0]}` label: the train does not list this issue"
+    picked = pick_ready(cfg, ready_comments(data), issue)
+    if not picked or picked.get("branch") not in names:
+        return "land", "no READY names this branch: the train would not plan it"
+    if any(picked["branch"] in red["branches"] for red in red_master_open(cfg)):
+        return "land", "the fix of an open red integration branch lands at once"
+    if docs_only_diff(cfg, cfg.remote_ref(picked["branch"])):
+        return "land", "a documents-only diff lands at once"
+    members = train_members(cfg)
+    gating = f"a merge train is gating {', '.join('#' + m for m in members)}" if members else "a merge train is planning"
+    return "join", (f"{gating}; landing this alone would publish under it and cost it a re-gate, so it joins the next train "
+                    f"(its READY stands; nothing to do on your side)")
+
+
 # ── live gates: what the queue never plans beside ───────────────────────────────────────
 def pid_alive(pid: int) -> bool:
     try:
@@ -1875,7 +1925,7 @@ def read_item(cfg: Config, issue):
     return ready_comments(data), 0, ""
 
 
-def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, listing=None):
+def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, listing=None, mark_next_train=False):
     """The ordered queue: [{order, state, issue, branch, tip, rank, created, note, basis, named, followed}].
 
     EVERY LABELLED ITEM GETS A ROW. An item whose READY cannot be read is `unread` (the read exited non-zero
@@ -1885,7 +1935,9 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     numbers a daemon tick listed as launchable before it launched the cycle) adds an `unlisted` row for each
     one the plan's own listing does not return, so a listing lost in transport names what it lost. `log(line)`
     receives one line per such row (the daemon keeps them in its log) and each `listing short` line;
-    `listing`, when given, is filled with each ready state's listing counts (list_items).
+    `listing`, when given, is filled with each ready state's listing counts (list_items). `mark_next_train` (the
+    `queue` listing, #460): while a train is live, each launchable row is `nextTrain` and its note says it waits for
+    the next train, as does the status line.
 
     `basis` is `preflight` for a READY enqueue.sh posted from a host that does not gate (the batch gate is
     its first full test; a launchable one's note says so), else `ready`. `named` is the sha the READY names
@@ -1911,6 +1963,9 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     lifted_shas = [lifted[red["number"]] for red in reds if red["number"] in lifted]
     ci_backs = ci_hold_backs(cfg, landed)
     ci_greens = ci_green_notes(cfg, lifted)
+    # #460: a reader outside the train (`queue`) marks a launchable item as waiting for the next train while one is live.
+    # A cycle plans under its own lease, so it never asks.
+    live = mark_next_train and train_live(cfg)
 
     def key(it):
         lane = 0 if any(lb in cfg.lane_labels for lb in it["labels"]) else 1
@@ -1953,13 +2008,15 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
         if not skip and state in ("queue", "launched"):
             found += 1
         basis = picked.get("basis") or "ready"
-        parts = ([PREFLIGHT_NOTE] if basis == "preflight" and state == "queue" else []) + ([note] if note != "-" else []) + ([named_text] if named_text else [])
+        waits_train = live and state == "queue" and not any(lb in cfg.lane_labels for lb in it["labels"])   # a lane item lands at once
+        parts = ([PREFLIGHT_NOTE] if basis == "preflight" and state == "queue" else []) + ([NEXT_TRAIN_NOTE] if waits_train else []) \
+            + ([note] if note != "-" else []) + ([named_text] if named_text else [])
         rows.append({"order": n, "state": state, "issue": issue, "branch": picked["branch"] or picked.get("foreign") or "-", "tip": tip,
                      "rank": priority_rank(cfg, it["labels"]), "created": it["createdAt"] or "-", "note": "; ".join(parts) or "-", "basis": basis,
                      "named": (picked.get("named") or "-"),
                      "followed": named_text if named_kind == "taken" and state in ("queue", "launched") else "",
                      "readyAt": ledger_ts(picked.get("createdAt")) or "", "red": [red["number"] for red in holding],
-                     "lifted": lifted_shas, "ciBack": ci_backs, "ciGreen": ci_greens, "deps": deps})
+                     "lifted": lifted_shas, "ciBack": ci_backs, "ciGreen": ci_greens, "deps": deps, "nextTrain": waits_train})
     if expected is not None:
         want = {int(x) for x in expected}
         listed = {it["number"] for it in items}
@@ -2019,6 +2076,7 @@ def repo_id(cfg: Config):
 
 def status_line(rows, when=None):
     when = when or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+    waiting = []
     counts, nxt, named, preflight, reds, lifted, backs, greens = {}, None, {"no-branch": [], "in-lane": [], "held": [], "dep-held": [], "unread": [], "unlisted": []}, 0, [], [], [], []
     for r in rows:
         reds = r.get("red") or reds
@@ -2033,6 +2091,8 @@ def status_line(rows, when=None):
                 greens.append(rec)
         counts[r["state"]] = counts.get(r["state"], 0) + 1
         preflight += 1 if r.get("basis") == "preflight" else 0
+        if r.get("nextTrain"):
+            waiting.append(f"#{r['issue']}")
         if r["state"] == "queue" and not nxt:
             nxt = f"#{r['issue']} {r['branch']} @ {r['tip']}"
         if r["state"] in named:
@@ -2055,6 +2115,8 @@ def status_line(rows, when=None):
     for s in order:
         if counts.get(s):
             line += f" | {counts[s]} {s}" + (f" ({','.join(named[s])})" if s in named else "")
+    if waiting:
+        line += f" | {len(waiting)} waiting for the next train ({','.join(waiting)}: a train is live)"
     if preflight:
         line += f" | {preflight} preflight"
     return line

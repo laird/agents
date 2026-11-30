@@ -720,6 +720,7 @@ merge-train.py [--repo DIR] [--config FILE] [--no-fetch] queue [--in-flight N,N]
 merge-train.py ...                                           plan  [--size N] [--in-flight N,N]
 merge-train.py ...                                           reopen --issue N --member-branch B --landed SHA [--launched TS]
 merge-train.py ...                                           carried --branch B
+merge-train.py ...                                           next-train --issue N --branch B
 merge-train.py ...                                           gates
 merge-train.py ...                                           depbot [--status-line]
 ```
@@ -851,7 +852,19 @@ another landing has printed nothing but its wait), bare or as `<remote>/<b>`, `r
 when the live train carries the branch (`current.tsv`: planned, assembled and gating members, while a runner
 holds the state dir's lease; a killed run's leftover members refuse nothing); a check that cannot run is said
 and does not block, since the train owns that state. A project's own lane launcher should
-ask the same question. `gates` lists the live gates the queue sees (`<issue> <pid> <pidfile> <log>`), for
+ask the same question. **A solo job that arrives mid-cycle joins the next train** (#460, #387 option 3):
+once its turn on the host's landing queue comes, before it fetches or checks anything out,
+`merge-to-integration.sh` asks `merge-train.py next-train --issue N --branch B`. While a train is live and the
+item is a READY the train can plan (it carries the first `readyLabels` label and its READY names this branch),
+the answer is `join`: the job lands nothing, logs `🚂 … waiting for the next merge train` with the reason (the
+members the train is gating), parks an owned issue under `awaiting-integration` with a comment (out of the
+claimable queue; the train closes it when it lands the branch) and exits 0, recorded as `joined-train`. Landing it
+alone would publish between the train's gate and its push and cost the train a re-sync and a re-gate. Every other
+job lands as before (`land`, with the reason): no live train, a lane-labelled item (`laneLabels`), the fix of an
+open red (`redMaster`), a documents-only diff, or an item the train cannot see. A tracker read that fails (exit 3)
+is said and lands as configured. `AUTOCODER_TRAIN_JOIN=0` turns the check off; a train's own gate
+(`AUTOCODER_LANDING_BATCH`) never asks. While a train is live, `queue --status-line` counts each launchable non-lane
+READY as `N waiting for the next train (#…: a train is live)` and its row's note says so; a cycle's own plan does not. `gates` lists the live gates the queue sees (`<issue> <pid> <pidfile> <log>`), for
 checking why an item reads `in-lane`. `gateDirs` defaults to merge-launch.sh's private temp root
 (the candidates of repo-id-fns.sh's `autocoder_tmp_root` that exist: `AUTOCODER_TMP`, else the state dir, else
 `<tmp>/autocoder-<uid>`; a listing creates nothing), the session's `TMPDIR` when set, and `/tmp` itself (where a

@@ -16,6 +16,12 @@
                                               live train carries the branch (a lane launch refuses on it: the
                                               train's gate lands that work), else print `not-carried`, exit 1;
                                               never fetches
+  next-train --issue N --branch B             a solo merge job's question before it lands (#460): print
+                                              `join<TAB><why>` and exit 0 when a train is live and the item is a
+                                              READY it can plan (the job lands nothing; the next train takes it),
+                                              else `land<TAB><why>` and exit 1 (no live train, a lane label, a
+                                              red's fix, a documents-only diff, an item the train cannot see);
+                                              exit 3 when the tracker could not be read; never fetches
   gates                                       the live gates on this host (what the queue's `in-lane` reads):
                                               `<issue> <pid> <pidfile> <log>` (TSV) per live pidfile under
                                               `gateDirs`; never fetches
@@ -90,6 +96,9 @@ def main(argv=None):
     r.add_argument("--launched")
     c = sub.add_parser("carried")
     c.add_argument("--branch", required=True)
+    n = sub.add_parser("next-train")
+    n.add_argument("--issue", required=True)
+    n.add_argument("--branch", required=True)
     sub.add_parser("gates")
     b = sub.add_parser("depbot")
     b.add_argument("--status-line", action="store_true")
@@ -103,6 +112,14 @@ def main(argv=None):
             return 1
         print("\t".join(["in-train", row["issue"], row["branch"], row["tip"]]))
         return 0
+    if a.cmd == "next-train":
+        try:
+            verdict, why = T.next_train(cfg, a.issue, a.branch)
+        except RuntimeError as e:
+            print(f"merge-train: {e}", file=sys.stderr)
+            return 3
+        print(f"{verdict}\t{why}")
+        return 0 if verdict == "join" else 1
     if a.cmd == "gates":
         for g in T.live_gates(cfg):
             print("\t".join(str(x) for x in (g["issue"], g["pid"], g["pidfile"], g["log"])))
@@ -114,7 +131,7 @@ def main(argv=None):
             return 1
     try:
         if a.cmd == "queue":
-            rows = T.plan_queue(cfg, _ints(a.in_flight), log=lambda line: print(f"# queue: {line}", file=sys.stderr))
+            rows = T.plan_queue(cfg, _ints(a.in_flight), log=lambda line: print(f"# queue: {line}", file=sys.stderr), mark_next_train=True)
             # The first sight of a READY is a `ready` row in the landing ledger (the comment's time as its
             # `ts`), whichever reader sees it first: this listing or a cycle. Best effort, never a failure.
             T.note_readys(cfg, rows, lambda issue, ts: _ledger_ready(cfg, issue, ts))

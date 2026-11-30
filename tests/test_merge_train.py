@@ -1551,6 +1551,83 @@ def test_train_carries_reads_the_live_trains_members_and_the_cli_says_so(fx):
     assert (r.returncode, r.stdout.strip()) == (1, "not-carried")
 
 
+# ── a mid-cycle solo READY joins the next train (#460, #387 option 3) ───────────────────
+def hold_lease(cfg):
+    """Be the train runner: hold the state dir's lease (an flock the OS drops when the fd closes)."""
+    import fcntl
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(cfg.state_dir / "lease.lock", os.O_RDWR | os.O_CREAT, 0o644)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fd
+
+
+def test_a_mid_cycle_solo_ready_joins_the_next_train_and_a_lane_item_still_lands(tmp_path):
+    """While a train is live, a solo merge job for a non-lane READY lands nothing (`join`): landing it would publish
+    between the train's gate and its push. A lane-labelled READY, a red's fix and a documents-only diff keep landing
+    at once, as does an item the train cannot see; with no live train everything lands as before."""
+    fx = Fixture(tmp_path, RED)
+    fx.branch("feature/code", {"src/b.txt": "code\n"})
+    fx.branch("hotfix/urgent", {"src/c.txt": "urgent\n"})
+    fx.branch("docs/note", {"docs/note.md": "a note\n"})
+    fx.branch("fix/red", {"src/a.txt": "fixed\n"})
+    fx.branch("feature/unready", {"src/e.txt": "e\n"})
+    fx.branch("feature/other", {"src/f.txt": "f\n"})
+    code = fx.ready("an ordinary change", "feature/code")
+    hot = fx.ready("a hotfix", "hotfix/urgent", labels=("ready-for-review", "hotfix"))
+    docs = fx.ready("a documents-only change", "docs/note")
+    unready = fx.issue("no READY label", labels=("P2",))
+    fx.comment(unready, "READY on `feature/unready`")
+    other = fx.ready("READY names another branch", "feature/other")
+    cfg = fx.cfg()
+    assert T.next_train(cfg, code, "feature/code") == ("land", "no merge train is live")
+    fd = hold_lease(cfg)
+    try:
+        (cfg.state_dir / "current.tsv").write_text("901\tfeature/x\tabc1234\n902\tfeature/y\tdef5678\n")
+        verdict, why = T.next_train(cfg, code, "feature/code")
+        assert verdict == "join" and "#901, #902" in why and "joins the next train" in why
+        assert T.next_train(cfg, code, "refs/heads/feature/code")[0] == "join"
+        assert T.next_train(cfg, hot, "hotfix/urgent") == ("land", "lane-labelled (`hotfix`): a lane item lands at once")
+        assert T.next_train(cfg, docs, "docs/note") == ("land", "a documents-only diff lands at once")
+        assert T.next_train(cfg, unready, "feature/unready")[1].startswith("no `ready-for-review` label")
+        assert T.next_train(cfg, other, "feature/code")[1].startswith("no READY names this branch")
+        red = fx.ready("Red master: tests/x.test.ts fails at abcdef12", "fix/red", labels=("ready-for-review", "P0", "bug"))
+        assert T.next_train(cfg, red, "fix/red") == ("land", "the fix of an open red integration branch lands at once")
+        (cfg.state_dir / "current.tsv").unlink()
+        assert "a merge train is planning" in T.next_train(cfg, code, "feature/code")[1]
+        r = sh(sys.executable, str(CLI), "--repo", str(fx.work), "--no-fetch", "next-train", "--issue", str(code), "--branch", "feature/code", cwd=fx.work, check=False)
+        assert r.returncode == 0 and r.stdout.startswith("join\t")
+        r = sh(sys.executable, str(CLI), "--repo", str(fx.work), "next-train", "--issue", str(hot), "--branch", "hotfix/urgent", cwd=fx.work, check=False)
+        assert r.returncode == 1 and r.stdout.startswith("land\tlane-labelled")
+        r = sh(sys.executable, str(CLI), "--repo", str(fx.work), "next-train", "--issue", "4242", "--branch", "feature/code", cwd=fx.work, check=False)
+        assert r.returncode == 3 and "issue_get 4242" in r.stderr
+    finally:
+        os.close(fd)
+    assert T.next_train(cfg, code, "feature/code")[0] == "land"   # the runner died: nothing is live
+
+
+def test_the_queue_says_a_launchable_ready_waits_for_the_next_train_while_one_is_live(fx):
+    """`merge-train.py queue` (mark_next_train) notes a launchable row and the status line counts it; a cycle's own
+    plan (no mark) and a queue with no live train do not."""
+    fx.branch("feature/a", {"a.txt": "1\n"})
+    fx.branch("hotfix/h", {"h.txt": "1\n"})
+    a = fx.ready("a", "feature/a")
+    h = fx.ready("h", "hotfix/h", labels=("ready-for-review", "hotfix"))
+    cfg = fx.cfg()
+    assert not fx.queue(mark_next_train=True)[a]["nextTrain"]
+    fd = hold_lease(cfg)
+    try:
+        q = fx.queue(mark_next_train=True)
+        assert q[a]["state"] == "queue" and q[a]["nextTrain"] and q[a]["note"].startswith("waits for the next train")
+        assert q[h]["state"] == "queue" and not q[h]["nextTrain"]   # a lane item lands at once, so it never waits
+        assert f"1 waiting for the next train (#{a}: a train is live)" in T.status_line(list(q.values()), when="W")
+        own = fx.queue()   # the cycle plans under its own lease and never marks
+        assert not own[a]["nextTrain"] and "next train" not in own[a]["note"]
+        r = sh(sys.executable, str(CLI), "--repo", str(fx.work), "--no-fetch", "queue", "--status-line", cwd=fx.work)
+        assert "1 waiting for the next train" in r.stdout
+    finally:
+        os.close(fd)
+
+
 # ── the red-integration guard (`redMaster`, #7179) ──────────────────────────────────────
 RED = {"redMaster": {"label": "P0", "titlePrefix": "Red master:"}}
 

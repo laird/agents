@@ -170,6 +170,32 @@ merge_queue_acquire() {
   return 0
 }
 
+# merge_queue_train_hold <dir> <feature-branch> <issue>: should this solo job leave its landing
+# to the next merge train (#460, #387 option 3)? Returns 0 when it should, with the reason in
+# MERGE_QUEUE_TRAIN_NOTE: a train is live and the item is a READY it can plan, so landing alone
+# now would publish between the train's gate and its push and cost the train a re-sync and a
+# re-gate. Returns 1 otherwise (no live train, a lane-labelled item, a red's fix, a documents-only
+# diff, an item the train cannot see), and whenever the question cannot be answered: a train
+# that cannot be asked never strands a landing. A train's own gate (AUTOCODER_LANDING_BATCH set)
+# is the train, and AUTOCODER_TRAIN_JOIN=0 turns the check off.
+MERGE_QUEUE_TRAIN_NOTE=""
+merge_queue_train_hold() {
+  local dir="$1" feature="$2" issue="$3" here out rc
+  MERGE_QUEUE_TRAIN_NOTE=""
+  [ -n "${AUTOCODER_LANDING_BATCH:-}" ] && return 1
+  case "${AUTOCODER_TRAIN_JOIN:-1}" in 0|off|no|false) return 1 ;; esac
+  [ -n "$issue" ] && [ -n "$feature" ] || return 1
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  [ -f "$here/merge-train.py" ] && command -v python3 >/dev/null 2>&1 || return 1
+  out=$(python3 "$here/merge-train.py" --repo "$dir" --no-fetch next-train --issue "$issue" --branch "$feature" 2>&1); rc=$?
+  case "$rc:${out%%$'\t'*}" in
+    0:join) MERGE_QUEUE_TRAIN_NOTE="${out#*$'\t'}"; return 0 ;;
+    1:land) return 1 ;;
+  esac
+  echo "⚠️  Could not ask the merge train whether #${issue} should join its next train (exit ${rc}: $(printf '%s' "$out" | tr '\n' ' ' | tail -c 300)); landing as configured."
+  return 1
+}
+
 # merge_queue_release: lets the next job on this host land. Safe to call more than once,
 # and from an EXIT trap.
 merge_queue_release() {
