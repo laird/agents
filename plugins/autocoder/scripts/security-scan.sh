@@ -424,9 +424,14 @@ def govulncheck(docs):
 
 def osv_scanner(docs):
     for d in docs:
-        if not isinstance(d, dict) or not isinstance(d.get("results") or [], list):
+        if not isinstance(d, dict):
             raise Unrecognised("no scan report")
-        for res in ((d or {}).get("results") or []):
+        results = d.get("results")
+        if results is None:  # absent or null: a scan that found nothing
+            results = []
+        if not isinstance(results, list):
+            raise Unrecognised("no scan report")
+        for res in results:
             for p in res.get("packages") or []:
                 pkg = p.get("package") or {}
                 groups = p.get("groups") or []

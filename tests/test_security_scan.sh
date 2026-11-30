@@ -169,6 +169,8 @@ cat > "$STUB/osv-scanner" <<EOF
 echo "osv-scanner \$*" >> "$LOG"
 [ -n "\${OSV_GARBAGE:-}" ] && { echo "Scanning... not json"; exit 1; }
 [ -n "\${OSV_EMPTY:-}" ] && { echo "No package sources found, --help for usage information." >&2; exit 128; }
+[ -n "\${OSV_NULL:-}" ] && { echo '{"results": null}'; exit 0; }
+[ -n "\${OSV_ODD:-}" ] && { echo '{"results": {}}'; exit 0; }
 [ -n "\${OSV_CRED:-}" ] && { echo "fetching https://alice:s3cr3tT0ken@registry.example.test/x failed" >&2; exit 1; }
 cat "$FIX/osv.json"; exit 1
 EOF
@@ -312,6 +314,10 @@ NPM_BLANK=1 run "$R" --sources npm-audit
 check "whitespace-only output is a skip, not a clean scan" 'printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: no output"'
 NPM_ODD=1 run "$R" --sources npm-audit
 check "an audit report of an unknown shape is a skip, not a clean scan" 'printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: no audit report"'
+OSV_NULL=1 run "$R" --sources osv-scanner
+check "osv-scanner results null is a clean scan: no findings, no skip" '[ "$RC" -eq 0 ] && [ -z "$OUT" ] && ! printf "%s" "$ERR" | grep -q skip'
+OSV_ODD=1 run "$R" --sources osv-scanner
+check "osv-scanner results of another type is a skip, not a clean scan" 'printf "%s" "$ERR" | grep -q "^autocoder-security: skip osv-scanner: no scan report"'
 OSV_CRED=1 run "$R" --sources osv-scanner
 check "credentials in a URL are redacted from a skip reason" 'printf "%s" "$ERR" | grep -q "https://\*\*\*@registry.example.test" && ! printf "%s" "$ERR" | grep -q "s3cr3tT0ken"'
 R3="$TMP/spaced"; mkrepo "$R3" "https://gitlab.example/acme/widget.git"; : > "$R3/requirements dev.txt"
