@@ -253,6 +253,7 @@ git -C "$HARNESS" worktree remove --force "$WT"
 | Cases | `AUTOCODER_EVAL_CASES`, else `.autocoder/evals` under this repository |
 | Repeats per case | third argument, else 2 (also `eval-decide.py --min-runs`) |
 | Results and decisions | `${AUTOCODER_EVAL_RESULTS:-$XDG_STATE_HOME/autocoder/eval-results.jsonl}`, `${AUTOCODER_EVAL_DECISIONS:-$XDG_STATE_HOME/autocoder/eval-decisions.jsonl}` |
+| Rejected candidates' patches | `${AUTOCODER_EVAL_ARCHIVE:-$XDG_STATE_HOME/autocoder/eval-rejected}` |
 | Confirmation suite, results and verdicts | `${AUTOCODER_EVAL_CONFIRM:-$XDG_STATE_HOME/autocoder/eval-confirm}`, `…/eval-confirm-results.jsonl`, `…/eval-confirmations.jsonl` |
 
 The accept rule and the week page that counts these decisions: `scripts/README-measurement-tooling.md`
