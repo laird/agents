@@ -743,6 +743,7 @@ merge-train.py ...                                           reopen --issue N --
 merge-train.py ...                                           carried --branch B
 merge-train.py ...                                           next-train --issue N --branch B
 merge-train.py ...                                           gates
+merge-train.py ...                                           pick-ready ISSUE [--body FILE|-]
 merge-train.py ...                                           depbot [--status-line]
 ```
 
@@ -763,7 +764,12 @@ that merely mentions READY (an FYI quoting another issue's READY and branch, a c
 re-READY" note, a `> `-quoted READY) is not one: measured on one project, an FYI on a landed issue ("the
 commits ride in the stack on `<the other issue's branch>` @ sha (READY posted on #<m>)") reopened it at that
 branch and the plan held both issues out as conflicting. An item whose comments mention READY but never say it
-is reported as `no-ready`. The branch is the first backticked branch-shaped name of the newest READY comment that
+is reported as `no-ready`. **A lane beside the train never re-implements this rule:** it calls
+`merge-train.py pick-ready <issue>`, which prints the READY the train would act on as JSON (`{branch, sha, tip,
+comment_id, created_at, flags}`, exit 0) or the reason it has none (`{reason, note}`, exit 1, reason `unread`,
+`no-ready`, `no-branch` or `foreign-branch`); `--body -` classifies one comment body from stdin. Measured: a
+hotfix lane whose own bash rule accepted one token before READY read a worker's `[swarm] worker <w>: READY`
+as nothing, and a P0 red-master fix sat unlaunched for ten minutes (#464). The branch is the first backticked branch-shaped name of the newest READY comment that
 exists on the remote, and it must BELONG TO THE ISSUE (`branchOwnership: issue`, the default): its name carries
 the number (`issue-<n>`, or a path segment `<n>-`: `feature/issue-12`, `fix/12-login`), or the READY has a
 `stack:` line naming the branch together with `#<n>` (`stack: `feature/issue-13-deck` carries #12 (slice 1a)

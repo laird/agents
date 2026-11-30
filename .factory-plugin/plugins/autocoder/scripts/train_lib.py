@@ -684,11 +684,13 @@ def _iso(ts: str) -> str:
 
 
 def ready_comments(issue: dict) -> list:
-    """Every comment of an `issue_get` result, oldest first, as {body, createdAt|None}."""
+    """Every comment of an `issue_get` result, oldest first, as {body, createdAt|None, id|None}. `id` is the
+    tracker's comment id (GitHub's node id, else the comment's url), or None where the backend gives none."""
     out = []
     for c in issue.get("comments") or []:
         if isinstance(c, dict):
-            out.append({"body": c.get("body") or "", "createdAt": c.get("createdAt") or c.get("created_at") or None})
+            out.append({"body": c.get("body") or "", "createdAt": c.get("createdAt") or c.get("created_at") or None,
+                        "id": c.get("id") or c.get("url") or None})
     if out:
         return out
     # The file backend keeps a comment as a blockquote appended to the body: `> **<time>** <first line>`,
@@ -699,7 +701,7 @@ def ready_comments(issue: dict) -> list:
     for line in (issue.get("body") or "").splitlines():
         m = BLOCKQUOTE_COMMENT_RE.match(line)
         if m:
-            cur = {"body": m.group(2), "createdAt": _iso(m.group(1))}
+            cur = {"body": m.group(2), "createdAt": _iso(m.group(1)), "id": None}
             out.append(cur)
         elif cur is not None:
             cur["body"] += "\n" + (line[2:] if line.startswith("> ") else line)
@@ -874,6 +876,33 @@ def pick_ready(cfg: Config, comments: list, issue):
     return {**newest_worker, "branch": None, "foreign": None, "candidates": branch_candidates(newest_worker["body"], {cfg.integration}),
             "named": None, "basis": ready_basis(cfg, newest_worker["body"])}
 
+
+
+def ready_pick(cfg: Config, comments, issue, rc=0, err=""):
+    """`merge-train.py pick-ready`'s answer (#464): (exit, object). The READY the train would act on for <issue>,
+    from pick_ready over <comments> and nothing else, so a lane beside the train reads READY by the same rule:
+
+      0  {branch, sha, tip, comment_id, created_at, flags}: `sha` is the sha the READY names for the branch
+         (named_tip) or null, `tip` the branch's current remote tip; `flags` lists `preflight` for an
+         enqueue.sh READY (ready_basis)
+      1  {reason, note}, reason one of the plan's own states: `unread` (comments is None or empty: the read
+         failed or came back short; read again), `no-ready` (comments read, none says READY first),
+         `no-branch` (the READY names no branch on the remote; note: the names tried), `foreign-branch` (it
+         names a branch that is not the issue's; note: why)
+    """
+    if not comments:
+        return 1, {"reason": "unread", "note": UNREAD_NOTE.format(rc=rc, n=0, err=f" ({err})" if err else "")}
+    picked = pick_ready(cfg, comments, issue)
+    if picked is None:
+        return 1, {"reason": "no-ready", "note": NO_READY_NOTE if mentions_ready(cfg, comments) else
+                   f"no comment says READY ({len(comments)} comment(s) read)"}
+    if picked.get("foreign"):
+        return 1, {"reason": "foreign-branch", "note": foreign_branch_note(picked["foreign"], issue)}
+    if not picked["branch"]:
+        return 1, {"reason": "no-branch", "note": ",".join(picked["candidates"]) or "the READY names no backticked branch"}
+    tip = git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{cfg.remote_ref(picked['branch'])}^{{commit}}").stdout.strip()
+    return 0, {"branch": picked["branch"], "sha": picked["named"], "tip": tip or None, "comment_id": picked.get("id"),
+               "created_at": picked.get("createdAt"), "flags": ["preflight"] if picked["basis"] == "preflight" else []}
 
 # ── overrides, launched tips, train state ───────────────────────────────────────────────
 def read_rows(path):

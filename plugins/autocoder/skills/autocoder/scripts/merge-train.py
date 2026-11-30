@@ -26,6 +26,15 @@
   gates                                       the live gates on this host (what the queue's `in-lane` reads):
                                               `<issue> <pid> <pidfile> <log>` (TSV) per live pidfile under
                                               `gateDirs`; never fetches
+  pick-ready ISSUE [--body FILE|-]           the READY the train would act on for ISSUE, by the train's own rule
+                                              (train_lib.pick_ready), as one JSON object: exit 0 with
+                                              {branch, sha, tip, comment_id, created_at, flags} (`sha` the sha the
+                                              READY names, or null; `tip` the branch's remote tip; `flags` holds
+                                              `preflight` for an enqueue.sh READY), else exit 1 with {reason, note},
+                                              reason `unread` (the read failed or came back empty), `no-ready`,
+                                              `no-branch` or `foreign-branch`. --body classifies one comment body
+                                              (`-` for stdin) instead of reading the issue. For a lane beside the
+                                              train: call this, never re-implement READY recognition
   depbot  [--status-line]                     the dependency-bot pass (train_depbot.py; `train.depbot` in the config):
                                               every open PR by a configured bot author gets a tracking issue with a
                                               READY the planner accepts (the `stack:` line) first in priority; a
@@ -42,6 +51,7 @@ scripts/README.md ("Merge trains").
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -101,6 +111,9 @@ def main(argv=None):
     n.add_argument("--issue", required=True)
     n.add_argument("--branch", required=True)
     sub.add_parser("gates")
+    k = sub.add_parser("pick-ready")
+    k.add_argument("issue", type=int)
+    k.add_argument("--body", help="classify this comment body (a file, or - for stdin) instead of reading the issue")
     b = sub.add_parser("depbot")
     b.add_argument("--status-line", action="store_true")
     a = ap.parse_args(argv)
@@ -154,6 +167,19 @@ def main(argv=None):
                 return 2
             if not any(x.startswith("train\t") for x in out):
                 print("# no clean READY branch to train", file=sys.stderr)
+        elif a.cmd == "pick-ready":
+            if a.body is not None:
+                try:
+                    text = sys.stdin.read() if a.body == "-" else Path(a.body).read_text()
+                except OSError as e:
+                    print(f"merge-train: cannot read --body {a.body}: {e}", file=sys.stderr)
+                    return 2
+                rc, out = T.ready_pick(cfg, [{"body": text, "createdAt": None, "id": None}], a.issue)
+            else:
+                comments, read_rc, err = T.read_item(cfg, a.issue)
+                rc, out = T.ready_pick(cfg, comments, a.issue, read_rc, err)
+            print(json.dumps(out))
+            return rc
         elif a.cmd == "reopen":
             done = T.reopen_if_newer_ready(cfg, a.issue, a.member_branch, a.landed, a.launched)
             print("reopened" if done else "not reopened")

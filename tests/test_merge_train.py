@@ -998,6 +998,54 @@ def test_cli_reports_a_failed_fetch_with_the_remote_and_the_repo(tmp_path):
     assert r.returncode == 1 and "git fetch origin failed" in r.stderr and str(f.work) in r.stderr
 
 
+
+# ── pick-ready: a lane beside the train reads READY by the train's own rule (#464) ──────────────────
+PICK_SHAPES = ["[swarm] READY: `feature/x` @ {sha}",
+               "[swarm] worker `w`: **READY** — `feature/x` @ {sha}",
+               "**[swarm]** READY `feature/x` @ {sha}"]
+
+
+def pick_cli(fx, *args, stdin=None):
+    r = subprocess.run([sys.executable, str(CLI), "--repo", str(fx.work), "--no-fetch", "pick-ready", *args],
+                       capture_output=True, text=True, input=stdin)
+    return r.returncode, json.loads(r.stdout) if r.stdout.strip() else None
+
+
+@pytest.mark.parametrize("shape", PICK_SHAPES)
+def test_cli_pick_ready_matches_pick_ready_for_every_ready_shape(fx, shape):
+    fx.branch("feature/x", {"x.txt": "1\n"})
+    sha = sh("git", "rev-parse", "origin/feature/x", cwd=fx.work).stdout.strip()
+    n = fx.issue("x")
+    fx.comment(n, shape.format(sha=sha[:10]))
+    picked = T.pick_ready(fx.cfg(), T.read_item(fx.cfg(), n)[0], n)
+    rc, out = pick_cli(fx, str(n))
+    assert rc == 0 and out["branch"] == picked["branch"] == "feature/x"
+    assert out["sha"] == picked["named"] == sha[:10] and out["tip"] == sha
+    assert out["flags"] == [] and "created_at" in out and "comment_id" in out
+    rc, body_out = pick_cli(fx, str(n), "--body", "-", stdin=shape.format(sha=sha[:10]))   # one body, from stdin
+    assert rc == 0 and body_out["branch"] == "feature/x" and body_out["sha"] == sha[:10]
+
+
+def test_cli_pick_ready_passes_over_an_fyi_that_quotes_ready(fx):
+    fx.branch("feature/x", {"x.txt": "1\n"})
+    n = fx.issue("x")
+    fx.comment(n, "FYI: #12's READY names `feature/x` @ abcdef1234")
+    assert T.pick_ready(fx.cfg(), T.read_item(fx.cfg(), n)[0], n) is None
+    rc, out = pick_cli(fx, str(n))
+    assert rc == 1 and out["reason"] == "no-ready"
+    rc, out = pick_cli(fx, str(n), "--body", "-", stdin="FYI: #12's READY names `feature/x` @ abcdef1234")
+    assert rc == 1 and out["reason"] == "no-ready"
+
+
+def test_cli_pick_ready_names_no_branch_and_an_unread_issue(fx):
+    n = fx.issue("x")
+    fx.comment(n, "[swarm] READY: `feature/gone`")
+    rc, out = pick_cli(fx, str(n))
+    assert rc == 1 and out == {"reason": "no-branch", "note": "feature/gone"}
+    rc, out = pick_cli(fx, "9999")   # no such issue: the read fails, which is never a verdict
+    assert rc == 1 and out["reason"] == "unread"
+
+
 # ── regenerate-only: a change to regenerated files alone lands nothing and is never planned ──────
 def test_a_branch_changing_only_regenerated_paths_is_regenerate_only_and_never_planned(tmp_path):
     fx = Fixture(tmp_path, {"regeneratedMergeDrivers": ["regen", "keep-ours"], "regeneratedAdvice": "Land the change in the source instead."})
