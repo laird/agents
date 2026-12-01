@@ -120,11 +120,15 @@ eq "closing the blocker frees the issue" "rc=0" "$UNMET"
 
 # ── #499: a listing over 200 items is fetched in batches of at most 200 ─────
 # The fake refuses a workitemsbatch call with more than 200 ids, as Azure DevOps does.
-for _ in $(seq 1 205); do "$BACKEND" create --title "bulk" --body "" --label bulk >/dev/null || no "bulk create failed"; done
+# Each body is ~1 KiB, so 200 items per batch exceed the 128 KiB a single environment variable may hold.
+BULK_BODY=$(printf 'description %.0s' $(seq 1 85))
+for _ in $(seq 1 205); do "$BACKEND" create --title "bulk" --body "$BULK_BODY" --label bulk >/dev/null || no "bulk create failed"; done
 BULK=$("$BACKEND" list --state all --label bulk --limit 1000)
 eq "list over 200 items returns every one" "205" "$(printf '%s' "$BULK" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
 eq "list over 200 items keeps the WIQL order across batches" "ascending" \
   "$(printf '%s' "$BULK" | python3 -c 'import json,sys; n=[i["number"] for i in json.load(sys.stdin)]; print("ascending" if n == sorted(n) and len(set(n)) == len(n) else n)')"
+mkdir -p "$TMP/own-tmp"; TMPDIR="$TMP/own-tmp" "$BACKEND" list --state all --label bulk --limit 1000 >/dev/null
+eq "a batched listing leaves no temp file behind" "" "$(ls -A "$TMP/own-tmp")"
 eq "--limit still caps a long listing" "150" "$("$BACKEND" list --state all --label bulk --limit 150 | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))')"
 
 echo ""

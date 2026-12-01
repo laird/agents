@@ -209,8 +209,13 @@ cmd_list() {
   if [ -z "${ids// }" ]; then echo "[]"; return 0; fi
 
   # workitemsbatch takes at most 200 ids per request (#499): send them in chunks and keep each
-  # response, one per line, for the parser below to join.
-  local batch chunk responses="" n=0
+  # response, one per line, in a file for the parser below to join (a file, not an environment
+  # variable: one variable is capped at 128 KiB on Linux, and five batches of descriptions exceed it).
+  local batch chunk responses n=0
+  responses=$(mktemp "${TMPDIR:-/tmp}/issues-ado-batch.XXXXXX") || exit 3
+  # _ado_request_ok exits the script on a failed request, so the file goes on EXIT, not in a branch.
+  # The path is expanded now: $responses is local and gone by the time the EXIT trap runs.
+  trap "rm -f '$responses'" EXIT
   local -a all=($ids)
   while [ "$n" -lt "${#all[@]}" ]; do
     chunk="${all[*]:$n:200}"
@@ -219,17 +224,21 @@ import json, os
 ids = [int(x) for x in os.environ["IDS"].split()]
 print(json.dumps({"ids": ids, "$expand": "Relations"}))')
     _ado_request_ok POST "/_apis/wit/workitemsbatch?api-version=${API_VERSION}" "$batch"
-    responses="${responses}$(printf '%s' "$_ADO_BODY" | tr -d '\n')"$'\n'
+    # One compact JSON document per line: a newline inside a string value is already escaped
+    # as \n, so only the pretty-printer's own newlines are removed.
+    printf '%s' "$_ADO_BODY" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)))' >> "$responses" \
+      || { echo "issues-ado.sh: could not parse workitemsbatch response" >&2; exit 3; }
     n=$((n + 200))
   done
-  DONE="$ADO_DONE_STATES" RESP="$responses" python3 - <<'PY' || exit 3
+  DONE="$ADO_DONE_STATES" RESP_FILE="$responses" python3 - <<'PY' || exit 3
 import json, os
 done = set(os.environ["DONE"].split())
 data = {"value": []}
 try:
-    for line in os.environ["RESP"].splitlines():
-        if line.strip():
-            data["value"] += json.loads(line).get("value", [])
+    with open(os.environ["RESP_FILE"]) as fh:
+        for line in fh:
+            if line.strip():
+                data["value"] += json.loads(line).get("value", [])
 except Exception:
     print("issues-ado.sh: could not parse workitemsbatch response", file=__import__("sys").stderr)
     raise SystemExit(3)
