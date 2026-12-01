@@ -852,10 +852,23 @@ def test_an_open_red_integration_issue_filed_after_the_drop_and_naming_the_files
     assert T.reoffer_for_reds(cfg, red("Red master: tests/test_other.py fails", "2026-12-01T11:00:00Z")) == []
     assert T.reoffer_for_reds(cfg, red("Red master: unit/tests/test_x.py.bak fails", "2026-12-01T11:00:00Z")) == []   # whole tokens only
     assert T.reoffer_for_reds(cfg, red("Red master: tests/test_x.py fails", "2026-12-01T09:00:00Z")) == []   # filed before the drop
-    assert T.reoffer_for_reds(cfg, red("Red master: tests/test_x.py fails", "")) == []                      # no creation time
     assert T.reoffer_for_reds(cfg, red("Red master: tests/test_x.py fails on master", "2026-12-01T11:00:00Z")) == [(str(a), ta)]
     q = fx.queue()[a]
     assert q["state"] == "queue" and "#9" in q["note"]
+
+
+def test_a_red_with_no_tracker_creation_time_counts_from_when_the_train_first_saw_it(fx):
+    # #516 round 2: no backend's list reports createdAt, so the train's first sight of the red stands in for it.
+    cfg = fx.cfg()
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.state_dir / "dropped.tsv").write_text("7\tabc0000000\t2026-12-01T10:00:00Z\tdefect\ttests/test_x.py\n"
+                                              "8\tdef0000000\t2026-12-01T10:00:00Z\tdefect\ttests/test_y.py\n")
+    (cfg.state_dir / "reds-seen.tsv").write_text("5\t2026-12-01T09:00:00Z\n")   # red #5 was listed before the drop
+    assert T.reoffer_for_reds(cfg, [{"number": 5, "title": "Red master: tests/test_x.py fails"}]) == []
+    # red #6 is seen now, after the drop; a sentence period after the path still names it
+    assert T.reoffer_for_reds(cfg, [{"number": 6, "title": "Red master: fails in tests/test_y.py."}]) == [("8", "def0000000")]
+    assert "6\t" in (cfg.state_dir / "reds-seen.tsv").read_text()
+    assert T.red_seen_at(cfg, {"number": 6, "createdAt": "2026-12-01T08:00:00+0000"}) != "2026-12-01T08:00:00+0000"   # non-Z ignored
 
 
 def test_only_the_latest_dropped_tip_is_re_offered_and_a_re_offer_cancels_its_drop_once(fx):

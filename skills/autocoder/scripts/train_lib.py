@@ -2272,17 +2272,45 @@ def reoffer_drops(cfg: Config, covers, why) -> list:
 
 def _names_file(text, path) -> bool:
     """True when <text> names <path> as a whole token, not inside a longer name (`a.py` is not in `data.py`)."""
-    return re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w./-])", text) is not None
+    return re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w/-]|\.\w)", text) is not None
+
+
+_ISO_Z_RE = re.compile(r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+
+
+def red_seen_at(cfg: Config, red) -> str:
+    """When a red-integration issue was filed, as a UTC `...Z` stamp: the tracker's `createdAt` when it gives one in
+    that form, else the time this train first listed the red (`reds-seen.tsv`, written on first sight, best effort).
+    No backend's list reports a creation time today, and a listing runs every tick, so first sight is within a tick
+    of the filing. Empty when neither is known."""
+    created = str(red.get("createdAt") or "")
+    if _ISO_Z_RE.match(created):
+        return created
+    f = cfg.state_dir / "reds-seen.tsv"
+    if f.is_file():
+        for ln in f.read_text().splitlines():
+            p = ln.split("\t")
+            if len(p) > 1 and p[0] == str(red["number"]):
+                return p[1]
+    stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    try:
+        if cfg.state_dir.is_dir():
+            with open(f, "a") as g:
+                g.write(f"{red['number']}\t{stamp}\n")
+            return stamp
+    except OSError:
+        pass
+    return ""
 
 
 def reoffer_for_reds(cfg: Config, reds) -> list:
     """Re-offer drops whose failing files a red-integration issue still holding the queue names in its title, when
     the red was filed after the drop (#516): the failure was the integration branch's, filed as its own red, so the
-    returned member was not at fault. A red with no creation time, or filed before the drop, re-offers nothing: the
-    member may have been dropped for the very file the red already said was broken."""
+    returned member was not at fault. A red filed before the drop (by `red_seen_at`), or of unknown age, re-offers
+    nothing: the member may have been dropped for the very file the red already said was broken."""
     out = []
     for red in reds:
-        title, created = red.get("title") or "", red.get("createdAt") or ""
+        title, created = red.get("title") or "", red_seen_at(cfg, red)
         if not created:
             continue
         named = lambda files, at, t=title, c=created: bool(at) and at < c and all(_names_file(t, x) for x in files)
