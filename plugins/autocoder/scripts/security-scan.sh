@@ -81,12 +81,12 @@ wanted() { case "$WANT" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 #   user:pass@host              no scheme; the password may not hold /
 #   Bearer|Basic <cred>         any case, and "Authorization: token <cred>"
 #   --password=<v> --token <v>  and similar flags
-#   password=<v> token: <v>     and similar keys, = or :
+#   password=<v> Token: <v>     and similar keys (lower, Capitalised or UPPER), = or :
 mask_secrets() {
   local v="(\"[^\"]*\"|'[^']*'|[^[:space:]\"',;]+)"
   local auth="([Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])"
   local flag="(password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)"
-  local key="(password|passwd|token|access_token|auth_token|access-token|auth-token|api_key|api-key|apikey|secret|PASSWORD|TOKEN|SECRET|API_KEY)"
+  local key="([Pp]assword|[Pp]asswd|[Tt]oken|[Aa]ccess_token|[Aa]uth_token|[Aa]ccess-token|[Aa]uth-token|[Aa]pi_key|[Aa]pi-key|[Aa]pikey|[Ss]ecret|PASSWORD|PASSWD|TOKEN|ACCESS_TOKEN|AUTH_TOKEN|API_KEY|APIKEY|SECRET)"
   sed -E \
     -e "s#((^|[^[:alnum:]_])${auth}[[:space:]]+)${v}#\\1***#g" \
     -e "s#([Aa]uthorization:[[:space:]]*([Tt]oken|TOKEN)[[:space:]]+)${v}#\\1***#g" \
@@ -238,8 +238,8 @@ GHSA = re.compile(r"GHSA(-[0-9a-z]{4}){3}", re.I)
 # Credential shapes, as mask_secrets in the shell part (#497, #501).
 _V = r"""("[^"]*"|'[^']*'|[^\s"',;]+)"""
 _FLAG = r"(?:password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)"
-_KEY = (r"(?:password|passwd|token|access_token|auth_token|access-token|auth-token|api_key|api-key|apikey"
-        r"|secret|PASSWORD|TOKEN|SECRET|API_KEY)")
+_KEY = (r"(?:[Pp]assword|[Pp]asswd|[Tt]oken|[Aa]ccess_token|[Aa]uth_token|[Aa]ccess-token|[Aa]uth-token"
+        r"|[Aa]pi_key|[Aa]pi-key|[Aa]pikey|[Ss]ecret|PASSWORD|PASSWD|TOKEN|ACCESS_TOKEN|AUTH_TOKEN|API_KEY|APIKEY|SECRET)")
 SECRET_SUBS = [
     (re.compile(r"((?:^|[^A-Za-z0-9_])(?:[Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])\s+)" + _V), r"\1***"),
     (re.compile(r"([Aa]uthorization:\s*(?:[Tt]oken|TOKEN)\s+)" + _V), r"\1***"),

@@ -140,7 +140,7 @@ cat > "$STUB/npm" <<EOF
 echo "npm \$*" >> "$LOG"
 [ -n "\${NPM_ERROR:-}" ] && { echo '{"error":{"code":"E401","summary":"Unable to authenticate, need: Basic realm"}}'; exit 1; }
 [ -n "\${NPM_CREDERR:-}" ] && { echo '{"error":{"code":"E403","summary":"403 Forbidden - GET https://bob:hunter2@reg.example.test/-/npm/v1/security/audits"}}'; exit 1; }
-[ -n "\${NPM_CREDERR_OTHER:-}" ] && { echo '{"error":{"code":"E401","summary":"GET as npmuser:NPMBARE@reg.example.test with Bearer NPMBEARER and --token=NPMFLAG, Basic NPMBASIC, Authorization: token NPMGHTOKEN, --password '"'"'NPM QUOTED'"'"', api_key=NPMKEY"}}'; exit 1; }
+[ -n "\${NPM_CREDERR_OTHER:-}" ] && { echo '{"error":{"code":"E401","summary":"GET as npmuser:NPMBARE@reg.example.test with Bearer NPMBEARER and --token=NPMFLAG, Basic NPMBASIC, Authorization: token NPMGHTOKEN, --password '"'"'NPM QUOTED'"'"', api_key=NPMKEY, Token: NPMCAPTOKEN"}}'; exit 1; }
 [ -n "\${NPM_CREDERR_SHAPES:-}" ] && { echo '{"error":{"code":"E403","summary":"403 Forbidden - GET https://ci:pa/ss-NPMSLASH@reg.example.test/x and https://ci:pa@ss-NPMAT@reg.example.test/y"}}'; exit 1; }
 [ -n "\${NPM_BLANK:-}" ] && { printf '\\n  \\n'; exit 0; }
 [ -n "\${NPM_ODD:-}" ] && { echo '{"auditReportVersion":3,"something":{}}'; exit 0; }
@@ -180,7 +180,7 @@ echo "osv-scanner \$*" >> "$LOG"
 [ -n "\${OSV_CRED_BEARER:-}" ] && { echo "401 with Authorization: Bearer BEARERTOKEN.x-y" >&2; exit 1; }
 [ -n "\${OSV_CRED_GHTOKEN:-}" ] && { echo "sent Authorization: token GHTOKENVALUE" >&2; exit 1; }
 [ -n "\${OSV_CRED_QUOTED:-}" ] && { echo "ran with --password \\"QUOTED PASS\\" and BEARER UPPERBEARER" >&2; exit 1; }
-[ -n "\${OSV_CRED_KEY:-}" ] && { echo "config password=KEYPASS token: KEYTOKEN" >&2; exit 1; }
+[ -n "\${OSV_CRED_KEY:-}" ] && { echo "config password=KEYPASS token: KEYTOKEN Password: CAPPASS Secret=CAPSECRET" >&2; exit 1; }
 [ -n "\${OSV_CRED_FLAG:-}" ] && { echo "ran with --password=FLAGPASS --token FLAGTOKEN" >&2; exit 1; }
 [ -n "\${OSV_CRED_LONG:-}" ] && { printf '%0175d https://ci:LONGTAILSECRET@reg.example.test/x failed\n' 0 >&2; exit 1; }
 cat "$FIX/osv.json"; exit 1
@@ -350,9 +350,9 @@ check "--password= and --token values are redacted" 'printf "%s" "$ERR" | grep -
 OSV_CRED_QUOTED=1 run "$R" --sources osv-scanner
 check "a quoted flag value and an upper-case BEARER are redacted" '! printf "%s" "$ERR" | grep -qE "QUOTED|UPPERBEARER" && printf "%s" "$ERR" | grep -q -- "--password \*\*\*"'
 OSV_CRED_KEY=1 run "$R" --sources osv-scanner
-check "password= and token: values are redacted" '! printf "%s" "$ERR" | grep -qE "KEYPASS|KEYTOKEN" && printf "%s" "$ERR" | grep -q "password=\*\*\* token: \*\*\*"'
+check "password=, token:, Password: and Secret= values are redacted" '! printf "%s" "$ERR" | grep -qE "KEYPASS|KEYTOKEN|CAPPASS|CAPSECRET" && printf "%s" "$ERR" | grep -q "password=\*\*\* token: \*\*\*"'
 NPM_CREDERR_OTHER=1 run "$R" --sources npm-audit
-check "npm error summary (Python path): every #501 shape is redacted" '! printf "%s" "$ERR" | grep -qE "NPMBARE|NPMBEARER|NPMFLAG|NPMBASIC|NPMGHTOKEN|NPM QUOTED|NPMKEY" && printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: E401"'
+check "npm error summary (Python path): every #501 shape is redacted" '! printf "%s" "$ERR" | grep -qE "NPMBARE|NPMBEARER|NPMFLAG|NPMBASIC|NPMGHTOKEN|NPM QUOTED|NPMKEY|NPMCAPTOKEN" && printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: E401"'
 NPM_CREDERR_SHAPES=1 run "$R" --sources npm-audit
 check "npm error summary: / and @ in URL passwords are redacted" '! printf "%s" "$ERR" | grep -qE "NPMSLASH|NPMAT" && printf "%s" "$ERR" | grep -q "https://\*\*\*@reg.example.test"'
 R3="$TMP/spaced"; mkrepo "$R3" "https://gitlab.example/acme/widget.git"; : > "$R3/requirements dev.txt"
