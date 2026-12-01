@@ -192,11 +192,11 @@ if [ -f "HISTORY.md" ] && [ -n "$RETRO_LABEL" ]; then
   # Only the entries naming a labelled issue (#492); later steps read this copy.
   RETRO_HISTORY=$(mktemp "${TMPDIR:-/tmp}/retro-history.XXXXXX")
   bash "${SCRIPT_DIR}/retro-scope.sh" history --issues "$RETRO_ISSUES" HISTORY.md > "$RETRO_HISTORY"
-  HISTORY_ENTRIES=$(grep -c "^## " "$RETRO_HISTORY" 2>/dev/null || echo "0")
+  HISTORY_ENTRIES=$(grep -c "^## " "$RETRO_HISTORY" 2>/dev/null); HISTORY_ENTRIES=${HISTORY_ENTRIES:-0}   # grep -c prints 0 itself and exits 1; a missing file prints nothing (#506)
   echo "📖 Found $HISTORY_ENTRIES history entries for label '$RETRO_LABEL' in HISTORY.md"
   cat "$RETRO_HISTORY"
 elif [ -f "HISTORY.md" ]; then
-  HISTORY_ENTRIES=$(grep -c "^## " HISTORY.md 2>/dev/null || echo "0")
+  HISTORY_ENTRIES=$(grep -c "^## " HISTORY.md 2>/dev/null); HISTORY_ENTRIES=${HISTORY_ENTRIES:-0}   # grep -c prints 0 itself and exits 1; a missing file prints nothing (#506)
   echo "📖 Found $HISTORY_ENTRIES history entries in HISTORY.md"
   cat HISTORY.md
 else
@@ -317,10 +317,10 @@ PYTHON
 RETRO_HISTORY_SRC="HISTORY.md"
 [ -n "${RETRO_LABEL:-}" ] && [ -f "${RETRO_HISTORY:-}" ] && RETRO_HISTORY_SRC="$RETRO_HISTORY"
 if [ -f "HISTORY.md" ]; then
-  FIXED=$(grep -c "^## .* - Fix #" "$RETRO_HISTORY_SRC" 2>/dev/null || echo "0")
-  BLOCKED=$(grep -c "^## .* - Blocked #" "$RETRO_HISTORY_SRC" 2>/dev/null || echo "0")
-  PRS=$(grep -c "^## .* - PR #" "$RETRO_HISTORY_SRC" 2>/dev/null || echo "0")
-  REGRESSIONS=$(grep -c "^## .* - Regression Test Run" "$RETRO_HISTORY_SRC" 2>/dev/null || echo "0")
+  FIXED=$(grep -c "^## .* - Fix #" "$RETRO_HISTORY_SRC" 2>/dev/null); FIXED=${FIXED:-0}   # grep -c prints 0 itself and exits 1; a missing file prints nothing (#506)
+  BLOCKED=$(grep -c "^## .* - Blocked #" "$RETRO_HISTORY_SRC" 2>/dev/null); BLOCKED=${BLOCKED:-0}   # grep -c prints 0 itself and exits 1; a missing file prints nothing (#506)
+  PRS=$(grep -c "^## .* - PR #" "$RETRO_HISTORY_SRC" 2>/dev/null); PRS=${PRS:-0}   # grep -c prints 0 itself and exits 1; a missing file prints nothing (#506)
+  REGRESSIONS=$(grep -c "^## .* - Regression Test Run" "$RETRO_HISTORY_SRC" 2>/dev/null); REGRESSIONS=${REGRESSIONS:-0}   # grep -c prints 0 itself and exits 1; a missing file prints nothing (#506)
   echo ""
   echo "History stats: fixes=$FIXED, PRs=$PRS, blocked=$BLOCKED, regression-runs=$REGRESSIONS"
 fi
