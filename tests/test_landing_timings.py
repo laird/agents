@@ -58,7 +58,8 @@ def test_every_cause_the_train_writes_is_one_the_writer_accepts(tmp_path):
         assert r.returncode == 0, (cause, r.stderr)
     # every verdict judge() can return that is not green (or not a batch) has a cause
     judged = set(re.findall(r'return "([a-z-]+)", ', src))
-    assert judged - {"regen"} <= set(train_run.BATCH_VERDICTS), judged - set(train_run.BATCH_VERDICTS)
+    # `signal` is _classify's internal marker (#517): judge() turns it into the gate's own-log verdict or `infra`
+    assert judged - {"regen", "signal"} <= set(train_run.BATCH_VERDICTS), judged - set(train_run.BATCH_VERDICTS)
     assert "BATCH_VERDICTS[verdict]" in src and "BATCH_CAUSES[verdict]" in src   # the batch row is written from both tables
 
 
