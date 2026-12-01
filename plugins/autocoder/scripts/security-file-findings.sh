@@ -105,16 +105,18 @@ while IFS= read -r line || [ -n "$line" ]; do
   printf '%s\n' "$obj" >> "$FINDINGS"
 done < <(if [ "$INPUT" = "-" ]; then cat; else cat -- "$INPUT"; fi)
 
-# Last line per key wins, first-seen order kept. Every string field is upstream text (an
-# advisory's detail, a package name, a URL), so `<!--` and `-->` are broken in all of them
-# here, once, before anything is built from them: no field can then carry a forged finding
-# or state marker that would make the dedup treat another key as known. A key cannot hold
-# either sequence (see the check above), so it is unchanged.
+# Last line per key wins, first-seen order kept. Every field is upstream text (an advisory's
+# detail, a package name, a URL), so here, once, before anything is built from them, every
+# non-null value is made a string (an array or object becomes its JSON text, nested strings
+# and keys included) and `<!--` and `-->` are broken in it. No field can then carry a forged
+# finding or state marker that would make the dedup treat another key as known. A key
+# cannot hold either sequence (see the check above), so it is unchanged.
 DEDUPED=$(jq -sc 'reduce .[] as $f ({order: [], by: {}};
   (if .by[$f.key] then . else .order += [$f.key] end) | .by[$f.key] = $f)
   | [.order[] as $k | .by[$k]]
-  | map(with_entries(if (.value | type) == "string"
-      then .value |= (gsub("<!--"; "<!- -") | gsub("-->"; "-- >")) else . end))' "$FINDINGS")
+  | map(with_entries(if .value == null then .
+      else .value |= ((if type == "string" then . else tojson end)
+                      | gsub("<!--"; "<!- -") | gsub("-->"; "-- >")) end))' "$FINDINGS")
 COUNT=$(printf '%s' "$DEDUPED" | jq 'length')
 [ "$COUNT" -gt 0 ] || exit 0
 
