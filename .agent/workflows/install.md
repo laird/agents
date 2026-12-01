@@ -30,7 +30,7 @@ This command installs the agents framework into your project:
 ### 3. Shell Aliases (optional)
 - **File**: Shell rc file for the current shell, typically `~/.bashrc` or `~/.zshrc`
 - **Installed by**: `scripts/install-shell-aliases.sh` (auto-detects agent CLIs)
-- **Antigravity**: `startclt` (tmux), `startclc` (cmux)
+- **Claude**: `startclt` (tmux), `startclc` (cmux)
 - **Codex**: `startct` (tmux), `startcc` (cmux)
 - **Gemini**: `startgt` (tmux), `startgc` (cmux)
 - **Droid**: `startdt` (tmux), `startdc` (cmux)
@@ -229,7 +229,7 @@ Show the alias table:
 ```bash
 echo "  Agent      tmux      cmux"
 echo "  ─────────  ────────  ────────"
-echo "  Antigravity     startclt  startclc"
+echo "  Claude     startclt  startclc"
 echo "  Codex      startct   startcc"
 echo "  Gemini     startgt   startgc"
 echo "  Droid      startdt   startdc"
@@ -348,7 +348,7 @@ fi
 
 if [ "$INSTALL_ALIASES" = true ]; then
   echo "   • Shell aliases"
-  echo "     Shortcuts: startclt/startclc (Antigravity), startct/startcc (Codex), startgt/startgc (Gemini), startdt/startdc (Droid)"
+  echo "     Shortcuts: startclt/startclc (Claude), startct/startcc (Codex), startgt/startgc (Gemini), startdt/startdc (Droid)"
 fi
 
 echo ""
