@@ -336,6 +336,17 @@ if grep -q '^autocoder-security: skip pip: pyproject.toml not read: ' "$TMP/err6
   ok "an unreadable pyproject.toml is reported even when requirements name packages"; else bad "pyproject beside requirements: $(cat "$TMP/err6r")"; fi
 eq "the requirements' packages are still checked" "requests 2.0 -> 2.1" "$(field "$TMP/out6r" outdated:pypi:minor-patch detail)"
 rm -f "$STUBS/pip"
+# #504: a space in a URL password is masked whole, and before the 200-character cut (the secret
+# straddles the cut, so a mask that ran after it would leave a prefix behind)
+PAD170=$(printf 'x%.0s' $(seq 1 170))
+cat > "$STUBS/npm" <<EOF2
+#!$(command -v bash)
+echo "$PAD170 https://ci:pass word-SPACETAIL@reg.example.invalid/x" >&2; exit 1
+EOF2
+chmod +x "$STUBS/npm"
+run "$P6b" "$TMP/out6n" "$TMP/err6n"
+if grep -q 'skip npm: ' "$TMP/err6n" && ! grep -qE 'pass|SPACETAIL' "$TMP/err6n" && grep -q 'https://\*\*\*@' "$TMP/err6n"; then
+  ok "a space in a URL password is masked whole, before the cut"; else bad "spaced password: $(head -c 300 "$TMP/err6n")"; fi
 
 # NUL-only output is not empty: it reaches the parser and is a skip
 printf '\0\0\0\0' > "$TMP/nul"; stub npm 0 "$TMP/nul"

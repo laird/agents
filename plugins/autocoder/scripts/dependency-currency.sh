@@ -48,14 +48,17 @@ cd "$DIR" 2>/dev/null || { echo "dependency-currency.sh: no such directory: $DIR
 # characters. The mask is greedy within a word, so a password containing / or @
 # is covered too: it may over-mask a URL path, and never under-masks.
 MASK='s#://[^[:space:]]*@#://***@#g'
+# A user:password userinfo is masked to the last @ on its line, so a space in the password
+# cannot split the match and leave a prefix behind (#504, as #500 for security-scan.sh).
+MASK_USERINFO='s#://[^/@[:space:]]*:.*@#://***@#'
 skip() {
   local why
-  why=$(printf '%s' "$2" | sed -E "$MASK")
+  why=$(printf '%s' "$2" | sed -E -e "$MASK_USERINFO" -e "$MASK")
   echo "autocoder-security: skip $1: ${why:0:200}" >&2
 }
 # reason_of <file>: a file's text as a one-line reason. The whole file is masked
 # first and cut afterwards, so no cut can split a credential from its "@".
-reason_of() { sed -E "$MASK" "$1" | head -c 4096 | tr '\n' ' '; }
+reason_of() { sed -E -e "$MASK_USERINFO" -e "$MASK" "$1" | head -c 4096 | tr '\n' ' '; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 if ! have python3; then
