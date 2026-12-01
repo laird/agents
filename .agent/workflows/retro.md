@@ -71,6 +71,9 @@ Three deliberate exclusions:
 
 # Scope to a specific date range
 /retro --since 2026-01-01
+
+# Scope every data source to the issues carrying one label (#492)
+/retro --label modernize
 ```
 
 ## What This Does
@@ -101,16 +104,29 @@ Three deliberate exclusions:
 **Test failure patterns** — extracted from history log:
 - Regression test entries showing repeated failures on the same area
 
+**Scoping with `--label <name>`** (#492): every source above is limited to the issues
+carrying that label, open or closed. `retro-scope.sh` does the filtering: history entries
+whose heading names one of the issues, `revert-rate.sh --issues` for reverts, the open
+labelled issues for the blocked and proposal counts, and those issues' lines in the
+issue and merge event logs (step 1.5, which runs only with `--label`). Regression runs
+name no issue, so a scoped retro has no test failure patterns. Without `--label`,
+nothing changes.
+
 ## Instructions
 
 ```bash
 # Parse arguments
 SINCE_DATE=""
+RETRO_LABEL=""
 args=("$@")
 for ((i=0; i<${#args[@]}; i++)); do
   case ${args[i]} in
     --since)
       SINCE_DATE="${args[i+1]}"
+      ((i++))
+      ;;
+    --label)
+      RETRO_LABEL="${args[i+1]}"
       ((i++))
       ;;
   esac
@@ -152,6 +168,17 @@ echo "======================================"
 echo "Issue source: $ISSUE_SOURCE"
 [ -n "$SINCE_DATE" ] && echo "Analyzing since: $SINCE_DATE" || echo "Analyzing: last 12 months"
 echo ""
+
+# --label (#492): the issues in scope, open or closed. Every later step filters to them.
+RETRO_ISSUES=""
+RETRO_HISTORY=""
+if [ -n "$RETRO_LABEL" ]; then
+  RETRO_ISSUES=$(bash "${SCRIPT_DIR}/retro-scope.sh" issues --label "$RETRO_LABEL" | tr '\n' ' ') \
+    || { echo "❌ Could not list the issues labelled '$RETRO_LABEL'; no scoped retro."; exit 1; }
+  RETRO_HISTORY=$(mktemp "${TMPDIR:-/tmp}/retro-history.XXXXXX")
+  echo "Scoped to label '$RETRO_LABEL': $(wc -w <<<"$RETRO_ISSUES" | tr -d ' ') issue(s)"
+  echo ""
+fi
 ```
 
 ### Phase 1: Collect Data (~15 min)
@@ -160,7 +187,13 @@ echo ""
 
 For file backend:
 ```bash
-if [ -f "HISTORY.md" ]; then
+if [ -f "HISTORY.md" ] && [ -n "$RETRO_LABEL" ]; then
+  # Only the entries naming a labelled issue (#492); later steps read this copy.
+  bash "${SCRIPT_DIR}/retro-scope.sh" history --issues "$RETRO_ISSUES" HISTORY.md > "$RETRO_HISTORY"
+  HISTORY_ENTRIES=$(grep -c "^## " "$RETRO_HISTORY" 2>/dev/null || echo "0")
+  echo "📖 Found $HISTORY_ENTRIES history entries for label '$RETRO_LABEL' in HISTORY.md"
+  cat "$RETRO_HISTORY"
+elif [ -f "HISTORY.md" ]; then
   HISTORY_ENTRIES=$(grep -c "^## " HISTORY.md 2>/dev/null || echo "0")
   echo "📖 Found $HISTORY_ENTRIES history entries in HISTORY.md"
   cat HISTORY.md
@@ -176,8 +209,15 @@ HISTORY_ISSUE=$(gh issue list --label "history-log" --state open --limit 1 \
   --json number --jq '.[0].number' 2>/dev/null)
 if [ -n "$HISTORY_ISSUE" ] && [ "$HISTORY_ISSUE" != "null" ]; then
   echo "📖 Reading history from issue #${HISTORY_ISSUE}..."
-  gh issue view "$HISTORY_ISSUE" --comments --json comments \
-    --jq '.comments[] | "---\n" + .body' 2>/dev/null
+  if [ -n "$RETRO_LABEL" ]; then
+    # Only the entries naming a labelled issue (#492).
+    gh issue view "$HISTORY_ISSUE" --comments --json comments \
+      --jq '.comments[] | "---\n" + .body' 2>/dev/null \
+      | bash "${SCRIPT_DIR}/retro-scope.sh" history --issues "$RETRO_ISSUES"
+  else
+    gh issue view "$HISTORY_ISSUE" --comments --json comments \
+      --jq '.comments[] | "---\n" + .body' 2>/dev/null
+  fi
 else
   echo "⚠️  No history-log issue found — history is empty."
 fi
@@ -201,7 +241,11 @@ echo "--- Sentinel reverts (Autocoder-Reverts trailers) ---"
 # `Autocoder-Reverts:` trailer (main-sentinel.sh). revert-rate.sh (#250) reads those
 # trailers and prints the revert count, the rate per landed issue and the reverted
 # issues. A commit that only says "revert" in its message is not counted here.
-if [ -f "${SCRIPT_DIR}/revert-rate.sh" ]; then
+if [ -f "${SCRIPT_DIR}/revert-rate.sh" ] && [ -n "${RETRO_LABEL:-}" ]; then
+  # Only reverts and landings of the labelled issues (#492).
+  bash "${SCRIPT_DIR}/revert-rate.sh" --since "${SINCE_DATE:-1 year ago}" --issues "${RETRO_ISSUES:-}" \
+    || echo "⚠️  revert-rate.sh could not read the history; no revert rate this run."
+elif [ -f "${SCRIPT_DIR}/revert-rate.sh" ]; then
   bash "${SCRIPT_DIR}/revert-rate.sh" --since "${SINCE_DATE:-1 year ago}" \
     || echo "⚠️  revert-rate.sh could not read the history; no revert rate this run."
 else
@@ -216,12 +260,18 @@ git log --all "$SINCE_FLAG" \
   --format='%h %s%x1f%(trailers:key=Autocoder-Reverts,valueonly,separator=%x2c)' \
   --grep="revert\|correct\|actually\|oops\|undo\|mistake" \
   --regexp-ignore-case \
-  | awk -F '\037' '$2 == "" {print $1}' | head -20
+  | awk -F '\037' '$2 == "" {print $1}' \
+  | awk -v keep="${RETRO_LABEL:+ ${RETRO_ISSUES:-} }" \
+      'keep == "" {print; next} {if (match($0, /#[0-9]+/) && index(keep, " " substr($0, RSTART + 1, RLENGTH - 1) " ")) print}' \
+  | head -20
 
 echo ""
 echo "--- Issues with multiple fix attempts ---"
+# With --label, only branches of the labelled issues (#492).
 git log --all --format="%D" "$SINCE_FLAG" \
   | grep -oE "feature/issue-[0-9]+" \
+  | awk -v keep="${RETRO_LABEL:+ ${RETRO_ISSUES:-} }" \
+      'keep == "" || index(keep, " " substr($0, 15) " ")' \
   | sort | uniq -c | sort -rn \
   | awk '$1 > 1 {print}' | head -10
 ```
@@ -233,7 +283,13 @@ echo ""
 echo "📊 Issue tracker analysis"
 echo "========================="
 
-issue_list --state open --limit 200 > /tmp/retro-open.json 2>/dev/null || echo "[]" > /tmp/retro-open.json
+if [ -n "${RETRO_LABEL:-}" ]; then
+  # Only the open issues carrying the label, whoever holds them (#492).
+  bash "${SCRIPT_DIR}/retro-scope.sh" open --label "$RETRO_LABEL" > /tmp/retro-open.json 2>/dev/null \
+    || echo "[]" > /tmp/retro-open.json
+else
+  issue_list --state open --limit 200 > /tmp/retro-open.json 2>/dev/null || echo "[]" > /tmp/retro-open.json
+fi
 
 python3 << 'PYTHON'
 import json
@@ -255,12 +311,14 @@ for k, v in sorted(by_label.items(), key=lambda x: -x[1]):
 print(f"\nOpen proposals awaiting approval: {proposals}")
 PYTHON
 
-# History-derived stats
+# History-derived stats (with --label, from the scoped copy step 1.1 wrote, #492)
+RETRO_HISTORY_SRC="HISTORY.md"
+[ -n "${RETRO_LABEL:-}" ] && [ -f "${RETRO_HISTORY:-}" ] && RETRO_HISTORY_SRC="$RETRO_HISTORY"
 if [ -f "HISTORY.md" ]; then
-  FIXED=$(grep -c "^## .* - Fix #" HISTORY.md 2>/dev/null || echo "0")
-  BLOCKED=$(grep -c "^## .* - Blocked #" HISTORY.md 2>/dev/null || echo "0")
-  PRS=$(grep -c "^## .* - PR #" HISTORY.md 2>/dev/null || echo "0")
-  REGRESSIONS=$(grep -c "^## .* - Regression Test Run" HISTORY.md 2>/dev/null || echo "0")
+  FIXED=$(grep -c "^## .* - Fix #" "$RETRO_HISTORY_SRC" 2>/dev/null || echo "0")
+  BLOCKED=$(grep -c "^## .* - Blocked #" "$RETRO_HISTORY_SRC" 2>/dev/null || echo "0")
+  PRS=$(grep -c "^## .* - PR #" "$RETRO_HISTORY_SRC" 2>/dev/null || echo "0")
+  REGRESSIONS=$(grep -c "^## .* - Regression Test Run" "$RETRO_HISTORY_SRC" 2>/dev/null || echo "0")
   echo ""
   echo "History stats: fixes=$FIXED, PRs=$PRS, blocked=$BLOCKED, regression-runs=$REGRESSIONS"
 fi
@@ -272,9 +330,30 @@ fi
 echo ""
 echo "📊 Test failure patterns"
 echo "========================"
-if [ -f "HISTORY.md" ]; then
+if [ -f "HISTORY.md" ] && [ -n "${RETRO_LABEL:-}" ]; then
+  echo "(scoped to label '$RETRO_LABEL': regression runs name no issue, so none are in scope)"
+elif [ -f "HISTORY.md" ]; then
   echo "--- Regression test run summaries ---"
   grep -A 5 "^## .* - Regression Test Run" HISTORY.md | head -60
+fi
+```
+
+**1.5 Issue and merge events (only with `--label`)**
+
+```bash
+if [ -n "${RETRO_LABEL:-}" ]; then
+  echo ""
+  echo "📊 Issue and merge events for label '$RETRO_LABEL'"
+  echo "=================================================="
+  for log in "${AUTOCODER_ISSUE_EVENTS:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/issue-events.jsonl}" \
+             "${AUTOCODER_MERGE_EVENTS:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/merge-events.jsonl}"; do
+    echo "--- $(basename "$log") ---"
+    [ -f "$log" ] || { echo "(no log)"; continue; }
+    # This repo's lines for the labelled issues, counted by event and outcome.
+    bash "${SCRIPT_DIR}/retro-scope.sh" events --issues "$RETRO_ISSUES" "$log" \
+      | jq -r '[.event, (.outcome // empty)] | join(" ")' | sort | uniq -c | sort -rn
+  done
+  rm -f "${RETRO_HISTORY:-}"
 fi
 ```
 

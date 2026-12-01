@@ -7,10 +7,13 @@
 # `#N: ...`, `#N review ...`, `Issue #N: ...` (merge-to-integration.sh squash) or the old
 # `Fix #N: ...`. Several commits for one issue count once.
 #
-# Usage: revert-rate.sh [--last N | --since DATE] [--ref REV] [--json]
+# Usage: revert-rate.sh [--last N | --since DATE] [--ref REV] [--issues N,N] [--json]
 #   --last N     the window is the newest N landed issues (default 50)
 #   --since DATE the window is every commit since DATE (anything `git log --since` takes)
 #   --ref REV    history to read (default origin/HEAD, else HEAD)
+#   --issues L   count only these issues (comma- or space-separated, `#` optional), for
+#                `/retro --label` (#492): a landed issue outside L is skipped, and a revert
+#                counts only when it names an issue in L
 #   --json       {window, landed, reverts, rate, reverted_issues} instead of one line
 #
 # With --last, a revert counts only if the issue it names is one of the N. With --since,
@@ -18,15 +21,18 @@
 # it, so the rate can exceed 1. rate is reverts / landed, or null when nothing landed.
 # Exit status: 0, 1 when the history cannot be read, 2 on a usage error.
 
-LAST="" SINCE="" REF="" JSON=0
+LAST="" SINCE="" REF="" JSON=0 ISSUES="" HAVE_ISSUES=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --last|--since|--ref)
       [ $# -ge 2 ] || { echo "revert-rate: $1 needs a value" >&2; exit 2; }
       case "$1" in --last) LAST="$2" ;; --since) SINCE="$2" ;; --ref) REF="$2" ;; esac
       shift 2 ;;
+    --issues)
+      [ $# -ge 2 ] || { echo "revert-rate: --issues needs a value" >&2; exit 2; }
+      ISSUES="$2"; HAVE_ISSUES=1; shift 2 ;;
     --json) JSON=1; shift ;;
-    -h|--help) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "revert-rate: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -52,6 +58,10 @@ LOG=$(git "${LOG_ARGS[@]}" "$REF" --) || { echo "revert-rate: git log failed on 
 printf '%s' "$LOG" | python3 -c '
 import json, re, sys
 last, since, ref, as_json = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+# --issues (#492): None counts every issue; a set counts only those.
+scope = None
+if sys.argv[5] == "1":
+    scope = {int(t.lstrip("#")) for t in sys.argv[6].replace(",", " ").split() if t.lstrip("#").isdigit()}
 limit = int(last) if last else None
 issue_re = re.compile(r"^(?:Fix |Issue )?#(\d+)\b")
 landed = []
@@ -64,12 +74,18 @@ for pos, rec in enumerate(sys.stdin.read().split("\x1e")):
     _sha, subject, rev, rev_issue = parts
     if any(v.strip() for v in rev.split("\x1d")):
         nums = {int(v) for v in (x.strip().lstrip("#") for x in rev_issue.split("\x1d")) if v.isdigit()}
+        if scope is not None:
+            nums &= scope
+            if not nums:
+                continue  # a revert of no scoped issue (or one naming none) is out of scope
         revert_at.append((pos, nums))
         continue
     m = issue_re.match(subject)
     if not m:
         continue
     n = int(m.group(1))
+    if scope is not None and n not in scope:
+        continue
     if n not in landed:
         if limit is not None and len(landed) == limit:
             break  # the (N+1)th issue: the window is full
@@ -101,4 +117,4 @@ line = f"Revert rate on {ref} ({scope}): {reverts} sentinel revert(s) / {len(lan
 if reverted:
     line += "; reverted: " + ", ".join(f"#{i}" for i in sorted(reverted))
 print(line)
-' "$LAST" "$SINCE" "$REF" "$JSON"
+' "$LAST" "$SINCE" "$REF" "$JSON" "$HAVE_ISSUES" "$ISSUES"
