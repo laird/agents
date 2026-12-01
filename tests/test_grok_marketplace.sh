@@ -3,7 +3,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 # Grok installs the Claude Code marketplace (.claude-plugin/marketplace.json).
 # These checks lock the adapters that make that install usable: stable plugin
 # names, loop scheduling, script lookup, and the stop-hook file Grok actually
-# loads. A live `grok` (1.0.x) run is optional and skipped when the CLI is absent.
+# loads. A live `grok` (1.0.x) run is optional: skipped when the CLI is absent, when
+# it is a version-manager shim that cannot be resolved, or when a call times out (#510).
 set -u
 PASS=0; FAIL=0
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
@@ -116,13 +117,89 @@ case "$OUT" in
   *) bad "idle sentinel shim output: $OUT" ;;
 esac
 
-if command -v grok >/dev/null 2>&1; then
+# ── Live grok (optional) ─────────────────────────────────────────────────────
+# The live run swaps HOME for an empty one. A version-manager shim (mise, asdf)
+# under an empty HOME has no installed tool, so it downloads one (#510: mise
+# fetched a 210 MB grok and the suite hung for an hour). So resolve the real
+# binary first, with the real HOME, and bound every live call with a timeout.
+# Anything unresolvable, or a call that times out, is a WARN and a skip.
+GROK_TIMEOUT="${AUTOCODER_GROK_TIMEOUT:-120}"
+
+# resolve_grok: print the real grok binary, or print nothing (reason on stderr).
+resolve_grok() {
+  local found real
+  found="${AUTOCODER_GROK_BIN:-$(command -v grok 2>/dev/null)}"
+  [ -n "$found" ] || { echo "grok not on PATH" >&2; return 0; }
+  real=$(readlink -f "$found" 2>/dev/null || echo "$found")
+  case "$found:$real" in
+    */mise/shims/*|*/mise/command-wrappers/*|*:*/mise)
+      if command -v mise >/dev/null 2>&1 && real=$(mise which grok 2>/dev/null) && [ -x "$real" ]; then
+        echo "$real"
+      else
+        echo "grok at $found is a mise shim and 'mise which grok' found no installed binary" >&2
+      fi ;;
+    */shims/*)
+      echo "grok at $found is a version-manager shim; set AUTOCODER_GROK_BIN to the real binary" >&2 ;;
+    *) echo "$found" ;;
+  esac
+}
+
+# run_grok <bin> <args...>: one bounded live call; exit 124 means it timed out.
+TIMEOUT_CMD=$(command -v timeout || command -v gtimeout || true)
+run_grok() {
+  local bin="$1"; shift
+  [ -n "$TIMEOUT_CMD" ] || return 125
+  HOME="$ISO" "$TIMEOUT_CMD" "$GROK_TIMEOUT" "$bin" "$@"
+}
+
+# Self-tests of the guard, with stubs (no real grok, no network).
+STUB=$(mktemp -d)
+mkdir -p "$STUB/mise/shims" "$STUB/bin" "$STUB/nomise" "$STUB/asdf/shims"
+printf '#!/bin/bash\nsleep 30\n' > "$STUB/bin/grok"; chmod +x "$STUB/bin/grok"
+printf '#!/bin/bash\nexit 0\n' > "$STUB/mise/shims/grok"; chmod +x "$STUB/mise/shims/grok"
+printf '#!/bin/bash\nexit 0\n' > "$STUB/asdf/shims/grok"; chmod +x "$STUB/asdf/shims/grok"
+printf '#!/bin/bash\n[ "$1 $2" = "which grok" ] && { echo "%s/bin/grok"; exit 0; }\nexit 1\n' "$STUB" > "$STUB/mise/mise"
+chmod +x "$STUB/mise/mise"
+printf '#!/bin/bash\nexit 1\n' > "$STUB/nomise/mise"; chmod +x "$STUB/nomise/mise"
+[ "$(PATH="$STUB/mise:$PATH" AUTOCODER_GROK_BIN="$STUB/mise/shims/grok" resolve_grok 2>/dev/null)" = "$STUB/bin/grok" ] \
+  && ok "a mise shim resolves to the installed binary through 'mise which'" \
+  || bad "a mise shim did not resolve through 'mise which'"
+[ -z "$(PATH="$STUB/nomise:$PATH" AUTOCODER_GROK_BIN="$STUB/mise/shims/grok" resolve_grok 2>/dev/null)" ] \
+  && ok "a mise shim with nothing installed is skipped, not run" \
+  || bad "a mise shim with nothing installed would be run"
+[ -z "$(AUTOCODER_GROK_BIN="$STUB/asdf/shims/grok" resolve_grok 2>/dev/null)" ] \
+  && ok "another version-manager shim is skipped, not run" \
+  || bad "an asdf-style shim would be run"
+[ "$(AUTOCODER_GROK_BIN="$STUB/bin/grok" resolve_grok 2>/dev/null)" = "$STUB/bin/grok" ] \
+  && ok "a plain grok binary is used as is" || bad "a plain grok binary was not used"
+if [ -n "$TIMEOUT_CMD" ]; then
+  ISO="$STUB"; T0=$(date +%s)
+  GROK_TIMEOUT=1 run_grok "$STUB/bin/grok" plugin list; RC=$?
+  [ "$RC" -eq 124 ] && [ $(( $(date +%s) - T0 )) -lt 10 ] \
+    && ok "a hanging grok call is cut off by the timeout" \
+    || bad "a hanging grok call was not cut off (rc=$RC)"
+fi
+rm -rf "$STUB"
+
+GROK_BIN=$(resolve_grok 2> "${TMPDIR:-/tmp}/grok-why.$$"); GROK_WHY=$(cat "${TMPDIR:-/tmp}/grok-why.$$"); rm -f "${TMPDIR:-/tmp}/grok-why.$$"
+if [ -z "$GROK_BIN" ]; then
+  [ "$GROK_WHY" = "grok not on PATH" ] || echo "WARN: live grok checks skipped: $GROK_WHY"
+  ok "live grok checks skipped ($GROK_WHY)"
+elif [ -z "$TIMEOUT_CMD" ]; then
+  echo "WARN: live grok checks skipped: no timeout(1) or gtimeout to bound them"
+  ok "live grok checks skipped (no timeout command)"
+else
   ISO=$(mktemp -d)
-  HOME="$ISO" grok plugin marketplace add "$ROOT" >/dev/null
-  HOME="$ISO" grok plugin install autocoder --trust >/dev/null
-  HOME="$ISO" grok plugin install modernize --trust >/dev/null
-  HOME="$ISO" grok plugin list --json > "$ISO/list.json"
-  python3 - "$ISO/list.json" << 'PY'
+  LIVE_RC=0
+  run_grok "$GROK_BIN" plugin marketplace add "$ROOT" >/dev/null || LIVE_RC=$?
+  [ "$LIVE_RC" -eq 0 ] && { run_grok "$GROK_BIN" plugin install autocoder --trust >/dev/null || LIVE_RC=$?; }
+  [ "$LIVE_RC" -eq 0 ] && { run_grok "$GROK_BIN" plugin install modernize --trust >/dev/null || LIVE_RC=$?; }
+  [ "$LIVE_RC" -eq 0 ] && { run_grok "$GROK_BIN" plugin list --json > "$ISO/list.json" || LIVE_RC=$?; }
+  if [ "$LIVE_RC" -eq 124 ]; then
+    echo "WARN: live grok checks skipped: a grok call took longer than ${GROK_TIMEOUT}s"
+    ok "live grok checks skipped (timed out)"
+  else
+    python3 - "$ISO/list.json" << 'PY'
 import json, sys
 names = sorted(p["name"] for p in json.load(open(sys.argv[1])))
 if names != ["autocoder", "modernize"]:
@@ -130,10 +207,15 @@ if names != ["autocoder", "modernize"]:
     sys.exit(1)
 print("PASS: grok installed autocoder and modernize by manifest name")
 PY
-  [ $? -eq 0 ] && ok "live grok install names" || bad "live grok install names"
-  mkdir -p "$ISO/proj"
-  (cd "$ISO/proj" && HOME="$ISO" grok inspect --json > "$ISO/inspect.json")
-  python3 - "$ISO/inspect.json" << 'PY'
+    [ $? -eq 0 ] && ok "live grok install names" || bad "live grok install names"
+    mkdir -p "$ISO/proj"
+    INSPECT_RC=0
+    (cd "$ISO/proj" && run_grok "$GROK_BIN" inspect --json > "$ISO/inspect.json") || INSPECT_RC=$?
+    if [ "$INSPECT_RC" -eq 124 ]; then
+      echo "WARN: live grok inspect skipped: it took longer than ${GROK_TIMEOUT}s"
+      ok "live grok inspect skipped (timed out)"
+    else
+      python3 - "$ISO/inspect.json" << 'PY'
 import json, sys
 d = json.load(open(sys.argv[1]))
 skills = {s["name"] for s in d.get("skills") or []}
@@ -148,10 +230,10 @@ if "modernize:architect" not in agents:
     sys.exit(1)
 print("PASS: grok inspect lists the loop commands and modernize:architect")
 PY
-  [ $? -eq 0 ] && ok "live grok inspect" || bad "live grok inspect"
+      [ $? -eq 0 ] && ok "live grok inspect" || bad "live grok inspect"
+    fi
+  fi
   rm -rf "$ISO"
-else
-  ok "live grok checks skipped (grok not on PATH)"
 fi
 
 echo ""
