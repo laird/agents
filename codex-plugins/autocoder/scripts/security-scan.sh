@@ -77,7 +77,8 @@ wanted() { case "$WANT" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
 # Mask credentials in text bound for stderr (#497, #501), the same shapes as the
 # Python mask() below. A value is a "quoted string", a 'quoted string' or one word.
-#   scheme://user:pass@host     URL userinfo, greedy to the last @ in the word
+#   scheme://user:pass@host     URL userinfo, greedy to the last @ in the word; a
+#                               user:password one to the last @ on the line (#500)
 #   user:pass@host              no scheme; the password may not hold /
 #   Bearer|Basic <cred>         any case, and "Authorization: token <cred>"
 #   --password=<v> --token <v>  and similar flags
@@ -87,7 +88,10 @@ mask_secrets() {
   local auth="([Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])"
   local flag="(password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)"
   local key="([Pp]assword|[Pp]asswd|[Tt]oken|[Aa]ccess_token|[Aa]uth_token|[Aa]ccess-token|[Aa]uth-token|[Aa]pi_key|[Aa]pi-key|[Aa]pikey|[Ss]ecret|PASSWORD|PASSWD|TOKEN|ACCESS_TOKEN|AUTH_TOKEN|API_KEY|APIKEY|SECRET)"
+  # A user:password userinfo is masked to the last @ on the line first, so a space in the
+  # password does not split the match and leave a prefix of it behind (#500).
   sed -E \
+    -e 's#://[^/@[:space:]]*:.*@#://***@#' \
     -e "s#((^|[^[:alnum:]_])${auth}[[:space:]]+)${v}#\\1***#g" \
     -e "s#([Aa]uthorization:[[:space:]]*([Tt]oken|TOKEN)[[:space:]]+)${v}#\\1***#g" \
     -e "s#(--?${flag}(=|[[:space:]]+))${v}#\\1***#g" \
@@ -241,6 +245,9 @@ _FLAG = r"(?:password|passwd|pass|token|access-token|auth-token|api-key|apikey|s
 _KEY = (r"(?:[Pp]assword|[Pp]asswd|[Tt]oken|[Aa]ccess_token|[Aa]uth_token|[Aa]ccess-token|[Aa]uth-token"
         r"|[Aa]pi_key|[Aa]pi-key|[Aa]pikey|[Ss]ecret|PASSWORD|PASSWD|TOKEN|ACCESS_TOKEN|AUTH_TOKEN|API_KEY|APIKEY|SECRET)")
 SECRET_SUBS = [
+    # A user:password userinfo is masked to the last @ on its line first, so a space in the
+    # password does not split the match and leave a prefix of it behind (#500).
+    (re.compile(r"://[^/@\s]*:[^\n]*@"), "://***@"),
     (re.compile(r"((?:^|[^A-Za-z0-9_])(?:[Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])\s+)" + _V), r"\1***"),
     (re.compile(r"([Aa]uthorization:\s*(?:[Tt]oken|TOKEN)\s+)" + _V), r"\1***"),
     (re.compile(r"(--?" + _FLAG + r"(?:=|\s+))" + _V), r"\1***"),
