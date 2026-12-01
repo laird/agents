@@ -29,7 +29,7 @@ git -C "$REPO" config user.email t@example.com; git -C "$REPO" config user.name 
 ISSUES_DIR="$TMP/.issues"
 mkdir -p "$ISSUES_DIR"/{open,working,blocked,closed}
 printf '{ "issueSource": "file", "issueDir": "%s" }\n' "$ISSUES_DIR" > "$REPO/.autocoder.json"
-printf '#!/bin/bash\nexit 1\n' > "$TMP/bin/gh"; chmod +x "$TMP/bin/gh"
+printf '#!/bin/bash\necho "$*" >> "%s/gh-calls"\nexit 1\n' "$TMP" > "$TMP/bin/gh"; chmod +x "$TMP/bin/gh"
 export PATH="$TMP/bin:$PATH"
 
 issue() {  # issue <bucket> <n> <labels> <status> <body>
@@ -42,6 +42,8 @@ issue blocked 2 "modernize, P1, security, needs-design" open \
   "<!-- modernize-phase key=app:phase-1 -->\n## Acceptance Criteria\n- [x] scan clean\n- [ ] no criticals" "Modernize phase 1: Security"
 issue open    3 "modernize, P2" open "plain modernize issue, not a phase" "Fix flaky build"
 issue open    4 "P2" open "unrelated" "Unrelated work"
+# A malformed marker (no :phase-N) must not wipe out the phase listing.
+issue open    5 "modernize, P2" open "<!-- modernize-phase key=broken -->" "Broken marker"
 
 cat > "$REPO/HISTORY.md" <<'EOF'
 # Project History
@@ -61,6 +63,9 @@ EOF
 mkdir -p "$REPO/docs/adr"
 printf '# Use PostgreSQL 16\n\n**Status**: Accepted\n' > "$REPO/docs/adr/0001-db.md"
 printf '# Keep the old ORM\n\nStatus: Superseded by 0003\n' > "$REPO/docs/adr/0002-orm.md"
+printf '# Use REST, not gRPC\n\n## Status\n\nDeprecated\n\n## Context\nStatus quo was SOAP.\n' > "$REPO/docs/adr/0003-api.md"
+mkdir -p "$REPO/node_modules/pkg/docs/adr"
+printf '# Vendored decision\n\nStatus: Accepted\n' > "$REPO/node_modules/pkg/docs/adr/0001-x.md"
 (cd "$REPO" && echo x > f && git add f && git commit -qm "#3: modernize build fix" && echo y >> f && git commit -qam "#4: unrelated fix")
 
 # The command finds autocoder's scripts and /retro under the repo, as in this checkout.
@@ -73,7 +78,7 @@ blocks "$CMD" > "$TMP/phase12.sh"
 
 OUT=$(cd "$REPO" && HOME="$TMP/home" bash "$TMP/phase12.sh" 2>&1)
 has   "runs autocoder's retro data collection" "$OUT" "Autocoder retro data for label 'modernize'"
-has   "autocoder's retro is scoped to the modernize label" "$OUT" "Scoped to label 'modernize': 3 issue(s)"
+has   "autocoder's retro is scoped to the modernize label" "$OUT" "Scoped to label 'modernize': 4 issue(s)"
 has   "the modernize issue's history entry is in" "$OUT" "Fix #3: modernize build fix"
 hasnt "an unrelated issue's history entry is out" "$OUT" "Fix #4: unrelated fix"
 has   "the scoped revert line covers only the modernize landing" "$OUT" "0 sentinel revert(s) / 1 landed issue(s)"
@@ -82,6 +87,20 @@ has   "an accepted ADR is listed" "$OUT" "Use PostgreSQL 16"
 has   "a closed phase shows its gates" "$OUT" "$(printf '#1\tCLOSED\tgates 2/2\tModernize phase 0: Discovery')"
 has   "a blocked phase shows its gates and blocking label" "$OUT" "$(printf '#2\tOPEN\tgates 1/2\tModernize phase 1: Security\tblocked: needs-design')"
 hasnt "a modernize issue that is not a phase is not listed as one" "$OUT" "Fix flaky build"
+hasnt "a malformed phase marker is skipped" "$OUT" "Broken marker"
+has   "a '## Status' heading ADR reads the next line" "$OUT" "$(printf 'Deprecated\t./docs/adr/0003-api.md')"
+hasnt "an ADR under node_modules is not listed" "$OUT" "Vendored decision"
+hasnt "the scoped data ran cleanly (no warning)" "$OUT" "did not run cleanly"
+hasnt "on the file backend the GitHub history-log block does not run" "$OUT" "No history-log issue found"
+check "on the file backend gh is never called" "$(cat "$TMP/gh-calls" 2>/dev/null)" ""
+
+# A failed tracker listing says so instead of printing an empty phase section.
+if [ "$(id -u)" -ne 0 ]; then
+  chmod 000 "$ISSUES_DIR/open/004.md"
+  OUT=$(cd "$REPO" && HOME="$TMP/home" bash "$TMP/phase12.sh" 2>&1)
+  chmod 644 "$ISSUES_DIR/open/004.md"
+  has "a failed phase listing is reported" "$OUT" "(could not list the modernize phase issues)"
+fi
 
 # Without autocoder the command says so and still gathers the modernize-only evidence.
 rm "$REPO/plugins/autocoder/scripts" "$REPO/plugins/autocoder/commands"
@@ -98,6 +117,12 @@ printf '## Instructions\n```bash\necho OLD_RETRO_RAN\n```\n### Phase 2\n' > "$RE
 OUT=$(cd "$REPO" && HOME="$TMP/home" bash "$TMP/phase12.sh" 2>&1)
 hasnt "a /retro without --label support is not run" "$OUT" "OLD_RETRO_RAN"
 has   "and the command falls back with a warning" "$OUT" "with --label support was not found"
+
+# A /retro that knows --label but whose headings moved extracts nothing: warn, do not go quiet.
+printf '# retro\nRETRO_LABEL\n## Steps\n```bash\necho MOVED_RAN\n```\n' > "$REPO/plugins/autocoder/commands/retro.md"
+OUT=$(cd "$REPO" && HOME="$TMP/home" bash "$TMP/phase12.sh" 2>&1)
+hasnt "a /retro whose headings moved runs nothing" "$OUT" "MOVED_RAN"
+has   "and the gap is reported" "$OUT" "did not run cleanly"
 
 # No duplicate HISTORY or git analysis of its own: every bash block of the command.
 ALLBASH=$(awk '/^```bash/{g=1;next} g&&/^```/{g=0;next} g' "$CMD")

@@ -53,11 +53,14 @@ SCRIPT_DIR=$(
     | awk -F/ '{print $(NF-1) "\t" $0}' | sort -V -t$'\t' -k1,1 | tail -1 | cut -f2-
 )
 
-# Autocoder's /retro command: next to its scripts in a plugin, or the repo's own copies.
+# Autocoder's /retro command: next to its scripts in a plugin, or, when the scripts are this
+# repo's own, the repo's copies (never a different version from the scripts in use).
 AUTOCODER_RETRO=""
-for f in "${SCRIPT_DIR:+$SCRIPT_DIR/../commands/retro.md}" \
-         "$(pwd)/plugins/autocoder/commands/retro.md" \
-         "$(pwd)/.agent/workflows/retro.md"; do
+RETRO_CANDIDATES=("${SCRIPT_DIR:+$SCRIPT_DIR/../commands/retro.md}")
+case "$SCRIPT_DIR" in
+  "$(pwd)"/*) RETRO_CANDIDATES+=("$(pwd)/plugins/autocoder/commands/retro.md" "$(pwd)/.agent/workflows/retro.md") ;;
+esac
+for f in "${RETRO_CANDIDATES[@]}"; do
   # Only a /retro that knows --label (#492) can scope its data.
   if [ -n "$f" ] && [ -f "$f" ] && grep -q 'RETRO_LABEL' "$f"; then AUTOCODER_RETRO="$f"; break; fi
 done
@@ -68,13 +71,34 @@ if [ -z "$SCRIPT_DIR" ] || [ -z "$AUTOCODER_RETRO" ]; then
   echo "   revert, blocked-issue and event data. Continuing with the modernize-only evidence."
 else
   echo "📊 Autocoder retro data for label 'modernize' (from $AUTOCODER_RETRO)"
+  # This checkout's issue backend (file, github, jira, ado), as autocoder resolves it.
+  RETRO_SOURCE=$(bash -c 'source "$1/issue-fns.sh" >/dev/null 2>&1; printf %s "${ISSUE_SOURCE:-}"' _ "$SCRIPT_DIR")
   RETRO_STEPS=$(mktemp "${TMPDIR:-/tmp}/modernize-retro.XXXXXX")
+  RETRO_OUT=$(mktemp "${TMPDIR:-/tmp}/modernize-retro-out.XXXXXX")
   # Its Phase 1 bash blocks, in order: everything between "## Instructions" and "### Phase 2".
-  awk '/^## Instructions/{f=1} /^### Phase 2/{f=0} f&&/^```bash/{g=1;next} g&&/^```/{g=0;next} f&&g' \
-    "$AUTOCODER_RETRO" > "$RETRO_STEPS"
-  bash "$RETRO_STEPS" --label modernize \
-    || echo "⚠️  Autocoder's scoped data collection failed (see above); the analysis below lacks it."
-  rm -f "$RETRO_STEPS"
+  # Step 1.1 has one history block per backend, picked by the prose line before it: keep
+  # the GitHub one only on the GitHub backend and the file one everywhere else.
+  awk -v gh="$([ "$RETRO_SOURCE" = github ] && echo 1 || echo 0)" '
+    /^## Instructions/{f=1} /^### Phase 2/{f=0}
+    f && /^For GitHub backend/ {want = gh} f && /^For file backend/ {want = !gh}
+    f && /^\*\*1\.2 /{want = 1}
+    f && /^```bash/ {g = 1; if (want == "") want = 1; next}
+    g && /^```/ {g = 0; next}
+    f && g && want' "$AUTOCODER_RETRO" > "$RETRO_STEPS"
+  if [ -s "$RETRO_STEPS" ]; then
+    bash "$RETRO_STEPS" --label modernize > "$RETRO_OUT" 2>&1; RETRO_RC=$?
+    cat "$RETRO_OUT"
+  else
+    RETRO_RC=1
+  fi
+  # A renamed heading in autocoder's retro would extract nothing or the wrong blocks: check
+  # that its banner and its scope line both came out, so a silent gap is reported.
+  if [ "$RETRO_RC" -ne 0 ] || ! grep -q "Autocoder Retrospective Analysis" "$RETRO_OUT" \
+     || ! grep -q "Scoped to label 'modernize'" "$RETRO_OUT"; then
+    echo "⚠️  Autocoder's scoped data collection did not run cleanly from $AUTOCODER_RETRO;"
+    echo "   the analysis below lacks it. Update the autocoder plugin, or run its /retro --label modernize by hand."
+  fi
+  rm -f "$RETRO_STEPS" "$RETRO_OUT"
 fi
 ```
 
@@ -91,12 +115,19 @@ failures, conflicts, escalations).
 echo ""
 echo "📐 Architectural decisions"
 echo "=========================="
-ADR_FILES=$(find . -path ./node_modules -prune -o \( -ipath '*/adr/*.md' -o -ipath '*/adrs/*.md' -o -iname 'ADR-*.md' \) -print 2>/dev/null | sort)
+ADR_FILES=$(find . \( -name .git -o -name node_modules -o -name vendor -o -name .issues \) -prune \
+  -o \( -ipath '*/adr/*.md' -o -ipath '*/adrs/*.md' -o -iname 'ADR-*.md' \) -print 2>/dev/null | sort)
 if [ -z "$ADR_FILES" ]; then
   echo "(no ADRs found)"
 else
   while IFS= read -r adr; do
-    status=$(grep -im1 -E '^\**status\**:?' "$adr" | sed -E 's/^[*[:space:]]*[Ss]tatus[*:[:space:]]*//')
+    # "Status: X" / "**Status**: X" on one line, or a "## Status" heading (Nygard, MADR)
+    # with the value on the next non-blank line.
+    status=$(awk '
+      tolower($0) ~ /^[*[:space:]]*status[*[:space:]]*:/ {
+        sub(/^[^:]*:[*[:space:]]*/, ""); print; exit }
+      tolower($0) ~ /^#+[[:space:]]*status[[:space:]]*$/ { h = 1; next }
+      h && NF { print; exit }' "$adr")
     title=$(grep -m1 '^# ' "$adr" | sed 's/^# //')
     printf '%s\t%s\t%s\n' "${status:-unknown}" "$adr" "$title"
   done <<< "$ADR_FILES"
@@ -119,8 +150,11 @@ echo "====================="
 if [ -n "$SCRIPT_DIR" ]; then
   # shellcheck source=/dev/null
   source "${SCRIPT_DIR}/issue-fns.sh"
-  issue_list --state all --label modernize --limit 1000 2>/dev/null | jq -r '
-    [ .[] | select((.body // "") | test("<!-- modernize-phase key=")) ]
+  # Capture first: a failed listing must say so, not print an empty section.
+  if PHASES_JSON=$(issue_list --state all --label modernize --limit 1000 2>/dev/null) \
+     && printf '%s' "$PHASES_JSON" | jq -e 'type == "array"' >/dev/null 2>&1; then
+  printf '%s' "$PHASES_JSON" | jq -r '
+    [ .[] | select((.body // "") | test("<!-- modernize-phase key=[^ ]*:phase-[0-9]+ -->")) ]
     | sort_by((.body | capture("<!-- modernize-phase key=[^ ]*:phase-(?<n>[0-9]+) -->").n | tonumber))
     | .[]
     | ((.body // "") | [scan("(?m)^- \\[[xX]\\] ")] | length) as $done
@@ -129,8 +163,10 @@ if [ -n "$SCRIPT_DIR" ]; then
        | select(. == "needs-design" or . == "needs-clarification" or . == "needs-approval"
                 or . == "too-complex" or . == "future" or . == "awaiting-integration")] as $blocked
     | "#\(.number)\t\(.state)\tgates \($done)/\($all)\t\(.title)"
-      + (if ($blocked | length) > 0 then "\tblocked: \($blocked | join(","))" else "" end)' \
-    || echo "(could not list the modernize phase issues)"
+      + (if ($blocked | length) > 0 then "\tblocked: \($blocked | join(","))" else "" end)'
+  else
+    echo "(could not list the modernize phase issues)"
+  fi
 else
   echo "(needs autocoder's issue layer; see Phase 1)"
 fi
