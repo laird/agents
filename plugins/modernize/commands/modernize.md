@@ -198,7 +198,7 @@ Then tell the user what happens next, and end the command:
 
 ## Single-Session Fallback (autocoder not installed)
 
-Used only when `MODE=single-session`: the autocoder scripts (`issue-fns.sh`) could not be located. The Migration Coordinator runs Phases 0-7 below in this session with the specialist agents. When a phase's quality gate fails on tests, the fix-and-retest cycle applies:
+Used only when `MODE=single-session`: no complete autocoder scripts tree (`issue-fns.sh` with the rest of autocoder's scripts, found the same way every autocoder command finds it) could be located. The Migration Coordinator runs Phases 0-7 below in this session with the specialist agents. When a phase's quality gate fails on tests, the fix-and-retest cycle applies:
 
 1. Tester Agent documents failures and categorizes by priority
 2. Coder Agent fixes issues directly

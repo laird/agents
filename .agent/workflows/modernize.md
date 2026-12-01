@@ -150,7 +150,7 @@ printf '%s\n' "$FILED"   # phase-<N><TAB><issue#><TAB>created|existing
 
 ### Single-Session Fallback (`MODE=single-session`)
 
-Used only when the autocoder scripts (`issue-fns.sh`) cannot be located. The Migration Coordinator runs Phases 0-7 below in this session, with direct fix-and-retest cycles between Coder and Tester agents (max 3 iterations). No issues are filed.
+Used only when no complete autocoder scripts tree (`issue-fns.sh` with the rest of autocoder's scripts) can be located. The Migration Coordinator runs Phases 0-7 below in this session, with direct fix-and-retest cycles between Coder and Tester agents (max 3 iterations). No issues are filed.
 
 The phases and quality gates below apply in both modes: in a tracked run they are what each phase's exit criteria and worker follow.
 
