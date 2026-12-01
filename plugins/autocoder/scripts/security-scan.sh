@@ -76,17 +76,23 @@ fi
 wanted() { case "$WANT" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
 # Mask credentials in text bound for stderr (#497, #501), the same shapes as the
-# Python mask() below:
-#   scheme://user:pass@host   URL userinfo, greedy to the last @ in the word
-#   user:pass@host            no scheme; the password may not hold /
-#   Bearer|Basic <cred>       and "Authorization: token <cred>"
-#   --password=<v> --token <v> and similar flags
+# Python mask() below. A value is a "quoted string", a 'quoted string' or one word.
+#   scheme://user:pass@host     URL userinfo, greedy to the last @ in the word
+#   user:pass@host              no scheme; the password may not hold /
+#   Bearer|Basic <cred>         any case, and "Authorization: token <cred>"
+#   --password=<v> --token <v>  and similar flags
+#   password=<v> token: <v>     and similar keys, = or :
 mask_secrets() {
+  local v="(\"[^\"]*\"|'[^']*'|[^[:space:]\"',;]+)"
+  local auth="([Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])"
+  local flag="(password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)"
+  local key="(password|passwd|token|access_token|auth_token|access-token|auth-token|api_key|api-key|apikey|secret|PASSWORD|TOKEN|SECRET|API_KEY)"
   sed -E \
-    -e 's#((^|[^[:alnum:]_])([Bb]earer|[Bb]asic)[[:space:]]+)[^[:space:]"'"'"',;]+#\1***#g' \
-    -e 's#([Aa]uthorization:[[:space:]]*[Tt]oken[[:space:]]+)[^[:space:]"'"'"',;]+#\1***#g' \
-    -e 's#(--?(password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)(=|[[:space:]]+))[^[:space:]"'"'"',;]+#\1***#g' \
-    -e 's#(^|[[:space:]"'"'"'(<=,])[^[:space:]:/@"'"'"'(<=,]+:[^[:space:]/"'"'"']*@#\1***@#g' \
+    -e "s#((^|[^[:alnum:]_])${auth}[[:space:]]+)${v}#\\1***#g" \
+    -e "s#([Aa]uthorization:[[:space:]]*([Tt]oken|TOKEN)[[:space:]]+)${v}#\\1***#g" \
+    -e "s#(--?${flag}(=|[[:space:]]+))${v}#\\1***#g" \
+    -e "s#((^|[^[:alnum:]_-])${key}[[:space:]]*[:=][[:space:]]*)${v}#\\1***#g" \
+    -e "s#(^|[[:space:]\"'(<=,])[^[:space:]:/@\"'(<=,]+:[^[:space:]/\"']*@#\\1***@#g" \
     -e 's#://[^[:space:]]*@#://***@#g'
 }
 skip() { echo "autocoder-security: skip $1: $(printf '%s' "$2" | mask_secrets)" >&2; }
@@ -230,10 +236,15 @@ ECOSYSTEMS = {"rust": "cargo", "crates.io": "cargo", "cargo": "cargo",
 GHSA = re.compile(r"GHSA(-[0-9a-z]{4}){3}", re.I)
 
 # Credential shapes, as mask_secrets in the shell part (#497, #501).
+_V = r"""("[^"]*"|'[^']*'|[^\s"',;]+)"""
+_FLAG = r"(?:password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)"
+_KEY = (r"(?:password|passwd|token|access_token|auth_token|access-token|auth-token|api_key|api-key|apikey"
+        r"|secret|PASSWORD|TOKEN|SECRET|API_KEY)")
 SECRET_SUBS = [
-    (re.compile(r"((?:^|[^\w])(?:[Bb]earer|[Bb]asic)\s+)[^\s\"',;]+"), r"\1***"),
-    (re.compile(r"([Aa]uthorization:\s*[Tt]oken\s+)[^\s\"',;]+"), r"\1***"),
-    (re.compile(r"(--?(?:password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)(?:=|\s+))[^\s\"',;]+"), r"\1***"),
+    (re.compile(r"((?:^|[^A-Za-z0-9_])(?:[Bb][Ee][Aa][Rr][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc])\s+)" + _V), r"\1***"),
+    (re.compile(r"([Aa]uthorization:\s*(?:[Tt]oken|TOKEN)\s+)" + _V), r"\1***"),
+    (re.compile(r"(--?" + _FLAG + r"(?:=|\s+))" + _V), r"\1***"),
+    (re.compile(r"((?:^|[^A-Za-z0-9_-])" + _KEY + r"\s*[:=]\s*)" + _V), r"\1***"),
     (re.compile(r"(^|[\s\"'(<=,])[^\s:/@\"'(<=,]+:[^\s/\"']*@"), r"\1***@"),
     (re.compile(r"://\S*@"), "://***@"),  # greedy to the last @ in the word: a password may hold / or @ (#497)
 ]
