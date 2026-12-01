@@ -175,7 +175,7 @@ echo "osv-scanner \$*" >> "$LOG"
 [ -n "\${OSV_CRED:-}" ] && { echo "fetching https://alice:s3cr3tT0ken@registry.example.test/x failed" >&2; exit 1; }
 [ -n "\${OSV_CRED_SLASH:-}" ] && { echo "fetching https://ci:pa/ss-SLASHTAIL@reg.example.test/x failed" >&2; exit 1; }
 [ -n "\${OSV_CRED_AT:-}" ] && { echo "fetching https://ci:pa@ss-ATTAIL@reg.example.test/x failed" >&2; exit 1; }
-[ -n "\${OSV_CRED_LONG:-}" ] && { printf '%0190d https://ci:LONGTAILSECRET@reg.example.test/x failed\n' 0 >&2; exit 1; }
+[ -n "\${OSV_CRED_LONG:-}" ] && { printf '%0175d https://ci:LONGTAILSECRET@reg.example.test/x failed\n' 0 >&2; exit 1; }
 cat "$FIX/osv.json"; exit 1
 EOF
 chmod +x "$STUB"/*
@@ -330,7 +330,7 @@ check "a / in a URL password is redacted" 'printf "%s" "$ERR" | grep -q "https:/
 OSV_CRED_AT=1 run "$R" --sources osv-scanner
 check "an @ in a URL password is redacted, tail included" 'printf "%s" "$ERR" | grep -q "https://\*\*\*@reg.example.test" && ! printf "%s" "$ERR" | grep -q "ATTAIL"'
 OSV_CRED_LONG=1 run "$R" --sources osv-scanner
-check "credentials are masked before the reason is cut to 200 chars" '! printf "%s" "$ERR" | grep -q "LONGTAIL"'
+check "credentials are masked before the reason is cut to 200 chars" '! printf "%s" "$ERR" | grep -q "LONGTAIL" && printf "%s" "$ERR" | grep -q "https://\\*\\*\\*@"'
 NPM_CREDERR_SHAPES=1 run "$R" --sources npm-audit
 check "npm error summary: / and @ in URL passwords are redacted" '! printf "%s" "$ERR" | grep -qE "NPMSLASH|NPMAT" && printf "%s" "$ERR" | grep -q "https://\*\*\*@reg.example.test"'
 R3="$TMP/spaced"; mkrepo "$R3" "https://gitlab.example/acme/widget.git"; : > "$R3/requirements dev.txt"
