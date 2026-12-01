@@ -15,8 +15,10 @@
 # `### Phase <N>: <Name>` heading. Inside its section, optional lines
 #   Depends on: Phase <M>[, Phase <K>]   (default: the previous phase; none for Phase 0)
 #   Lead: <role>                         (one of the six agent names; default migration-coordinator)
-# and a `#### Exit criteria` list, which becomes the issue's acceptance criteria. A phase
-# may depend only on phases with a lower number, so the edges can never form a cycle.
+# and a `#### Exit criteria` list (or an `**Exit Criteria**:` line followed by the list),
+# which becomes the issue's acceptance criteria. A phase may depend only on phases with
+# a lower number, so the edges can never form a cycle. Lines inside fenced code blocks
+# (``` or ~~~) are phase text, never headings or directives.
 #
 # EACH ISSUE: titled `Modernize phase <N>: <Name>`. Its body carries
 #   <!-- modernize-phase key=<project-slug>:phase-<N> -->
@@ -34,7 +36,9 @@
 #
 # OUTPUT: one line per phase on stdout, `phase-<N><TAB><issue#><TAB>created|existing`
 # (`phase-<N><TAB>-<TAB>would-create`, followed by indented detail lines, under
-# --dry-run). Exit 0 when every phase has an issue; 1 on a plan that does not parse (the
+# --dry-run, which does not read the tracker, so it cannot tell which phases exist).
+# On the GitHub backend the labels are created first when missing, as gh refuses an
+# unknown label. Exit 0 when every phase has an issue; 1 on a plan that does not parse (the
 # message names the line) or a tracker error (the lines already printed stand, and a
 # re-run picks up where this one stopped); 2 on bad arguments.
 
@@ -74,15 +78,36 @@ def fail(lineno, msg):
     print(f"modernize-file-plan.sh: {path}:{lineno}: {msg}", file=sys.stderr)
     sys.exit(1)
 
-start = next((i for i, l in enumerate(lines) if re.match(r"^##\s+Phase Breakdown\s*$", l)), None)
+# Which lines sit inside a fenced code block (``` or ~~~): never headings or directives.
+FENCE = re.compile(r"^\s*(```|~~~)")
+in_code, fence = [], None
+for l in lines:
+    m = FENCE.match(l)
+    if fence is None:
+        in_code.append(bool(m))
+        if m:
+            fence = m.group(1)
+    else:
+        in_code.append(True)
+        if m and m.group(1) == fence:
+            fence = None
+
+start = next((i for i, l in enumerate(lines)
+              if not in_code[i] and re.match(r"^##\s+Phase Breakdown\s*$", l)), None)
 if start is None:
     print(f"modernize-file-plan.sh: {path}: no '## Phase Breakdown' section", file=sys.stderr)
     sys.exit(1)
-end = next((i for i in range(start + 1, len(lines)) if re.match(r"^##\s", lines[i])), len(lines))
+end = next((i for i in range(start + 1, len(lines))
+            if not in_code[i] and re.match(r"^##\s", lines[i])), len(lines))
 
 phases, cur = [], None
 for i in range(start + 1, end):
     line, no = lines[i], i + 1
+    if in_code[i]:
+        if cur is not None:
+            cur["in_exit"] = False
+            cur["text"].append(line)
+        continue
     if re.match(r"^###\s", line):
         m = re.match(r"^###\s+Phase\s+(\d+)\s*:\s*(\S.*?)\s*$", line)
         if not m:
@@ -124,7 +149,7 @@ for i in range(start + 1, end):
             fail(no, f"'Lead:' must be one of {', '.join(ROLES)}: {line.strip()}")
         cur["lead"] = role
         continue
-    if re.match(r"^####\s+Exit criteria\s*:?\s*$", line, re.I):
+    if re.match(r"^(?:####\s+Exit criteria\s*:?|\*\*Exit criteria\*\*\s*:?|\*\*Exit criteria:\*\*)\s*$", line, re.I):
         cur["in_exit"] = True
         continue
     if re.match(r"^####\s", line):
@@ -200,6 +225,19 @@ fi
 _MFP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=issue-fns.sh
 source "${_MFP_DIR}/issue-fns.sh" || { echo "modernize-file-plan.sh: cannot load issue-fns.sh" >&2; exit 1; }
+
+# gh refuses an unknown label, and nothing else creates these: make any that are missing.
+if [ "${ISSUE_SOURCE:-}" = "github" ]; then
+  HAVE=$(gh label list --limit 1000 --json name --jq '.[].name' 2>/dev/null || true)
+  for spec in "modernize:Modernization phase (modernize-file-plan.sh):1d76db" \
+              "security:Security finding or remediation:b60205" \
+              "dependencies:Dependency update or currency:0366d6" \
+              "P1:Priority 1:d93f0b" "P2:Priority 2:fbca04"; do
+    IFS=':' read -r name desc color <<< "$spec"
+    printf '%s\n' "$HAVE" | grep -qFx "$name" \
+      || gh label create "$name" --description "$desc" --color "$color" >/dev/null 2>&1 || true
+  done
+fi
 
 # Every issue, open or closed, that already carries a phase key: "<key> <number>" lines.
 EXISTING_JSON=$(issue_list --state all --label modernize --limit "${AUTOCODER_LABEL_LIST_LIMIT:-1000}") \

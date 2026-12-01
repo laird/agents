@@ -236,6 +236,82 @@ else
   ok "a failing create (skipped as root: permissions do not bind)"
 fi
 
+# ── fenced code blocks hold phase text, never headings or directives ─────────
+FR="$TMP/fenced"; mkrepo "$FR"
+cat > "$FR/PLAN.md" <<'PLAN'
+## Phase Breakdown
+
+### Phase 0: Setup
+Config example:
+```yaml
+## a yaml comment that is not a section heading
+### Phase 9: not a phase either
+Depends on: Phase 7
+```
+
+**Exit Criteria**:
+- Config committed
+
+### Phase 1: Harden
+~~~
+## still code
+~~~
+
+#### Exit criteria
+- Hardened
+PLAN
+FOUT=$( cd "$FR" && PATH="$FR/bin:$PATH" bash "$MFP" 2>&1 ); RC=$?
+check "a ## or ### line inside a fence neither ends the block nor adds a phase" '[ "$RC" -eq 0 ] && [ "$(printf "%s\n" "$FOUT" | grep -c "	created$")" -eq 2 ]'
+FP0=$(printf '%s\n' "$FOUT" | awk -F'\t' '$1=="phase-0"{print $2}')
+fr_body() { (cd "$FR" && PATH="$FR/bin:$PATH" bash -c "source '$SCRIPT_DIR/issue-fns.sh'; issue_get $1") 2>/dev/null | jq -r .body; }
+check "the fenced lines stay in the phase text" 'fr_body "$FP0" | grep -qx "## a yaml comment that is not a section heading"'
+check "the template's **Exit Criteria**: form is read as exit criteria" 'fr_body "$FP0" | grep -qx -- "- \[ \] Config committed"'
+
+# ── GitHub backend: gh refuses unknown labels, so the script makes them first ──
+GR="$TMP/gh"; mkdir -p "$GR/bin" "$GR/state"; git -C "$GR" init -q
+git -C "$GR" remote add origin "https://github.com/acme/widget.git"
+printf '{ "issueSource": "github" }\n' > "$GR/.autocoder.json"
+printf '## Phase Breakdown\n\n### Phase 0: A\n\n#### Exit criteria\n- x\n\n### Phase 1: B\n\n#### Exit criteria\n- y\n' > "$GR/PLAN.md"
+cat > "$GR/bin/gh" <<STUB
+#!/usr/bin/env python3
+# A stand-in for gh: labels must exist before an issue may carry them, as on GitHub.
+import json, os, sys
+st = "$GR/state"
+def load(n, d):
+    p = os.path.join(st, n)
+    return json.load(open(p)) if os.path.exists(p) else d
+def save(n, v): json.dump(v, open(os.path.join(st, n), "w"))
+a = sys.argv[1:]
+labels, issues = load("labels.json", []), load("issues.json", [])
+def opt(name):
+    return [a[i + 1] for i, x in enumerate(a) if x == name]
+if a[:2] == ["label", "list"]:
+    print("\n".join(labels)); sys.exit(0)
+if a[:2] == ["label", "create"]:
+    if a[2] not in labels: labels.append(a[2]); save("labels.json", labels)
+    sys.exit(0)
+if a[:2] == ["issue", "create"]:
+    for l in opt("--label"):
+        if l not in labels:
+            print(f"could not add label: '{l}' not found", file=sys.stderr); sys.exit(1)
+    n = len(issues) + 1
+    issues.append({"number": n, "title": opt("--title")[0], "body": opt("--body")[0],
+                   "labels": [{"name": l} for l in opt("--label")], "state": "OPEN"})
+    save("issues.json", issues)
+    print(f"https://github.com/acme/widget/issues/{n}"); sys.exit(0)
+if a[:2] == ["issue", "list"]:
+    want = opt("--label")
+    print(json.dumps([i for i in issues if not want or want[0] in [l["name"] for l in i["labels"]]]))
+    sys.exit(0)
+print("stub gh: unhandled " + " ".join(a), file=sys.stderr); sys.exit(1)
+STUB
+chmod +x "$GR/bin/gh"
+GOUT=$( cd "$GR" && PATH="$GR/bin:$PATH" bash "$MFP" 2>&1 ); RC=$?
+check "GitHub backend: missing labels are created, so filing succeeds" '[ "$RC" -eq 0 ] && [ "$(printf "%s\n" "$GOUT" | grep -c "	created$")" -eq 2 ]'
+check "GitHub backend: modernize, security, dependencies, P1, P2 now exist" 'for l in modernize security dependencies P1 P2; do grep -q "\"$l\"" "$GR/state/labels.json" || exit 1; done'
+GOUT2=$( cd "$GR" && PATH="$GR/bin:$PATH" bash "$MFP" 2>&1 ); RC=$?
+check "GitHub backend: a re-run finds both phases" '[ "$RC" -eq 0 ] && [ "$(printf "%s\n" "$GOUT2" | grep -c "	existing$")" -eq 2 ]'
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
