@@ -29,8 +29,9 @@
 #                    AUTOCODER_PIP_AUDIT_RESOLVE=1 restores resolution in a temporary venv
 #                    (transitive dependencies too; it builds sdists, so only where trusted).
 #   govulncheck      govulncheck -scan=module -json  (go.mod; reads the module graph with
-#                                                     GOTOOLCHAIN=local, so it builds no
-#                                                     package and fetches no toolchain)
+#                                                     GOTOOLCHAIN=local, so it compiles no
+#                                                     package and fetches no toolchain; a
+#                                                     go.mod needing a newer Go is skipped)
 #   osv-scanner      osv-scanner --format json -r .  (any lockfile it recognises)
 #
 # OUTPUT: one JSON object per finding on stdout, in the finding schema of #482's design

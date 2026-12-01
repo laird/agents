@@ -422,11 +422,11 @@ check "outside a git checkout: exit 2" '[ "$RC" -eq 2 ]'
 
 # ── 6b. govulncheck builds nothing unless asked (#511) ───────────────────────
 : > "$LOG"
-OSV_EMPTY=1 run "$R" --sources govulncheck
+GOTOOLCHAIN=auto OSV_EMPTY=1 run "$R" --sources govulncheck
 check "govulncheck by default scans the module graph only (-scan=module), no package load" 'grep -qx "govulncheck -scan=module -json ./..." "$LOG"'
 check "govulncheck by default may not fetch a toolchain (GOTOOLCHAIN=local)" 'grep -qx "GOTOOLCHAIN=local" "$LOG"'
 : > "$LOG"
-AUTOCODER_GOVULNCHECK_SYMBOL=1 OSV_EMPTY=1 run "$R" --sources govulncheck
+(unset GOTOOLCHAIN; AUTOCODER_GOVULNCHECK_SYMBOL=1 OSV_EMPTY=1 run "$R" --sources govulncheck)
 check "AUTOCODER_GOVULNCHECK_SYMBOL=1 restores the symbol scan" 'grep -qx "govulncheck -json ./..." "$LOG" && ! grep -q -- "-scan=module" "$LOG" && grep -qx "GOTOOLCHAIN=unset" "$LOG"'
 GOVULN_MODULE=1 run "$R" --sources govulncheck
 L=$(printf '%s\n' "$OUT" | grep "GO-2026-0100\|CVE-2026-0100" | head -1)
