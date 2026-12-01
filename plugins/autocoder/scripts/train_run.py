@@ -955,7 +955,7 @@ class Cycle:
         r = self._run_regenerate_hook(hook, scratch, base)
         if r.returncode != 0:
             tail = (r.stdout + r.stderr).strip()
-            last = tail.splitlines()[-1][:200] if tail else "(no output)"
+            last = _redact(tail.splitlines()[-1])[:200] if tail else "(no output)"   # masked before it is cut
             failed = f"regeneration failed (exit {r.returncode}): {last}"
             if self._scratch_fault(r.returncode, tail):
                 raise FaultError(f"{failed}; the hook could not run on this host, so no member is blamed")
@@ -1306,8 +1306,8 @@ class Cycle:
             # #498: a regeneration red is not inferred onto the last member: its own tree is assembled on the
             # current base and regenerated, so it is returned only when its tree fails (cause regen), and lands
             # when it does not (its partner may have landed meanwhile, or the failure was its partner's alone).
-            if self.budget():
-                self.gate_set(members)
+            if self.budget() and self.gate_set(members) == "red":
+                self.bisect(members)   # its own tree regenerates but fails the gate: lastRed is now that gate's red
             return
         if len(members) == 1:
             m = members[0]
@@ -1442,13 +1442,18 @@ class FaultError(Exception):
     """The train's own machinery failed (scratch, toolchain, regeneration, push): no member is to blame."""
 
 
-REGEN_HOST_FAULT_RE = re.compile(r"(?i)no space left on device|disk quota exceeded|cannot allocate memory|"
-                                 r"out of memory|command not found|: not found$|\bkilled\b", re.M)
+# Only what the host itself prints: the kernel's errno texts and the shell's missing-command line. Words a
+# project's own generator may print (killed, not found, out of memory) are not here: a host fault blames
+# nobody and the same set is planned again, so a pattern too wide brings back the loop #498 ends.
+REGEN_HOST_FAULT_RE = re.compile(r"No space left on device|Disk quota exceeded|Cannot allocate memory|"
+                                 r"^(?:\S*/)?(?:ba|da|z)?sh: (?:(?:line )?\d+: )?\S+: (?:command )?not found$|"
+                                 r": command not found$", re.M)
 SECRET_RES = (
-    (re.compile(r"://[^\s/@]*:[^\s@]*@"), "://***@"),                                     # URL credentials
-    (re.compile(r"(?i)\b(authorization|proxy-authorization)\s*[:=]\s*\S+(\s+\S+)?"), r"\1: ***"),
-    (re.compile(r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 ***"),
-    (re.compile(r"(?i)\b([a-z0-9_]*(?:token|secret|password|passwd|api_?key)[a-z0-9_]*)\s*([:=])\s*\S+"), r"\1\2***"),
+    (re.compile(r"://\S*@"), "://***@"),                     # URL credentials, greedy: a password may hold @ or /
+    # a secret-looking key, quoted or not, hyphenated or not: everything after it on the line is masked
+    (re.compile(r"(?i)([\"']?[a-z0-9_.-]*(?:token|secret|passw(?:or)?d|api[_-]?key|apikey|credential|authorization|"
+                r"private[_-]?key|access[_-]?key)[a-z0-9_.-]*[\"']?\s*[:=]).*$", re.M), r"\1 ***"),
+    (re.compile(r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9._~+/=-]{16,}"), r"\1 ***"),
     (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|"
                 r"xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b"), "***"),
 )
@@ -1459,7 +1464,9 @@ def _redact(text):
     for rx, sub in SECRET_RES:
         text = rx.sub(sub, text)
     home = os.path.expanduser("~")
-    return text.replace(home, "~") if home not in ("", "/", "~") else text
+    if home in ("", "/", "~"):
+        return text
+    return re.sub(re.escape(home) + r"(?=/|\s|$|['\"`])", "~", text)
 
 
 def _code_span(text):

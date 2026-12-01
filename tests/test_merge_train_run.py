@@ -1142,6 +1142,18 @@ def test_a_member_returned_for_the_regeneration_never_rejoins_a_later_set_of_the
     assert [fx.on_master(i) for i in range(4)] == [True, True, False, False]
 
 
+def test_a_project_failure_that_says_killed_or_not_found_is_still_pinned_on_its_member(fx):
+    """Only the host's own messages make a host fault: a generator's text that happens to say "killed" or
+    "not found" is the tree's failure, so its member is returned instead of the set being re-planned."""
+    issues = fx.members(3)
+    fx.train["hooks"] = {"regenerate": "if [ -f files/m1.txt ]; then echo 'sweep killed 3 stale pins'; "
+                                       "echo 'lock entry for files/m1.txt: not found'; exit 1; fi; true"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and [str(i) for i in cyc.returned_total] == [str(issues[1])]
+    assert fx.on_master(0) and fx.on_master(2) and not fx.on_master(1)
+
+
 def test_a_full_disk_during_the_regeneration_blames_nobody(fx):
     issues = fx.members(3)
     fx.train["hooks"] = {"regenerate": "if [ -f files/m1.txt ]; then "
@@ -1157,14 +1169,15 @@ def test_the_regeneration_output_told_to_the_owner_is_masked_and_cannot_break_ou
     hook = ("if [ -f files/m1.txt ]; then "
             "echo 'GET https://ci:hunter2secret@registry.example.invalid/x'; "
             "echo 'Authorization: token ghp_abcdefghijklmnopqrstuvwxyz0123456789'; "
-            "echo 'API_TOKEN=s3cr3tvalue'; echo '```'; echo '@someone see #1'; "
+            "echo 'API_TOKEN=s3cr3tvalue'; echo '\"password\": \"correct horse battery\"'; "
+            "echo 'X-API-Key: k3yk3yk3yk3y'; echo '```'; echo '@someone see #1'; "
             "echo 'pin drift in files/m1.txt'; exit 3; fi; true")
     fx.train["hooks"] = {"regenerate": hook}
     fx.write_config()
     code, cyc = fx.run()
     assert code == 0 and [str(i) for i in cyc.returned_total] == [str(issues[1])]
     told = fx.comments(issues[1])
-    for secret in ("hunter2secret", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "s3cr3tvalue"):
+    for secret in ("hunter2secret", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "s3cr3tvalue", "horse", "k3yk3yk3yk3y"):
         assert secret not in told, secret
     body = told.split("```text", 1)[1]
     assert "```" in body and body.index("```") > body.index("@someone")   # only the block's own fence closes it
