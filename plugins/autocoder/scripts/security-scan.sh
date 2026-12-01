@@ -91,9 +91,11 @@ capped() {
 # The first line of a command's stderr, trimmed, as a skip reason.
 reason_from() {
   local r
-  # Strip URL credentials (an index URL with user:token@) before the reason is printed.
+  # Strip URL credentials (an index URL with user:token@) before the reason is cut and
+  # printed. Greedy to the last @ in the word, so a password holding / or @ is masked
+  # whole (#497); it may over-mask a URL path, never under-mask.
   r=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | head -1 | tr -d '\r' \
-      | sed -E 's#://[^/@[:space:]]*@#://***@#g' | cut -c1-200)
+      | sed -E 's#://[^[:space:]]*@#://***@#g' | cut -c1-200)
   printf '%s' "${r:-exit $2}"
 }
 
@@ -213,7 +215,7 @@ ECOSYSTEMS = {"rust": "cargo", "crates.io": "cargo", "cargo": "cargo",
               "nuget": "nuget", "composer": "composer", "packagist": "composer"}
 GHSA = re.compile(r"GHSA(-[0-9a-z]{4}){3}", re.I)
 
-CRED = re.compile(r"://[^/@\s]*@")
+CRED = re.compile(r"://\S*@")  # greedy to the last @ in the word: a password may hold / or @ (#497)
 
 def skip(src, why):
     why = CRED.sub("://***@", str(why))[:200]  # a scanner's own error text may hold a URL with credentials
