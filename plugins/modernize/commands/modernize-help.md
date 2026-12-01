@@ -135,6 +135,14 @@ The workflow enforces these quality gates:
 4. **Run `/retro` after completion** to capture learnings
 5. **Quality gates are enforced** - don't skip them
 
+## With Autocoder: Tracked Runs
+
+With the autocoder plugin installed, `/modernize` files each phase of `PLAN.md` as a tracked issue (`modernize-file-plan.sh`), chained by `Depends on:` lines, and stops. The fix-loop swarm claims the phases in order. Each phase lands through autocoder's review, merge gate and spot-check, and its quality gates are the issue's acceptance criteria. Phase 1 is labelled `security` and Phase 3 `dependencies`, so they run ahead of feature work. Use `/monitor-workers` to watch the run.
+
+`/retro` uses autocoder's retrospective data scoped to the `modernize` label, so both plugins share one self-improvement loop.
+
+Without autocoder, `/modernize` runs the phases in one session as before. Design: `docs/specs/modernize-on-autocoder.md`.
+
 ## See Also
 
 - `/autocoder-help` - Help for the Autocoder plugin

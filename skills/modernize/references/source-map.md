@@ -20,7 +20,8 @@
 
 ## Supporting Scripts
 
-- `scripts/append-to-history.sh`
+- History logging: autocoder's `append-to-history.sh --backend auto` (modernize ships none)
+- Phase filing: autocoder's `modernize-file-plan.sh` (PLAN.md phases to dependency-chained issues)
 - `scripts/analyze-dependencies.sh`
 - `scripts/capture-test-baseline.sh`
 - `scripts/run-stage-tests.sh`

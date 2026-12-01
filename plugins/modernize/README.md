@@ -252,66 +252,57 @@ Located in the `scripts/` directory (referenced from the main repo):
 
 | Script | Purpose |
 |--------|---------|
-| `append-to-history.sh` | Log agent activity to HISTORY.md (4-parameter structure) |
 | `analyze-dependencies.sh` | Map project dependency graph for parallel execution |
 | `capture-test-baseline.sh` | Record baseline test metrics in Phase 0 |
 | `run-stage-tests.sh` | Execute stage-specific test tiers |
 | `validate-migration-stage.sh` | Check quality gates for phase completion |
 
+History logging uses autocoder's `append-to-history.sh --backend auto`. Modernize no longer ships its own copy.
+
 ## Integration with Autocoder
 
-When the **autocoder** plugin is also installed, modernize can leverage parallel worker agents to resolve test failures faster. This is optional — modernize works exactly the same without autocoder.
+Modernize runs on autocoder's mechanisms when the **autocoder** plugin is installed. The design is in [`docs/specs/modernize-on-autocoder.md`](../../docs/specs/modernize-on-autocoder.md).
 
-### What Changes
+### Tracked run (autocoder installed)
 
-| Aspect | Without Autocoder | With Autocoder |
-|--------|-------------------|----------------|
-| **Test failure handling** | Direct fix-and-retest cycles (Coder + Tester, max 3 iterations) | Creates GitHub issues grouped by root cause, workers fix in parallel |
-| **Parallelism** | Sequential within each phase | Multiple workers fix different failure groups simultaneously |
-| **Coordination** | Internal agent handoffs | GitHub issues + labels as source of truth |
-| **Human oversight** | Watch agent output | Use `/review-blocked` and `/monitor-workers` in manager session |
+`/modernize` does not run the phases itself. It files each phase of `PLAN.md` as a tracked issue with `modernize-file-plan.sh`, then stops. The fix-loop swarm does the work:
 
-### Recommended Workflow (with autocoder)
+- **One issue per phase, in order.** Each phase issue carries `Depends on:` lines for the phases it follows, so it is not claimable until they close.
+- **Specialist per phase.** The plan's `Lead:` becomes an `Agent:` line, and the `/fix` worker dispatches `modernize:<role>` for the phase.
+- **Quality gates are acceptance criteria.** Each phase's exit criteria go into its issue. Every phase lands through the same pre-landing review, merge gate and spot-check as any other issue, and a red tree is bounced back to its worker.
+- **Security first.** Phase 1 issues get the `security` label and Phase 3 issues get `dependencies`, so the claim order takes them ahead of feature work. Phases 0-1 are `P1`, the rest `P2`.
+- **No dispatcher of its own.** Workers running the fix loop claim the phases. `/monitor-workers` watches the swarm, and `dispatch-issue.sh` hands a phase to a chosen worker.
+
+A re-run files nothing twice: a phase that already has an issue, open or closed, is reported as `existing`.
 
 ```bash
-# 1. Install both plugins
+# 1. Install both plugins, then the one-time setup
 /plugin install modernize autocoder
-
-# 2. One-time setup (installs scripts, aliases)
 /install
 
-# 3. Start a swarm from your terminal
-cd ~/src/myproject
-startt 3          # 3 workers + 1 manager (or: startc 3 for cmux)
+# 2. Start a swarm from your terminal (workers run the fix loop)
+startt 3          # or: startc 3 for cmux
 
-# 4. In the manager session, run the modernization
+# 3. In the manager session
 /assess           # Evaluate viability
-/plan             # Create execution strategy
-/modernize        # Execute — files issues for failures, workers fix in parallel
+/plan             # Write PLAN.md (### Phase <N> headings, Depends on / Lead lines, exit criteria)
+/modernize        # Files the phases as issues, then stops; the swarm works them
 
-# 5. While modernize runs, use manager commands as needed
-/review-blocked   # Approve architectural decisions workers can't handle
-/monitor-workers  # Check worker progress, dispatch idle workers
+# 4. While the phases run
+/monitor-workers  # Watch progress, reclaim stalled claims
+/review-blocked   # Answer what workers escalate
 
-# 6. When done, tear down
-endt              # or: endc for cmux
+# 5. When every phase issue is closed
+/retro            # Then /retro-apply
 ```
 
-### How It Works
+### One retrospective loop
 
-1. Modernize detects autocoder at startup and reports the swarm environment (tmux/cmux/plain terminal)
-2. During each phase, when the quality gate fails due to test failures, modernize:
-   - Analyzes failures and groups them by likely root cause (same module, same API change, same error pattern)
-   - Creates one GitHub issue per group with P0/P1 priority and a `modernize` label
-   - Enters a wait loop, polling GitHub every 3 minutes for issue closure
-3. In the wait loop, modernize uses the best available coordination:
-   - **tmux/cmux**: Reads worker screens, dispatches idle workers to unclaimed issues, detects stuck agents
-   - **Plain terminal**: Polls GitHub issue status, prompts user if an issue is unclaimed for >30 minutes
-4. When all issues are closed, modernize re-runs the quality gate and proceeds to the next phase
+Modernize's `/retro` runs autocoder's retrospective data collection scoped to the `modernize` label (`/retro --label modernize`). That data is the history log, issue and merge events, reverts and blocked issues. It adds the modernize-only evidence (ADRs and phase gate outcomes), then writes `IMPROVEMENTS.md` titled so the shared `/retro-apply` routes it to modernize's protocols.
 
-### Without Autocoder
+### Without Autocoder (single-session fallback)
 
-Everything works exactly as before — direct fix-and-retest cycles between Coder and Tester agents, no GitHub issues, no swarm coordination. You don't need a GitHub repo or issues to use modernize standalone.
+When no autocoder scripts can be found, `/modernize` says how to install autocoder and runs Phases 0-7 in one session, as before. The Migration Coordinator drives the specialist agents with direct fix-and-retest cycles (Coder and Tester, at most 3 iterations), and files no issues. `/assess` and `/plan` work the same either way.
 
 ## Production Results
 
