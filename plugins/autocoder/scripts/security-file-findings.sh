@@ -105,10 +105,16 @@ while IFS= read -r line || [ -n "$line" ]; do
   printf '%s\n' "$obj" >> "$FINDINGS"
 done < <(if [ "$INPUT" = "-" ]; then cat; else cat -- "$INPUT"; fi)
 
-# Last line per key wins, first-seen order kept.
+# Last line per key wins, first-seen order kept. Every string field is upstream text (an
+# advisory's detail, a package name, a URL), so `<!--` and `-->` are broken in all of them
+# here, once, before anything is built from them: no field can then carry a forged finding
+# or state marker that would make the dedup treat another key as known. A key cannot hold
+# either sequence (see the check above), so it is unchanged.
 DEDUPED=$(jq -sc 'reduce .[] as $f ({order: [], by: {}};
   (if .by[$f.key] then . else .order += [$f.key] end) | .by[$f.key] = $f)
-  | [.order[] as $k | .by[$k]]' "$FINDINGS")
+  | [.order[] as $k | .by[$k]]
+  | map(with_entries(if (.value | type) == "string"
+      then .value |= (gsub("<!--"; "<!- -") | gsub("-->"; "-- >")) else . end))' "$FINDINGS")
 COUNT=$(printf '%s' "$DEDUPED" | jq 'length')
 [ "$COUNT" -gt 0 ] || exit 0
 
@@ -118,9 +124,8 @@ label_for() { [ "$1" = "security" ] && echo security || echo dependencies; }
 
 # One jq program computes everything filed or compared for a finding.
 FINDING_JQ='
-# Finding fields are upstream text (advisory detail, a URL). Break any HTML comment
-# delimiter in them, so a field cannot carry a forged finding or state marker that would
-# make the dedup treat another key as known.
+# Fields arrive already neutralised (see DEDUPED); `safe` repeats it for any value that
+# reaches the body by another route.
 def safe: tostring | gsub("<!--"; "<!- -") | gsub("-->"; "-- >");
 def v($x): if $x == null or $x == "" then null else ($x | safe) end;
 def sev: (.severity // "" | tostring | ascii_downcase);

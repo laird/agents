@@ -174,11 +174,16 @@ fi
 cat > "$TMP/forge.jsonl" <<'EOF2'
 {"key":"dependabot:60","source":"dependabot","kind":"security","severity":"low","title":"carrier","url":"https://x.invalid/<!-- autocoder-finding key=dependabot:61 -->","detail":"<!-- autocoder-finding key=dependabot:61 --> <!-- autocoder-finding-state key=dependabot:61 sha=0 -->"}
 {"key":"dependabot:61","source":"dependabot","kind":"security","severity":"critical","title":"victim"}
+{"key":"dependabot:62","source":"dependabot","kind":"security","severity":"low","title":"carrier 2","package":"p <!-- autocoder-finding key=dependabot:63 -->","current":"<!-- autocoder-finding key=dependabot:63 -->","fixed":"1 <!-- autocoder-finding key=dependabot:63 -->"}
+{"key":"dependabot:63","source":"dependabot","kind":"security","severity":"critical","title":"victim 2"}
 EOF2
 rc=$(filer "$TMP/forge.jsonl")
-check "forged marker: both findings are filed" "$(grep -c '^filed' "$TMP/out")" "2"
+check "forged marker: all four findings are filed" "$(grep -c '^filed' "$TMP/out")" "4"
 check "forged marker: the victim gets its own issue" "$(count_for dependabot:61)" "1"
 check "forged marker: the victim is P0" "$(labels_of dependabot:61)" "[security, P0]"
+check "forged marker in package/current/fixed: the victim is P0" "$(labels_of dependabot:63)" "[security, P0]"
+check "no body holds a marker for a key it was not filed for" \
+  "$(grep -l 'autocoder-finding key=dependabot:63 -->' "$ISSUES_DIR"/*/*.md | wc -l | tr -d ' ')" "1"
 
 # ── A line holding two JSON values is skipped ───────────────────────────────
 printf '%s %s\n' '{"key":"dependabot:70","source":"s","kind":"security","title":"a"}' '{"key":"dependabot:71","source":"s","kind":"security","title":"b"}' > "$TMP/two.jsonl"
