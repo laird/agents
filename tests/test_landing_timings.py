@@ -47,16 +47,19 @@ def test_every_cause_the_train_writes_is_one_the_writer_accepts(tmp_path):
         sys.path.remove(str(SCRIPTS))
     src = (SCRIPTS / "train_run.py").read_text()
     returned = set(re.findall(r'\bcause="([^"]+)"', src)) | set(re.findall(r'"--cause", "([^"]+)"', src))
-    for verdict, cause in train_run.BATCH_CAUSES.items():
-        log = tmp_path / f"{verdict}.jsonl"
-        r = write(log, "batch", "--batch", "b1", "--members", "7", "--verdict", "red" if verdict != "infra" else "infra", "--cause", cause)
+    # each verdict the train judges, written as the train writes it: its row verdict, and its cause when it has one
+    for verdict, row_verdict in train_run.BATCH_VERDICTS.items():
+        cause = train_run.BATCH_CAUSES.get(verdict)
+        r = write(tmp_path / f"{verdict}.jsonl", "batch", "--batch", "b1", "--members", "7", "--verdict", row_verdict,
+                  *(["--cause", cause] if cause else []))
         assert r.returncode == 0, (verdict, cause, r.stderr)
     for cause in returned:
         r = write(tmp_path / "c.jsonl", "change", "--issue", "7", "--event", "returned", "--cause", cause)
         assert r.returncode == 0, (cause, r.stderr)
     # every verdict judge() can return that is not green (or not a batch) has a cause
     judged = set(re.findall(r'return "([a-z-]+)", ', src))
-    assert judged - {"green", "regen"} <= set(train_run.BATCH_CAUSES), judged - set(train_run.BATCH_CAUSES)
+    assert judged - {"regen"} <= set(train_run.BATCH_VERDICTS), judged - set(train_run.BATCH_VERDICTS)
+    assert "BATCH_VERDICTS[verdict]" in src and "BATCH_CAUSES[verdict]" in src   # the batch row is written from both tables
 
 
 def test_writer_rows_and_nulls_not_zeros(tmp_path):

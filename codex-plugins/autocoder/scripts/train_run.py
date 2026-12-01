@@ -86,6 +86,8 @@ FLAKY_RE = re.compile(r"^merge-to-integration: FLAKY -- .*$", re.M)
 # here, or a typo, loses the row silently (#502: `flaky` was refused and a plain red passed no cause).
 # `red` is `defect`, the cause the gate writes on the same batch id.
 BATCH_CAUSES = {"red": "defect", "infra": "infra", "empty": "other", "red-base": "red-integration", "flaky": "flaky"}
+# The verdict the train's batch row carries for each verdict judge() returns.
+BATCH_VERDICTS = {"green": "green", "red": "red", "infra": "infra", "empty": "aborted", "red-base": "red", "flaky": "aborted"}
 # The gate's per-file retest verdicts (#298): each file that failed on the integrated tree, re-run on the
 # integration branch alone. "fails ... too" is the base's red; the other two wordings are the change's.
 RETEST_RED_RE = re.compile(r"^\s+(\S+): fails on origin/\S+ too \(red base, not this change's\)\s*$", re.M)
@@ -1035,7 +1037,7 @@ class Cycle:
             # id with the seconds it measured and its stages; the report merges the two. A green batch gets a second
             # row with the publish seconds once the close-out is done.
             self.timing("batch", "--batch", batch_id, "--members", member_ids, "--assembly-s", assembly_s, "--gate-s", gate_s,
-                        "--verdict", {"green": "green", "red": "red", "infra": "infra", "empty": "aborted", "red-base": "red", "flaky": "aborted"}[verdict],
+                        "--verdict", BATCH_VERDICTS[verdict],
                         *(["--cause", BATCH_CAUSES[verdict]] if verdict in BATCH_CAUSES else []))
             if verdict == "infra":
                 self.gate_end_event(gate_since, train, gate_s, line)
