@@ -27,6 +27,7 @@ stub() {  # stub <name> <exit> <stdout file>: a tool that prints a fixture and l
   cat > "$STUBS/$1" <<EOF
 #!$(command -v bash)
 echo "\$*" >> "$TMP/calls.$1"
+echo "GOFLAGS=\${GOFLAGS:-}" >> "$TMP/env.$1"
 [ "\$1" = --version ] && exit 0
 [ "\$1 \$2" = "outdated --version" ] && exit 0
 cat "$3"
@@ -68,7 +69,9 @@ cat > "$TMP/cargo.json" <<'EOF'
 EOF
 cat > "$TMP/pip.json" <<'EOF'
 [{"name":"requests","version":"2.28.0","latest_version":"2.32.3","latest_filetype":"wheel"},
- {"name":"Django","version":"3.2.20","latest_version":"5.0.6","latest_filetype":"wheel"}]
+ {"name":"Django","version":"3.2.20","latest_version":"5.0.6","latest_filetype":"wheel"},
+ {"name":"zope.interface","version":"6.0","latest_version":"6.4","latest_filetype":"wheel"},
+ {"name":"ansible","version":"9.0.0","latest_version":"11.0.0","latest_filetype":"wheel"}]
 EOF
 cat > "$TMP/go.json" <<'EOF'
 {"Path":"example.com/app","Main":true,"GoVersion":"1.22"}
@@ -81,7 +84,7 @@ EOF
 # ── 1. every ecosystem, all tools present ────────────────────────────────────
 P="$TMP/all"; mkdir -p "$P"
 echo '{}' > "$P/package.json"; echo '[package]' > "$P/Cargo.toml"
-echo 'requests' > "$P/requirements.txt"; echo 'module example.com/app' > "$P/go.mod"
+printf '%s\n' '# app deps' 'requests>=2.0  # http' 'django==3.2.20' '-r more.txt' 'Zope_Interface' > "$P/requirements.txt"; echo 'module example.com/app' > "$P/go.mod"
 stub npm 1 "$TMP/npm.json"     # npm outdated exits 1 when something is outdated
 stub cargo 0 "$TMP/cargo.json"
 stub pip 0 "$TMP/pip.json"
@@ -109,8 +112,12 @@ eq "cargo 0.2 -> 1.x is major" medium "$(field "$TMP/out1" outdated:cargo:tokio:
 eq "cargo up-to-date crate is not reported" MISSING "$(field "$TMP/out1" outdated:cargo:same:major key)"
 eq "cargo source names the tool" cargo-outdated "$(field "$TMP/out1" outdated:cargo:minor-patch source)"
 
-eq "pip minor" "requests 2.28.0 -> 2.32.3" "$(field "$TMP/out1" outdated:pip:minor-patch detail)"
-eq "pip major" 5.0.6 "$(field "$TMP/out1" outdated:pip:Django:major fixed)"
+eq "pypi minor, names matched case- and separator-insensitively" \
+  "requests 2.28.0 -> 2.32.3; zope.interface 6.0 -> 6.4" "$(field "$TMP/out1" outdated:pypi:minor-patch detail)"
+eq "pypi major" 5.0.6 "$(field "$TMP/out1" outdated:pypi:Django:major fixed)"
+eq "pypi: a package the project does not declare is not reported" MISSING \
+  "$(field "$TMP/out1" outdated:pypi:ansible:major key)"
+eq "pypi source names the tool" pip "$(field "$TMP/out1" outdated:pypi:minor-patch source)"
 
 eq "go: direct minor updates grouped, main and indirect left out" \
   "github.com/spf13/cobra v1.7.0 -> v1.8.1; golang.org/x/text v0.14.0 -> v0.16.0" \
@@ -126,9 +133,31 @@ for line in open(sys.argv[1]):
     assert sorted(json.loads(line)) == sorted(want), line
 ' "$TMP/out1"; then ok "every line has exactly the #482 schema fields"; else bad "schema fields"; fi
 
-eq "go ran read-only (-mod=readonly reaches it via GOFLAGS)" "list -m -u -json all" "$(cat "$TMP/calls.go")"
+eq "go ran with the expected query" "list -m -u -json all" "$(cat "$TMP/calls.go")"
+eq "go ran read-only: GOFLAGS carries -mod=readonly" "GOFLAGS=-mod=readonly" "$(cat "$TMP/env.go")"
 eq "manifests untouched" "$BEFORE" "$(cd "$P" && cat package.json Cargo.toml requirements.txt go.mod | cksum)"
 eq "no files created in the project" "Cargo.toml go.mod package.json requirements.txt" "$(cd "$P" && echo *)"
+
+# pyproject.toml declarations count too ([project], optional deps, Poetry)
+if python3 -c 'import tomllib' 2>/dev/null; then
+  PP="$TMP/pyproj"; mkdir -p "$PP"
+  cat > "$PP/pyproject.toml" <<'EOF2'
+[project]
+name = "app"
+dependencies = ["requests>=2"]
+[project.optional-dependencies]
+web = ["Django<4"]
+[tool.poetry.dependencies]
+python = "^3.11"
+ansible = "*"
+EOF2
+  run "$PP" "$TMP/outpp" "$TMP/errpp"
+  eq "pyproject: [project] and optional deps are declared" "requests 2.28.0 -> 2.32.3" \
+    "$(field "$TMP/outpp" outdated:pypi:minor-patch detail)"
+  eq "pyproject: Poetry deps are declared" 11.0.0 "$(field "$TMP/outpp" outdated:pypi:ansible:major fixed)"
+else
+  echo "SKIP: pyproject parsing needs Python 3.11+ (tomllib)"
+fi
 
 # ── 2. stable keys: a second run gives the same keys ─────────────────────────
 run "$P" "$TMP/out2" "$TMP/err2"
@@ -165,6 +194,12 @@ if grep -q '^autocoder-security: skip cargo-outdated: cargo-outdated not install
   ok "cargo without cargo-outdated is skipped"; else bad "cargo without cargo-outdated: $(cat "$TMP/err4b")"; fi
 rm -f "$STUBS/cargo"
 
+# a requirements file that names nothing: skip, never the whole environment
+P4c="$TMP/noreq"; mkdir -p "$P4c"; printf '%s\n' '# nothing yet' '-r other.txt' > "$P4c/requirements.txt"
+run "$P4c" "$TMP/out4c" "$TMP/err4c"
+if grep -q '^autocoder-security: skip pip: no package names found' "$TMP/err4c"; then
+  ok "requirements naming no packages is skipped"; else bad "empty requirements: $(cat "$TMP/err4c")"; fi
+
 # ── 5. no manifests: silent, exit 0 ──────────────────────────────────────────
 P5="$TMP/empty"; mkdir -p "$P5"
 run "$P5" "$TMP/out5" "$TMP/err5"; RC=$?
@@ -187,6 +222,39 @@ eq "failures: exit 0" 0 "$RC"
 if grep -q '^autocoder-security: skip npm: unparseable output' "$TMP/err6"; then ok "garbage npm output is skipped"; else bad "garbage npm: $(cat "$TMP/err6")"; fi
 if grep -q '^autocoder-security: skip go: go: network unreachable' "$TMP/err6"; then ok "failing go is skipped with its error"; else bad "failing go: $(cat "$TMP/err6")"; fi
 eq "pip still reports beside the failures" 2 "$(count "$TMP/out6")"
+
+# a tool that fails silently (non-zero exit, no output at all) is a skip, not "clean"
+printf '' > "$TMP/nothing"; rm -f "$STUBS"/*
+stub npm 1 "$TMP/nothing"
+P6b="$TMP/silent"; mkdir -p "$P6b"; echo '{}' > "$P6b/package.json"
+run "$P6b" "$TMP/out6b" "$TMP/err6b"
+if grep -q '^autocoder-security: skip npm: exited 1 with no output' "$TMP/err6b"; then
+  ok "silent failure is reported as a skip"; else bad "silent failure: $(cat "$TMP/err6b")"; fi
+
+# npm reports a registry failure as an error object on stdout
+echo '{"error":{"code":"ECONNREFUSED","summary":"request to registry failed"}}' > "$TMP/npmerr.json"
+stub npm 1 "$TMP/npmerr.json"
+run "$P6b" "$TMP/out6c" "$TMP/err6c"
+if grep -q '^autocoder-security: skip npm: tool error: ECONNREFUSED' "$TMP/err6c"; then
+  ok "npm error object is reported as a skip"; else bad "npm error object: $(cat "$TMP/err6c")"; fi
+eq "npm error object: no findings" "" "$(cat "$TMP/out6c")"
+
+# a prerelease or pseudo-version behind the release of the same number is behind
+cat > "$TMP/pre.json" <<'EOF2'
+{"beta": {"current": "2.0.0-rc.1", "latest": "2.0.0"},
+ "newer": {"current": "2.0.0", "latest": "2.1.0-beta.1"}}
+EOF2
+stub npm 1 "$TMP/pre.json"
+run "$P6b" "$TMP/out6d" "$TMP/err6d"
+eq "prerelease behind its release is a minor update" "beta 2.0.0-rc.1 -> 2.0.0; newer 2.0.0 -> 2.1.0-beta.1" \
+  "$(field "$TMP/out6d" outdated:npm:minor-patch detail)"
+cat > "$TMP/pseudo.json" <<'EOF2'
+{"Path":"example.com/x","Version":"v0.0.0-20200101000000-aaaaaaaaaaaa","Update":{"Path":"example.com/x","Version":"v0.0.0-20240101000000-bbbbbbbbbbbb"}}
+EOF2
+stub go 0 "$TMP/pseudo.json"
+P6e="$TMP/gopseudo"; mkdir -p "$P6e"; echo 'module m' > "$P6e/go.mod"
+run "$P6e" "$TMP/out6e" "$TMP/err6e"
+eq "newer go pseudo-version is reported" minor "$(field "$TMP/out6e" outdated:go:minor-patch update)"
 
 # ── 7. nothing outdated: no findings ─────────────────────────────────────────
 rm -f "$STUBS"/*

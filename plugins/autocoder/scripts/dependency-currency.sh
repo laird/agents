@@ -10,8 +10,8 @@
 #   npm   package.json       pnpm outdated --format json (with pnpm-lock.yaml
 #                            and pnpm installed), else npm outdated --json
 #   cargo Cargo.toml         cargo outdated --format json (cargo-outdated)
-#   pip   requirements*.txt  pip list --outdated --format json (pip, else pip3)
-#         or pyproject.toml
+#   pypi  requirements*.txt  pip list --outdated --format json (pip, else pip3),
+#         or pyproject.toml  kept to the packages those files name
 #   go    go.mod             go list -m -u -json all (direct requirements only)
 #
 # Output, on stdout, one JSON object per line in the #482 finding schema:
@@ -22,8 +22,10 @@
 # A major update is a change of the first version number. For npm and cargo it is
 # also, below 1.0.0, a change of the second (0.3 -> 0.4), because their caret
 # ranges treat that as breaking. Go and pip have no such rule, so there v0.14 ->
-# v0.16 is a minor update. pip reports every outdated package in the active
-# environment, not only the project's own requirements.
+# v0.16 is a minor update. A prerelease or Go pseudo-version behind a release of
+# the same number (2.0.0-rc.1 -> 2.0.0) is a minor update. pip lists every
+# outdated package in the environment it runs in; only the packages named in
+# requirements*.txt or pyproject.toml are reported.
 #
 # A missing manifest is silent. A missing tool, a tool that fails, or output that
 # does not parse prints one "autocoder-security: skip <source>: <reason>" line on
@@ -35,7 +37,7 @@ DIR="."
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) DIR="${2:?--dir needs a path}"; shift 2 ;;
-    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "dependency-currency.sh: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -72,8 +74,15 @@ def json_values(text):
         out.append(val)
 
 def nums(v):
-    m = re.match(r"\s*[v=^~]*(\d+)(?:\.(\d+))?(?:\.(\d+))?", str(v or ""))
-    return tuple(int(x or 0) for x in m.groups()) if m else None
+    """(major, minor, patch, is_release): a prerelease or pseudo-version sorts
+    below the release of the same number."""
+    m = re.match(r"\s*[v=^~]*(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)", str(v or ""))
+    if not m:
+        return None
+    rest = m.group(4)
+    if rest.startswith("-") and rest[1:]:
+        return (*(int(x or 0) for x in m.groups()[:3]), 0, rest)
+    return (*(int(x or 0) for x in m.groups()[:3]), 1, "")
 
 try:
     values = json_values(raw)
@@ -82,6 +91,11 @@ except ValueError as e:
     sys.exit(3)
 
 pairs = []  # (package, current, latest)
+for obj in values:
+    if isinstance(obj, dict) and isinstance(obj.get("error"), dict):
+        err = obj["error"]
+        print(f"tool error: {err.get('code') or ''} {err.get('summary') or ''}".strip(), file=sys.stderr)
+        sys.exit(3)
 if eco == "npm":
     for obj in values:
         for name, info in (obj or {}).items():
@@ -91,10 +105,14 @@ elif eco == "cargo":
     for obj in values:
         for d in obj.get("dependencies", []):
             pairs.append((d.get("name"), d.get("project"), d.get("latest")))
-elif eco == "pip":
+elif eco == "pypi":
+    def norm(n):  # PEP 503 name normalisation
+        return re.sub(r"[-_.]+", "-", n).lower()
+    declared = {norm(n) for n in sys.argv[4:]}
     for obj in values:
         for d in obj if isinstance(obj, list) else [obj]:
-            pairs.append((d.get("name"), d.get("version"), d.get("latest_version")))
+            if norm(str(d.get("name") or "")) in declared:
+                pairs.append((d.get("name"), d.get("version"), d.get("latest_version")))
 elif eco == "go":
     for m in values:
         if m.get("Main") or m.get("Indirect") or not m.get("Update"):
@@ -129,22 +147,65 @@ for p, c, l in major:
 PY
 )
 
-# run_tool <eco> <source> <cmd...>: run a read-only query and parse what it prints.
-# Exit status is ignored on purpose: npm and pnpm exit 1 when something is outdated.
+# run_tool <eco> <source> <cmd...> [-- <extra parser args...>]: run a read-only
+# query and parse what it prints. A non-zero exit with output is not a failure
+# (npm and pnpm exit 1 when something is outdated); with no output it is.
 run_tool() {
   local eco="$1" source="$2"; shift 2
-  local out="$TMP/$source.out" err="$TMP/$source.err"
-  "$@" > "$out" 2> "$err" < /dev/null
+  local cmd=() extra=()
+  while [ $# -gt 0 ] && [ "$1" != "--" ]; do cmd+=("$1"); shift; done
+  [ "${1:-}" = "--" ] && { shift; extra=("$@"); }
+  local out="$TMP/$source.out" err="$TMP/$source.err" rc
+  "${cmd[@]}" > "$out" 2> "$err" < /dev/null; rc=$?
   if [ ! -s "$out" ]; then
     if [ -s "$err" ]; then
       skip "$source" "$(head -c 200 "$err" | tr '\n' ' ')"
+    elif [ "$rc" -ne 0 ]; then
+      skip "$source" "exited $rc with no output"
     fi
-    return 0   # empty output with no error: nothing is outdated
+    return 0   # empty output and exit 0: nothing is outdated
   fi
   local perr="$TMP/$source.parse"
-  python3 -c "$PARSE" "$eco" "$source" "$out" 2> "$perr" \
+  python3 -c "$PARSE" "$eco" "$source" "$out" "${extra[@]}" 2> "$perr" \
     || skip "$source" "$(head -c 200 "$perr" | tr '\n' ' ')"
 }
+
+# The package names a Python project declares: requirements*.txt lines and
+# pyproject.toml's [project] dependencies, optional dependencies and Poetry tables.
+PY_NAMES=$(cat <<'PY'
+import glob, re
+names = set()
+NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+for f in sorted(glob.glob("requirements*.txt")):
+    for line in open(f, encoding="utf-8", errors="replace"):
+        line = line.split("#", 1)[0].strip()
+        if not line or line.startswith("-"):
+            continue
+        m = NAME.match(line)
+        if m:
+            names.add(m.group(1))
+try:
+    import tomllib
+    with open("pyproject.toml", "rb") as fh:
+        doc = tomllib.load(fh)
+except (ImportError, OSError, ValueError):
+    doc = {}
+proj = doc.get("project", {})
+specs = list(proj.get("dependencies", []))
+for group in proj.get("optional-dependencies", {}).values():
+    specs += group
+for spec in specs:
+    m = NAME.match(str(spec))
+    if m:
+        names.add(m.group(1))
+poetry = doc.get("tool", {}).get("poetry", {})
+for table in [poetry.get("dependencies", {}), poetry.get("dev-dependencies", {})] + \
+        [g.get("dependencies", {}) for g in poetry.get("group", {}).values()]:
+    names.update(k for k in table if k.lower() != "python")
+if names:
+    print("\n".join(sorted(names)))
+PY
+)
 
 # npm / pnpm
 if [ -f package.json ]; then
@@ -168,10 +229,13 @@ fi
 
 # pip
 if [ -f pyproject.toml ] || compgen -G 'requirements*.txt' >/dev/null; then
-  if have pip; then
-    run_tool pip pip pip list --outdated --format json
+  mapfile -t DECLARED < <(python3 -c "$PY_NAMES" 2>/dev/null)
+  if [ "${#DECLARED[@]}" -eq 0 ]; then
+    skip pip "no package names found in requirements*.txt or pyproject.toml"
+  elif have pip; then
+    run_tool pypi pip pip list --outdated --format json -- "${DECLARED[@]}"
   elif have pip3; then
-    run_tool pip pip pip3 list --outdated --format json
+    run_tool pypi pip pip3 list --outdated --format json -- "${DECLARED[@]}"
   else
     skip pip "pip not installed"
   fi
