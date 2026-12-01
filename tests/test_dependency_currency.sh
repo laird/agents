@@ -18,7 +18,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 # A PATH with only what the script itself needs, so the host's real tools stay out.
 BASE="$TMP/base"; mkdir -p "$BASE"
-for t in python3 mktemp rm head tr cat sed; do
+for t in python3 mktemp rm head tr cat sed wc; do
   p=$(command -v "$t") || { echo "FAIL: test needs $t"; exit 1; }
   ln -s "$p" "$BASE/$t"
 done
@@ -282,6 +282,30 @@ stub npm 1 "$TMP/npmauth.json"
 run "$P6b" "$TMP/out6i" "$TMP/err6i"
 if grep -q 'E401' "$TMP/err6i" && ! grep -q 'u:tok' "$TMP/err6i"; then
   ok "credentials in an npm error summary are masked"; else bad "summary credentials: $(cat "$TMP/err6i")"; fi
+
+# the mask runs before the 200-character cut, and covers / and @ in a password
+PAD=$(printf 'x%.0s' $(seq 1 180))
+cat > "$STUBS/npm" <<EOF2
+#!$(command -v bash)
+echo "$PAD https://ci:SECRETPART1234567890abcdefghijklmnop@reg.example.invalid/x" >&2
+echo "also https://ci:pa/ss-LEAKTAIL@reg.example.invalid and https://ci:pa@ss-LEAKTAIL2@reg.example.invalid" >&2
+exit 1
+EOF2
+chmod +x "$STUBS/npm"
+run "$P6b" "$TMP/out6j" "$TMP/err6j"
+if grep -q 'skip npm: ' "$TMP/err6j" && ! grep -qE 'SECRETPART|LEAKTAIL|ci:' "$TMP/err6j"; then
+  ok "credentials past the cut, and with / or @ in them, are masked"; else bad "long/odd credentials: $(cat "$TMP/err6j")"; fi
+cat > "$STUBS/npm" <<EOF2
+#!$(command -v bash)
+echo "$PAD$PAD https://ci:LATESECRET@reg.example.invalid/x" >&2; exit 1
+EOF2
+run "$P6b" "$TMP/out6k" "$TMP/err6k"
+if ! grep -q 'LATESECRET' "$TMP/err6k"; then ok "a credential beyond 200 characters never leaks"; else bad "late credential: $(cat "$TMP/err6k")"; fi
+
+# NUL-only output is not empty: it reaches the parser and is a skip
+printf '\0\0\0\0' > "$TMP/nul"; stub npm 0 "$TMP/nul"
+run "$P6b" "$TMP/out6l" "$TMP/err6l"
+if grep -q '^autocoder-security: skip npm: ' "$TMP/err6l"; then ok "NUL-only output is a skip"; else bad "NUL-only: $(cat "$TMP/err6l")"; fi
 
 # a dependency literally named "error" is data, not npm's failure object
 echo '{"error":{"current":"1.0.0","wanted":"1.0.1","latest":"1.0.1","location":"node_modules/error"}}' > "$TMP/errdep.json"

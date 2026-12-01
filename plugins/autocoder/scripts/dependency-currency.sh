@@ -44,10 +44,12 @@ done
 cd "$DIR" 2>/dev/null || { echo "dependency-currency.sh: no such directory: $DIR" >&2; exit 2; }
 
 # A tool's own error text can name a registry URL with credentials in it
-# (https://user:token@host), so every reason is masked the way security-scan.sh does.
+# (https://user:token@host). Every reason is masked before it is cut to 200
+# characters. The mask is greedy within a word, so a password containing / or @
+# is covered too: it may over-mask a URL path, and never under-masks.
 skip() {
   local why
-  why=$(printf '%s' "$2" | sed -E 's#://[^/@[:space:]]*@#://***@#g')
+  why=$(printf '%s' "$2" | sed -E 's#://[^[:space:]]*@#://***@#g')
   echo "autocoder-security: skip $1: ${why:0:200}" >&2
 }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -167,9 +169,11 @@ run_tool() {
   [ "${1:-}" = "--" ] && { shift; extra=("$@"); }
   local out="$TMP/$source.out" err="$TMP/$source.err" rc
   "${cmd[@]}" > "$out" 2> "$err" < /dev/null; rc=$?
-  if ! [[ "$(< "$out")" =~ [^[:space:]] ]]; then   # empty or whitespace only
+  # Empty or whitespace only. Counted in bytes, so NUL-only output is not
+  # mistaken for empty (bash drops NULs from a command substitution).
+  if [ "$(tr -d '[:space:]' < "$out" | head -c1 | wc -c)" -eq 0 ]; then
     if [ -s "$err" ]; then
-      skip "$source" "$(head -c 200 "$err" | tr '\n' ' ')"
+      skip "$source" "$(head -c 4096 "$err" | tr '\n' ' ')"
     elif [ "$rc" -ne 0 ]; then
       skip "$source" "exited $rc with no output"
     fi
@@ -177,7 +181,7 @@ run_tool() {
   fi
   local perr="$TMP/$source.parse"
   python3 -c "$PARSE" "$eco" "$source" "$out" "${extra[@]}" 2> "$perr" \
-    || skip "$source" "$(head -c 200 "$perr" | tr '\n' ' ')"
+    || skip "$source" "$(head -c 4096 "$perr" | tr '\n' ' ')"
 }
 
 # The package names a Python project declares: requirements*.txt lines and
@@ -251,7 +255,7 @@ if [ -f pyproject.toml ] || compgen -G 'requirements*.txt' >/dev/null; then
   mapfile -t DECLARED < <(python3 -c "$PY_NAMES" 2> "$TMP/py-names.err")
   if [ "${#DECLARED[@]}" -eq 0 ]; then
     if [ -s "$TMP/py-names.err" ]; then
-      skip pip "$(head -c 200 "$TMP/py-names.err" | tr '\n' ' ')"
+      skip pip "$(head -c 4096 "$TMP/py-names.err" | tr '\n' ' ')"
     else
       skip pip "no package names found in requirements*.txt or pyproject.toml"
     fi
