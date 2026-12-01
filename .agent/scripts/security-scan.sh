@@ -18,8 +18,12 @@
 #   npm-audit        npm audit --json                (package-lock.json or npm-shrinkwrap.json)
 #   pnpm-audit       pnpm audit --json               (pnpm-lock.yaml)
 #   cargo-audit      cargo audit --json              (Cargo.lock)
-#   pip-audit        pip-audit -f json -r <file>     (requirements*.txt; resolves them in a
-#                                                     temporary venv, so it builds sdists)
+#   pip-audit        pip-audit -f json -r <file>     (requirements*.txt) with --no-deps
+#                    --disable-pip: it audits the pinned requirements as written and never
+#                    resolves or builds them, so no third-party build code runs (#509; the
+#                    fix-loop gate runs this unattended). An unpinned file is a skip line.
+#                    AUTOCODER_PIP_AUDIT_RESOLVE=1 restores resolution in a temporary venv
+#                    (transitive dependencies too; it builds sdists, so only where trusted).
 #   govulncheck      govulncheck -json ./...         (go.mod)
 #   osv-scanner      osv-scanner --format json -r .  (any lockfile it recognises)
 #
@@ -207,7 +211,12 @@ if wanted pip-audit; then
     i=0
     for req in "${REQS[@]}"; do
       i=$((i + 1))
-      capped pip-audit -f json -r "$req" > "$WORK/pip-audit.$i.json" 2> "$WORK/pip-audit.$i.err"
+      # #509: never build third-party code unless resolution is asked for explicitly.
+      if [ "${AUTOCODER_PIP_AUDIT_RESOLVE:-0}" = 1 ]; then
+        capped pip-audit -f json -r "$req" > "$WORK/pip-audit.$i.json" 2> "$WORK/pip-audit.$i.err"
+      else
+        capped pip-audit -f json --no-deps --disable-pip -r "$req" > "$WORK/pip-audit.$i.json" 2> "$WORK/pip-audit.$i.err"
+      fi
       rc=$?
       if [ ! -s "$WORK/pip-audit.$i.json" ]; then
         skip pip-audit "$req: $(reason_from "$WORK/pip-audit.$i.err" "$rc")"

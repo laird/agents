@@ -260,6 +260,7 @@ L=$(line_for "vuln:pypi:jinja2:GHSA-h5c8-rqwp-cp95")
 check "pip-audit: keyed by the GHSA alias; title is the first description line" '[ -n "$L" ] && case "$(field "$L" title)" in *"Template injection ("*) true ;; *) false ;; esac'
 check "pip-audit: every requirements file is audited" '[ -n "$(line_for "vuln:pypi:pyyaml:PYSEC-2020-96")" ] && [ "$(grep -c "^pip-audit" "$LOG")" -eq 2 ]'
 check "pip-audit: a dependency with no vulns adds nothing" '! printf "%s\n" "$OUT" | grep -q "\"six\""'
+check "pip-audit: by default never resolves or builds (--no-deps --disable-pip on every call) (#509)" '[ "$(grep "^pip-audit" "$LOG" | grep -c -- "--no-deps --disable-pip")" -eq "$(grep -c "^pip-audit" "$LOG")" ]'
 
 L=$(line_for "vuln:go:golang.org/x/net:GO-2026-0100")
 check "govulncheck stream: one finding per advisory and module, reachable means high" '[ -n "$L" ] && [ "$(printf "%s\n" "$OUT" | grep -c "GO-2026-0100")" -eq 1 ] && [ "$(field "$L" severity)" = "high" ]'
@@ -364,6 +365,9 @@ check "npm error summary: a space in a URL password is masked whole, before the 
 NPM_CREDERR_SHAPES=1 run "$R" --sources npm-audit
 check "npm error summary: / and @ in URL passwords are redacted" '! printf "%s" "$ERR" | grep -qE "NPMSLASH|NPMAT" && printf "%s" "$ERR" | grep -q "https://\*\*\*@reg.example.test"'
 R3="$TMP/spaced"; mkrepo "$R3" "https://gitlab.example/acme/widget.git"; : > "$R3/requirements dev.txt"
+: > "$LOG"
+: > "$LOG"; AUTOCODER_PIP_AUDIT_RESOLVE=1 run "$R" --sources pip-audit
+check "pip-audit: AUTOCODER_PIP_AUDIT_RESOLVE=1 resolves as before (no --no-deps)" '[ "$(grep -c "^pip-audit" "$LOG")" -ge 1 ] && ! grep "^pip-audit" "$LOG" | grep -q -- "--disable-pip"'
 : > "$LOG"
 OSV_EMPTY=1 run "$R3" --sources pip-audit
 check "a requirements file name with a space is audited as one file" '[ "$(grep -c "^pip-audit" "$LOG")" -eq 1 ] && [ -n "$(line_for "vuln:pypi:pyyaml:PYSEC-2020-96")" ] && ! printf "%s" "$ERR" | grep -q skip'
