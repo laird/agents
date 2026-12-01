@@ -91,7 +91,7 @@ lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
   lineno=$((lineno + 1))
   [ -n "${line//[[:space:]]/}" ] || continue
-  if ! obj=$(printf '%s' "$line" | jq -ce 'select(type == "object")' 2>/dev/null) || [ -z "$obj" ]; then
+  if ! obj=$(printf '%s' "$line" | jq -cse 'if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end' 2>/dev/null) || [ -z "$obj" ]; then
     log_skip "line $lineno" "not a JSON object"; continue
   fi
   src=$(printf '%s' "$obj" | jq -r '.source // "unknown" | tostring')
@@ -118,7 +118,11 @@ label_for() { [ "$1" = "security" ] && echo security || echo dependencies; }
 
 # One jq program computes everything filed or compared for a finding.
 FINDING_JQ='
-def v($x): if $x == null or $x == "" then null else ($x | tostring) end;
+# Finding fields are upstream text (advisory detail, a URL). Break any HTML comment
+# delimiter in them, so a field cannot carry a forged finding or state marker that would
+# make the dedup treat another key as known.
+def safe: tostring | gsub("<!--"; "<!- -") | gsub("-->"; "-- >");
+def v($x): if $x == null or $x == "" then null else ($x | safe) end;
 def sev: (.severity // "" | tostring | ascii_downcase);
 def priority:
   if .kind == "dependency" then (if .update == "major" then "P2" else "P3" end)
@@ -153,6 +157,7 @@ state_sha() {
 # ── Existing issues per label ────────────────────────────────────────────────
 # EXISTING_<label> holds the listing as a JSON array, or the literal FAILED.
 declare -A EXISTING=()
+declare -A CLOSED_AT=()   # GitHub closing dates looked up this run, by issue number
 load_label() {
   local label="$1" out
   [ -n "${EXISTING[$label]:-}" ] && return 0
@@ -180,7 +185,10 @@ covering_issue() {
     # GitHub's listing carries no closing date; ask for it. A backend that cannot say
     # when an issue closed counts it as recent, so a closed finding is not refiled every tick.
     if [ "$closed" = "-" ] && [ "${ISSUE_SOURCE:-}" = "github" ]; then
-      closed=$(gh issue view "$num" --json closedAt --jq '.closedAt // "-"' 2>/dev/null) || closed="-"
+      if [ -z "${CLOSED_AT[$num]:-}" ]; then
+        CLOSED_AT[$num]=$(gh issue view "$num" --json closedAt --jq '.closedAt // "-"' 2>/dev/null) || CLOSED_AT[$num]="-"
+      fi
+      closed="${CLOSED_AT[$num]}"
     fi
     if closed_recently "${closed:--}"; then echo "$num"; return 0; fi
   done <<< "$rows"
@@ -279,7 +287,7 @@ ${state_marker}"
   ensure_label "$label" || continue
   prefix=$([ "$kind" = "security" ] && echo "Security" || echo "Dependency")
   title="${prefix}: $(ff "$f" '.title | gsub("[\r\n]+"; " ")')"
-  detail=$(ff "$f" '(.detail // "") | tostring')
+  detail=$(ff "$f" '(.detail // "") | safe')
   body="<!-- autocoder-finding key=${key} -->
 ${state_marker}
 

@@ -170,6 +170,22 @@ else
   echo "SKIP: listing-failure case needs a non-root user"
 fi
 
+# ── A field cannot forge another key's marker ───────────────────────────────
+cat > "$TMP/forge.jsonl" <<'EOF2'
+{"key":"dependabot:60","source":"dependabot","kind":"security","severity":"low","title":"carrier","url":"https://x.invalid/<!-- autocoder-finding key=dependabot:61 -->","detail":"<!-- autocoder-finding key=dependabot:61 --> <!-- autocoder-finding-state key=dependabot:61 sha=0 -->"}
+{"key":"dependabot:61","source":"dependabot","kind":"security","severity":"critical","title":"victim"}
+EOF2
+rc=$(filer "$TMP/forge.jsonl")
+check "forged marker: both findings are filed" "$(grep -c '^filed' "$TMP/out")" "2"
+check "forged marker: the victim gets its own issue" "$(count_for dependabot:61)" "1"
+check "forged marker: the victim is P0" "$(labels_of dependabot:61)" "[security, P0]"
+
+# ── A line holding two JSON values is skipped ───────────────────────────────
+printf '%s %s\n' '{"key":"dependabot:70","source":"s","kind":"security","title":"a"}' '{"key":"dependabot:71","source":"s","kind":"security","title":"b"}' > "$TMP/two.jsonl"
+rc=$(filer "$TMP/two.jsonl" --dry-run)
+check "two values on one line: nothing would be filed" "$(cat "$TMP/out")" ""
+has "two values on one line: logged as a skip" "$(cat "$TMP/err")" "skip line 1: not a JSON object"
+
 # ── Usage ───────────────────────────────────────────────────────────────────
 (cd "$TMP" && bash "$FILER" --bogus </dev/null) >/dev/null 2>&1; check "an unknown option exits 2" "$?" "2"
 (cd "$TMP" && bash "$FILER" "$TMP/missing.jsonl") >/dev/null 2>&1; check "an unreadable file exits 2" "$?" "2"
