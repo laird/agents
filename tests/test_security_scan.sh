@@ -160,6 +160,19 @@ EOF
 cat > "$STUB/pip-audit" <<EOF
 #!/bin/bash
 echo "pip-audit \$*" >> "$LOG"
+# Model pip-audit 2.x without resolution (--disable-pip): an unpinned requirement is an error;
+# with --strict, a URL or editable requirement is an error too (without it, it is skipped silently).
+req=""; prev=""; for a in "\$@"; do [ "\$prev" = "-r" ] && req="\$a"; prev="\$a"; done
+case " \$* " in *" --disable-pip "*)
+  if grep -qvE '^[[:space:]]*(#|\$)|==' "\$req" 2>/dev/null; then
+    if grep -qE '^[[:space:]]*-e|@ ' "\$req"; then
+      case " \$* " in *" --strict "*) echo "WARNING:pip_audit: --no-deps is supported" >&2; echo "ERROR:pip_audit: dependency could not be audited: skipped (URL or editable)" >&2; exit 1 ;; esac
+    else
+      echo "WARNING:pip_audit: --no-deps is supported, but users are encouraged to fully hash" >&2
+      echo "ERROR:pip_audit: requirement x is not pinned" >&2; exit 1
+    fi
+  fi ;;
+esac
 case "\$*" in *"requirements dev.txt"*) cat "$FIX/pip-b.json" ;; *requirements.txt*) cat "$FIX/pip-a.json" ;; *requirements-dev.txt*) cat "$FIX/pip-b.json" ;; esac
 exit 1
 EOF
@@ -260,7 +273,7 @@ L=$(line_for "vuln:pypi:jinja2:GHSA-h5c8-rqwp-cp95")
 check "pip-audit: keyed by the GHSA alias; title is the first description line" '[ -n "$L" ] && case "$(field "$L" title)" in *"Template injection ("*) true ;; *) false ;; esac'
 check "pip-audit: every requirements file is audited" '[ -n "$(line_for "vuln:pypi:pyyaml:PYSEC-2020-96")" ] && [ "$(grep -c "^pip-audit" "$LOG")" -eq 2 ]'
 check "pip-audit: a dependency with no vulns adds nothing" '! printf "%s\n" "$OUT" | grep -q "\"six\""'
-check "pip-audit: by default never resolves or builds (--no-deps --disable-pip on every call) (#509)" '[ "$(grep "^pip-audit" "$LOG" | grep -c -- "--no-deps --disable-pip")" -eq "$(grep -c "^pip-audit" "$LOG")" ]'
+check "pip-audit: by default never resolves or builds (--no-deps --disable-pip --strict on every call) (#509)" '[ "$(grep "^pip-audit" "$LOG" | grep -c -- "--no-deps --disable-pip --strict")" -eq "$(grep -c "^pip-audit" "$LOG")" ] && [ "$(grep -c "^pip-audit" "$LOG")" -ge 1 ]'
 
 L=$(line_for "vuln:go:golang.org/x/net:GO-2026-0100")
 check "govulncheck stream: one finding per advisory and module, reachable means high" '[ -n "$L" ] && [ "$(printf "%s\n" "$OUT" | grep -c "GO-2026-0100")" -eq 1 ] && [ "$(field "$L" severity)" = "high" ]'
@@ -368,6 +381,13 @@ R3="$TMP/spaced"; mkrepo "$R3" "https://gitlab.example/acme/widget.git"; : > "$R
 : > "$LOG"
 : > "$LOG"; AUTOCODER_PIP_AUDIT_RESOLVE=1 run "$R" --sources pip-audit
 check "pip-audit: AUTOCODER_PIP_AUDIT_RESOLVE=1 resolves as before (no --no-deps)" '[ "$(grep -c "^pip-audit" "$LOG")" -ge 1 ] && ! grep "^pip-audit" "$LOG" | grep -q -- "--disable-pip"'
+# #509: a file that cannot be audited whole without resolution is a skip line, never a clean pass.
+for case in "unpinned|requests>=2|requirement x is not pinned" "url|mypkg @ https://example.invalid/mypkg.whl|could not be audited" "editable|-e ./localpkg|could not be audited" "include|-r more/prod.txt|includes another requirements file"; do
+  name=${case%%|*}; rest=${case#*|}; line=${rest%%|*}; want=${rest#*|}
+  Rp="$TMP/pip-$name"; mkrepo "$Rp" "https://gitlab.example/acme/widget.git"; printf 'six==1.16.0\n%s\n' "$line" > "$Rp/requirements.txt"
+  : > "$LOG"; run "$Rp" --sources pip-audit
+  check "pip-audit: a $name requirement is a skip line, not a clean pass (#509)" 'printf "%s" "$ERR" | grep -q "^autocoder-security: skip pip-audit: requirements.txt: .*$want" && [ -z "$OUT" ]'
+done
 : > "$LOG"
 OSV_EMPTY=1 run "$R3" --sources pip-audit
 check "a requirements file name with a space is audited as one file" '[ "$(grep -c "^pip-audit" "$LOG")" -eq 1 ] && [ -n "$(line_for "vuln:pypi:pyyaml:PYSEC-2020-96")" ] && ! printf "%s" "$ERR" | grep -q skip'

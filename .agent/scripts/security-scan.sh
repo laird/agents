@@ -19,9 +19,12 @@
 #   pnpm-audit       pnpm audit --json               (pnpm-lock.yaml)
 #   cargo-audit      cargo audit --json              (Cargo.lock)
 #   pip-audit        pip-audit -f json -r <file>     (requirements*.txt) with --no-deps
-#                    --disable-pip: it audits the pinned requirements as written and never
-#                    resolves or builds them, so no third-party build code runs (#509; the
-#                    fix-loop gate runs this unattended). An unpinned file is a skip line.
+#                    --disable-pip --strict: it audits the pinned requirements as written and
+#                    never resolves or builds them, so no third-party build code runs (#509;
+#                    the fix-loop gate runs this unattended). A file it cannot audit whole is a
+#                    skip line, never a clean pass: an unpinned, URL or editable requirement
+#                    (--strict makes pip-audit fail on it), or a -r/-c include (audited as empty
+#                    without resolution, so the scan refuses the file itself).
 #                    AUTOCODER_PIP_AUDIT_RESOLVE=1 restores resolution in a temporary venv
 #                    (transitive dependencies too; it builds sdists, so only where trusted).
 #   govulncheck      govulncheck -json ./...         (go.mod)
@@ -214,12 +217,21 @@ if wanted pip-audit; then
       # #509: never build third-party code unless resolution is asked for explicitly.
       if [ "${AUTOCODER_PIP_AUDIT_RESOLVE:-0}" = 1 ]; then
         capped pip-audit -f json -r "$req" > "$WORK/pip-audit.$i.json" 2> "$WORK/pip-audit.$i.err"
+      elif grep -qE '^[[:space:]]*(-r|-c|--requirement|--constraint)([[:space:]=]|$)' "$req"; then
+        # Without resolution pip-audit audits an include as empty and reports it clean.
+        skip pip-audit "$req: includes another requirements file (-r/-c), which is not audited without resolution; set AUTOCODER_PIP_AUDIT_RESOLVE=1 where its requirements are trusted"
+        continue
       else
-        capped pip-audit -f json --no-deps --disable-pip -r "$req" > "$WORK/pip-audit.$i.json" 2> "$WORK/pip-audit.$i.err"
+        capped pip-audit -f json --no-deps --disable-pip --strict -r "$req" > "$WORK/pip-audit.$i.json" 2> "$WORK/pip-audit.$i.err"
       fi
       rc=$?
+      # pip-audit prints a WARNING before its ERROR; the ERROR is the reason.
+      errf="$WORK/pip-audit.$i.err"
+      if grep -q '^ERROR' "$errf" 2>/dev/null; then
+        grep '^ERROR' "$errf" > "$WORK/pip-audit.$i.error" && errf="$WORK/pip-audit.$i.error"
+      fi
       if [ ! -s "$WORK/pip-audit.$i.json" ]; then
-        skip pip-audit "$req: $(reason_from "$WORK/pip-audit.$i.err" "$rc")"
+        skip pip-audit "$req: $(reason_from "$errf" "$rc")"
         rm -f "$WORK/pip-audit.$i.json"
       fi
     done
