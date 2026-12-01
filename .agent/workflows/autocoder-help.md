@@ -114,9 +114,9 @@ bash /path/to/agents/scripts/install-shell-aliases.sh --all  # all agents
 
 | Agent | tmux | cmux |
 |-------|------|------|
-| Antigravity | `startclt 3` | `startclc 3` |
+| Claude Code | `startclt 3` | `startclc 3` |
 | Codex | `startct 3` | `startcc 3` |
-| Gemini (Antigravity) | `startgt 3` | `startgc 3` |
+| Gemini CLI (reads the `.agent/` workflows) | `startgt 3` | `startgc 3` |
 | Droid (Factory) | `startdt 3` | `startdc 3` |
 
 The number is the worker count. Each swarm starts N worker agents + 1 manager agent.
