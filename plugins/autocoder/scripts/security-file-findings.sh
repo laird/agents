@@ -90,7 +90,6 @@ trap 'rm -f "$FINDINGS"' EXIT
 lineno=0
 while IFS= read -r line || [ -n "$line" ]; do
   lineno=$((lineno + 1))
-  case "$line" in ''|*[![:space:]]*) ;; esac
   [ -n "${line//[[:space:]]/}" ] || continue
   if ! obj=$(printf '%s' "$line" | jq -ce 'select(type == "object")' 2>/dev/null) || [ -z "$obj" ]; then
     log_skip "line $lineno" "not a JSON object"; continue
@@ -168,27 +167,43 @@ load_label() {
 # covering_issue <label> <key> → prints the number of the issue that covers the key
 # (the newest open one, else the newest recently closed one), or nothing.
 covering_issue() {
-  local label="$1" key="$2"
-  printf '%s' "${EXISTING[$label]}" | jq -r --arg key "$key" --argjson days "$REOPEN_DAYS" '
-    def marked: (.body // "") | contains("<!-- autocoder-finding key=\($key) -->");
-    def closed_at: (.closedAt // .closed_at // null);
-    def recent:
-      (closed_at) as $c
-      | if $c == null then true
-        else (try (($c | sub("\\.[0-9]+"; "") | fromdateiso8601) > (now - $days * 86400)) catch true) end;
-    [ .[] | select(marked) ] as $hits
-    | ([ $hits[] | select(((.state // "OPEN") | ascii_upcase) == "OPEN") ] | sort_by(.number) | last)
-      // ([ $hits[] | select(((.state // "OPEN") | ascii_upcase) != "OPEN") | select(recent) ] | sort_by(.number) | last)
-    | if . == null then empty else .number end'
+  local label="$1" key="$2" rows kind num closed
+  # One row per marked issue: "open <n>" first (newest first), then "closed <n> <closedAt|->".
+  rows=$(printf '%s' "${EXISTING[$label]}" | jq -r --arg key "$key" '
+    [ .[] | select((.body // "") | contains("<!-- autocoder-finding key=\($key) -->")) ] as $hits
+    | ([ $hits[] | select(((.state // "OPEN") | ascii_upcase) == "OPEN") ] | sort_by(.number) | reverse | .[] | "open \(.number)"),
+      ([ $hits[] | select(((.state // "OPEN") | ascii_upcase) != "OPEN") ] | sort_by(.number) | reverse | .[]
+        | "closed \(.number) \(.closedAt // .closed_at // "-")")')
+  while read -r kind num closed; do
+    [ -n "$kind" ] || continue
+    if [ "$kind" = "open" ]; then echo "$num"; return 0; fi
+    # GitHub's listing carries no closing date; ask for it. A backend that cannot say
+    # when an issue closed counts it as recent, so a closed finding is not refiled every tick.
+    if [ "$closed" = "-" ] && [ "${ISSUE_SOURCE:-}" = "github" ]; then
+      closed=$(gh issue view "$num" --json closedAt --jq '.closedAt // "-"' 2>/dev/null) || closed="-"
+    fi
+    if closed_recently "${closed:--}"; then echo "$num"; return 0; fi
+  done <<< "$rows"
+  return 0
+}
+
+# closed_recently <iso8601|-> → true when the date is unknown or within REOPEN_DAYS.
+closed_recently() {
+  [ "$1" = "-" ] && return 0
+  jq -en --arg c "$1" --argjson days "$REOPEN_DAYS" '
+    try (($c | sub("\\.[0-9]+"; "") | fromdateiso8601) > (now - $days * 86400)) catch true' >/dev/null
 }
 
 # last_state_sha <number> <key> → the newest state marker for the key on the issue.
 last_state_sha() {
   local n="$1" key="$2" json
   json=$(issue_get "$n" 2>/dev/null) || return 1
+  # Split on the literal marker prefix rather than build a regex from the key, so a key's
+  # `.`, `+` or `/` needs no escaping.
   printf '%s' "$json" | jq -r --arg key "$key" '
-    [ (.body // ""), ((.comments // [])[] | (.body // "")) ]
-    | map(scan("<!-- autocoder-finding-state key=\($key | gsub("[.+*?^$()\\[\\]{}|\\\\]"; "\\\\\(.)")) sha=([0-9a-f]+) -->")) | flatten
+    "<!-- autocoder-finding-state key=\($key) sha=" as $prefix
+    | [ (.body // ""), ((.comments // [])[] | (.body // "")) ]
+    | [ .[] | split($prefix)[1:][] | capture("^(?<sha>[0-9a-f]+) -->").sha ]
     | last // ""'
 }
 
