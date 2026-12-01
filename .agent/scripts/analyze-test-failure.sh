@@ -39,7 +39,8 @@ echo "=== Failure Analysis ==="
 echo ""
 
 # Extract failure summary
-FAIL_COUNT=$(grep -c -i "fail\|error\|FAILED" "$TEMP_FILE" 2>/dev/null || echo "0")
+# grep -c prints 0 itself and exits 1 on no match; || true keeps set -e alive without a second 0 (#508)
+FAIL_COUNT=$(grep -c -i "fail\|error\|FAILED" "$TEMP_FILE" 2>/dev/null || true); FAIL_COUNT=${FAIL_COUNT:-0}
 echo "Potential failures detected: $FAIL_COUNT"
 
 # Show failed test names (common patterns)

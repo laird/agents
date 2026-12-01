@@ -358,7 +358,7 @@ for issue in unprioritized:
 ")
 
 if [ -n "$UNPRIORITIZED" ]; then
-  UNPRIORITIZED_COUNT=$(echo "$UNPRIORITIZED" | grep -c "^" || echo "0")
+  UNPRIORITIZED_COUNT=$(echo "$UNPRIORITIZED" | grep -c "^" || true); UNPRIORITIZED_COUNT=${UNPRIORITIZED_COUNT:-0}   # never 0 twice (#508)
   echo "⚠️  Found $UNPRIORITIZED_COUNT unprioritized issue(s). Reviewing and assigning priorities..."
   echo ""
   echo "UNPRIORITIZED_ISSUES_FOUND=true"
