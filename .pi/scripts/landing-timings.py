@@ -14,8 +14,9 @@ Writes are one O_APPEND write() of one line, so concurrent writers do not interl
       `launched` is the moment a train cycle took the change (planned it into a set), whoever ran
       the cycle: the report's READY-to-launch gap is the newest `ready` before it to it.
       CAUSE (returned only): defect | conflict | stale-base | red-integration |
-             infra | docs-resync | other
-      Only `defect` is a useful rejection: the change itself was wrong.
+             infra | docs-resync | regen | other
+      Only `defect` is a useful rejection: the change itself was wrong. `regen` is a train member
+      returned because the regeneration failed on the assembled tree and was pinned on it (#498).
       SHA (landed only): the commit now on the integration branch that carries the change; every
       member of one batch names the same one. The report looks the integration branch's CI verdict
       up by it; a landed row without it has no CI figure (n/a, never 0).
@@ -72,7 +73,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 CHANGE_EVENTS = ("claimed", "ready", "launched", "batched", "landed", "returned", "rebase", "precheck")
-CAUSES = ("defect", "conflict", "stale-base", "red-integration", "infra", "docs-resync", "other")
+CAUSES = ("defect", "conflict", "stale-base", "red-integration", "infra", "docs-resync", "regen", "other")
 VERDICTS = ("green", "red", "aborted", "infra")
 PLAN_VERDICTS = ("train", "skip", "drop", "fault")
 UNCACHEABLE_CONCLUSIONS = ("unknown", "pending", "none", "")   # not a verdict: the report asks the forge again

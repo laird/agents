@@ -1087,23 +1087,79 @@ def test_the_assembly_s_chain_merges_carry_the_train_switch_for_merge_drivers(fx
     assert [fx.state_of(i) for i in issues] == ["CLOSED", "CLOSED"]
 
 
-def test_a_regeneration_that_fails_on_one_member_alone_returns_that_member_and_the_next_cycle_trains_the_rest(fx):
+def test_a_regeneration_that_fails_on_one_member_alone_returns_that_member_and_trains_the_rest_at_once(fx):
     """#364: the per-candidate generation that used to find a `generator-failed` member on every plan is
     gone, so a failed assembled regeneration that names no path is attributed once, by trying each member
-    alone; the member whose tree fails alone is returned, the rest train next cycle."""
+    alone; the member whose tree fails alone is returned. #498: the rest are re-assembled and gated in the
+    same cycle, not left for the next one."""
     issues = fx.members(3)
     fx.train["hooks"] = {"regenerate": "if [ -f files/m1.txt ]; then echo 'generator exploded'; exit 3; fi; true"}
     fx.write_config()
     code, cyc = fx.run()
-    assert code == 0 and fx.gates() == []
+    assert code == 0 and len(fx.gates()) == 1
     assert [str(i) for i in cyc.returned_total] == [str(issues[1])]
     assert [d[0] for d in fx.dropped()] == [str(issues[1])]
     assert "fails on this member's tree alone" in fx.comments(issues[1])
-    assert [fx.state_of(i) for i in issues] == ["OPEN"] * 3
-    code, _ = fx.run()
-    assert code == 0 and len(fx.gates()) == 1
     assert fx.on_master(0) and fx.on_master(2) and not fx.on_master(1)
     assert [fx.state_of(i) for i in issues] == ["CLOSED", "OPEN", "CLOSED"]
+
+
+# #498: a regeneration failure the planner can pin on members returns them and re-plans the rest at once;
+# one it cannot pin is bisected; only a scratch fault the tree did not cause still blames nobody.
+PAIR_HOOK = ("if [ -f files/m{a}.txt ] && [ -f files/m{b}.txt ]; then "
+             "echo 'registry check: one upstream pin recorded at two digests'; echo '{named}'; exit 3; fi; true")
+
+
+def test_a_regeneration_failure_that_names_a_member_returns_it_and_lands_the_rest_in_the_same_cycle(fx):
+    issues = fx.members(4)
+    fx.train["hooks"] = {"regenerate": PAIR_HOOK.format(a=1, b=2, named="stale pin in files/m2.txt")}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1
+    assert [str(i) for i in cyc.returned_total] == [str(issues[2])]
+    assert [d[0] for d in fx.dropped()] == [str(issues[2])]
+    told = fx.comments(issues[2])
+    assert "regeneration" in told and "stale pin in files/m2.txt" in told   # the log's tail goes to the owner
+    assert [fx.on_master(i) for i in range(4)] == [True, True, False, True]
+    assert [fx.state_of(i) for i in issues] == ["CLOSED", "CLOSED", "OPEN", "CLOSED"]
+    code, cyc2 = fx.run()                                   # the next cycle does not re-plan the same failure
+    assert code == 0 and cyc2.returned_total == [] and len(fx.gates()) == 1
+
+
+def test_a_regeneration_failure_only_a_pair_causes_is_bisected_and_the_rest_land(fx):
+    """Nobody is named and every member passes alone: the failure needs two members together. Bisection
+    finds one of the pair; everything else lands, the partner included."""
+    issues = fx.members(6)
+    fx.train["hooks"] = {"regenerate": PAIR_HOOK.format(a=1, b=4, named="")}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0
+    returned = [str(i) for i in cyc.returned_total]
+    assert len(returned) == 1 and returned[0] in (str(issues[1]), str(issues[4]))
+    culprit = [str(i) for i in issues].index(returned[0])
+    assert [fx.on_master(i) for i in range(6)] == [i != culprit for i in range(6)]
+    assert "regeneration" in fx.comments(issues[culprit])
+
+
+def test_a_regeneration_failure_on_one_member_whose_base_regenerates_returns_it(fx):
+    issues = fx.members(1)
+    fx.train["hooks"] = {"regenerate": "if [ -f files/m0.txt ]; then echo 'generator exploded'; exit 3; fi; true"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and fx.gates() == []
+    assert [str(i) for i in cyc.returned_total] == [str(issues[0])]
+    assert "regeneration" in fx.comments(issues[0])
+
+
+def test_a_regeneration_hook_that_cannot_run_is_a_scratch_fault_and_blames_nobody(fx):
+    """A missing tool (exit 127) is the host's fault, not the tree's, even when only the pair triggers it."""
+    issues = fx.members(4)
+    fx.train["hooks"] = {"regenerate": "if [ -f files/m1.txt ] && [ -f files/m2.txt ]; then "
+                                       "echo 'generator: command not found: files/m2.txt'; exit 127; fi; true"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and fx.gates() == [] and fx.dropped() == [] and cyc.returned_total == []
+    assert [fx.state_of(i) for i in issues] == ["OPEN"] * 4
 
 
 def test_a_regeneration_every_member_fails_alone_blames_nobody(fx):

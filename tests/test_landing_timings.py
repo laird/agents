@@ -37,6 +37,24 @@ def rows_of(path):
 
 
 # ── writer ──────────────────────────────────────────────────────────────────
+def test_writer_accepts_a_regen_return(tmp_path):
+    """#498: a train member the failed regeneration was pinned on is returned with cause `regen`."""
+    log = tmp_path / "l.jsonl"
+    r = write(log, "change", "--issue", "9", "--event", "returned", "--cause", "regen", "--ts", "2026-11-01T10:00:00Z")
+    assert r.returncode == 0, r.stderr
+    assert rows_of(log)[0]["cause"] == "regen"
+
+
+def test_every_cause_the_train_returns_a_member_with_is_one_the_writer_accepts():
+    """The writer refuses an unknown cause, and the train swallows the refusal, so a typo loses the returned
+    row silently (a return once passed `regenerate`, which the writer never accepted)."""
+    import re
+    src = (SCRIPTS / "train_run.py").read_text()
+    used = set(re.findall(r'\bcause="([^"]+)"', src))
+    accepted = set(re.search(r"CAUSES = \(([^)]*)\)", WRITER.read_text()).group(1).replace('"', "").replace(" ", "").split(","))
+    assert used and used <= accepted, used - accepted
+
+
 def test_writer_rows_and_nulls_not_zeros(tmp_path):
     log = tmp_path / "l.jsonl"
     assert write(log, "change", "--issue", "7", "--event", "ready", "--ts", "2026-11-01T10:00:00Z").returncode == 0

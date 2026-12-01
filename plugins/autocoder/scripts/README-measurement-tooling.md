@@ -98,7 +98,8 @@ without the test prelude's private path once left fixture rows beside a real wee
 
 `CAUSE` (required with `--event returned` and with a non-green verdict): `defect` (the change
 itself was wrong, the only useful rejection), `conflict`, `stale-base`, `red-integration`,
-`infra`, `docs-resync`, `other`. `gate_s` defaults to the sum of the stages; `discarded_gate_s` is
+`infra`, `docs-resync`, `regen` (a train member the failed regeneration of the assembled tree was
+pinned on, #498), `other`. `gate_s` defaults to the sum of the stages; `discarded_gate_s` is
 the gate time spent on trees a later re-sync replaced, which is waste even when the batch ends
 green. A figure never measured is null, never 0. `--stage-load NAME=START:END` is the host's 1-minute
 load average when the stage started and ended (`-` for a side not read); the stage runner's

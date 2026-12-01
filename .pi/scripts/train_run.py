@@ -494,6 +494,7 @@ class Cycle:
         self.say = Reporter(rc, self.state, self.log)
         self.gates = 0
         self.seq = 0
+        self.regen_returned = []
         self.record = {}
         self.landed_total, self.returned_total = [], []
         self.repo_id = T.repo_id(rc.cfg)   # every ledger row names the repository (landing-timings.py --repo)
@@ -737,6 +738,14 @@ class Cycle:
         first = self.gate_set(members, first=True)
         if first == "red":
             self.bisect_or_attribute(members)
+        elif first == "regen-red":
+            # #498: the regeneration fails on the set but on no member alone, and names nobody: the members that
+            # only fail together are found by bisection, as a red gate's are.
+            live = [m for m in members if m["status"] != "returned"]
+            if self.budget():
+                self.bisect(live)
+        elif first == "returned":
+            self.log("the regeneration's culprits were returned and no member was left to gate")
         elif first == "infra":
             self.log("infrastructure red twice: the cycle ends, every member stays in the queue unfaulted")
         elif first == "flaky":
@@ -747,7 +756,7 @@ class Cycle:
             self.log("the assembled tree could not be regenerated: the cycle ends, nobody blamed")
         elif first == "empty":
             self.log("nothing to land: the gate's rebase dropped every commit as already upstream; every member is marked landed nothing, no bisection")
-        verdict = {"green": "green", "red": "red"}.get(first, first)
+        verdict = {"green": "green", "red": "red", "regen-red": "regen", "returned": "regen"}.get(first, first)
         self.first_verdict = verdict
         # #7130: the history keeps the verdict's own word (red-base, infra, regen, empty): only green and red move the limit.
         cur, nxt = self.state.record_batch(len(members), verdict)
@@ -902,7 +911,7 @@ class Cycle:
             ok, why = T.prepare_toolchain(self.cfg, scratch)
             if not ok:
                 self.log(f"regeneration attribution stopped: the scratch toolchain is not working ({why})")
-                return []
+                return None
             verdict, detail = T.merge_into(self.cfg, scratch, m["tip"], message=f"member #{m['issue']} alone", phase="attribute")
             if verdict != "clean":
                 self.log(f"regeneration attribution: #{m['issue']} does not merge alone ({verdict}: {detail[:120]}); not this failure's")
@@ -911,15 +920,33 @@ class Cycle:
             self.log(f"regeneration attribution: #{m['issue']} alone {'fails' if r.returncode else 'passes'} the regeneration")
             if r.returncode != 0:
                 failed.append(m)
-        return failed if len(failed) < len(members) else []
+        return failed
+
+    def _base_regenerates(self, hook, base):
+        """Whether the bare integration tip passes the regeneration (None: the scratch could not run it)."""
+        scratch = T.scratch_prepare(self.cfg, base)
+        ok, why = T.prepare_toolchain(self.cfg, scratch)
+        if not ok:
+            self.log(f"regeneration attribution stopped: the scratch toolchain is not working ({why})")
+            return None
+        return self._run_regenerate_hook(hook, scratch, base).returncode == 0
+
+    def _scratch_fault(self, code, tail):
+        """A regeneration the host stopped, not the tree: the hook could not run (126 not executable, 127 a
+        missing command), or its output matches the infrastructure pattern (a full disk, a lost network)."""
+        return code in (126, 127) or bool(re.compile(self.rc.infra_pattern, re.M).search(tail))
 
     def regenerate(self, scratch, base, assembled):
         """The project's regeneration on the ASSEMBLED tree, committed, so the tree the gate records is the
-        tree it publishes. A failure names the members whose diff touches the files its output names; when
-        it names nobody and the set has more than one member, each member is tried alone
-        (attribute_regeneration) and the members whose own tree fails are returned to their owners, so the
-        next cycle trains the rest. A failure no member's tree reproduces is the train's own (a FaultError):
-        the cycle ends, no member is blamed."""
+        tree it publishes. A failure the tree caused raises RegenRed with the members it is pinned on (#498):
+          1. the members whose diff touches the files its output names;
+          2. else, with more than one member, each member tried alone (attribute_regeneration): those whose
+             own tree fails;
+          3. else, with one member, that member when the bare integration tip regenerates cleanly;
+          4. else nobody: the failure needs members together, and the caller bisects.
+        gate_set returns the pinned members to their owners and re-assembles the rest at once. A failure the
+        tree did not cause (the hook cannot run, an infrastructure error, every member failing alone, the
+        bare tip failing too) is the train's own (a FaultError): the cycle ends, no member is blamed."""
         hook = self.rc.hooks.get("regenerate")
         if not hook:
             return
@@ -927,15 +954,25 @@ class Cycle:
         if r.returncode != 0:
             tail = (r.stdout + r.stderr).strip()
             last = tail.splitlines()[-1][:200] if tail else "(no output)"
+            failed = f"regeneration failed (exit {r.returncode}): {last}"
+            if self._scratch_fault(r.returncode, tail):
+                raise FaultError(f"{failed}; the hook could not run on this host, so no member is blamed")
             blamed = self.named_members(base, assembled, tail)
-            if not blamed and len(assembled) > 1:
+            if blamed:
+                raise RegenRed(r.returncode, last, tail, blamed, "named")
+            if len(assembled) > 1:
                 alone = self.attribute_regeneration(hook, scratch, base, assembled)
-                if alone:
-                    for m in alone:
-                        self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {r.returncode}: {last}), and it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)", cause="regenerate", log_path=None)
-                    raise FaultError(f"regeneration failed (exit {r.returncode}): {last}; it fails alone for {', '.join('#' + m['issue'] for m in alone)}, returned to their owners; the next cycle trains the rest")
-            raise FaultError(f"regeneration failed (exit {r.returncode}): {last}"
-                             + (f"; members whose diff touches the files it names: {', '.join('#' + m['issue'] for m in blamed)}" if blamed else ""))
+                if alone is None:
+                    raise FaultError(f"{failed}; attribution could not run")
+                if len(alone) == len(assembled):
+                    raise FaultError(f"{failed}; every member fails it alone, so the regeneration itself is broken")
+                raise RegenRed(r.returncode, last, tail, alone, "alone" if alone else "together")
+            clean = self._base_regenerates(hook, base)
+            if clean is None:
+                raise FaultError(f"{failed}; attribution could not run")
+            if not clean:
+                raise FaultError(f"{failed}; `{self.cfg.ref}` alone fails it too, so no member is blamed")
+            raise RegenRed(r.returncode, last, tail, list(assembled), "alone")
         if T.git(scratch, "status", "--porcelain").stdout.strip():
             T.git(scratch, "add", "-A", check=True)
             T.git(scratch, *IDENT, "commit", "-q", "-m", "regenerate on the assembled tree", check=True)
@@ -999,14 +1036,39 @@ class Cycle:
         return "red", first[:300] or f"gate exited {rc_code} with no ::error:: line"
 
     def gate_set(self, members, first=False):
-        """Assemble and gate one set. Lands it on green. Returns 'green', 'red', 'infra', 'flaky', 'red-base', 'regen' or 'empty'
-        (nothing to land: the members are marked landed nothing and dropped at their tips)."""
+        """Assemble and gate one set. Lands it on green. Returns 'green', 'red', 'infra', 'flaky', 'red-base', 'regen',
+        'regen-red' (the regeneration failed on the set and nobody is pinned: bisect it like a red), 'returned' (the
+        regeneration's culprits were returned and nobody was left to gate) or 'empty' (nothing to land: the members
+        are marked landed nothing and dropped at their tips). `self.regen_returned` lists the members this call
+        returned for the regeneration, so a bisection does not infer the other half red when the culprit was here."""
         infra_left = self.rc.infra_regates
         flaky_left = self.rc.flaky_regates
+        self.regen_returned = []
         while True:
             t_asm = time.time()
             try:
                 train, sha, assembled, _ = self.assemble(members)
+            except RegenRed as e:
+                live = [m for m in members if m["status"] != "returned"]
+                log = self.keep_regen_log(e)
+                if not e.blamed:
+                    self.record["lastRed"] = {"train": None, "line": str(e), "log": str(log)}
+                    self.log(f"{e}; it names no member and no member fails it alone: bisecting "
+                             f"{' '.join('#' + m['issue'] for m in live)}")
+                    return "regen-red"
+                for m in e.blamed:
+                    pinned = ("its diff touches the files the failure names" if e.how == "named" else
+                              f"it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)")
+                    self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {e.code}: {e.last}), and {pinned}.",
+                                          cause="regen", log_path=log,
+                                          detail=f"The regeneration's output ends:\n\n```\n{_tail(e.tail)}\n```\n")
+                self.regen_returned += e.blamed
+                members = [m for m in live if m not in e.blamed]
+                self.log(f"returned {' '.join('#' + m['issue'] for m in e.blamed)} for the regeneration ({e.how}); "
+                         f"re-assembling the remaining {len(members)} at once")
+                if not members:
+                    return "returned"
+                continue
             except FaultError as e:
                 self.log(f"planner/scratch fault, nobody is blamed: {e}")
                 self.say.report(f"train not gated: {e}")
@@ -1102,6 +1164,14 @@ class Cycle:
                         f"every member marked landed nothing and dropped at its tip; no bisection.")
         self.log(f"{train}: nothing to land; {len(members)} member(s) marked landed nothing, no bisection")
         self.drain_lane()
+
+    def keep_regen_log(self, e):
+        """The failed regeneration's output, kept where a red gate's log is kept."""
+        self.seq += 1
+        dest = self.rc.cfg.state_dir / "logs" / f"regen-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{self.seq}.log"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(e.tail + "\n")
+        return dest
 
     def keep_log(self, log_path, train):
         dest = self.rc.cfg.state_dir / "logs" / f"{train.replace('/', '-')}.red.log"
@@ -1199,8 +1269,11 @@ class Cycle:
             rest = [m for m in members if m not in named]
             self.log(f"returned {', '.join('#' + m['issue'] + ' (' + why[m['issue']] + ')' for m in named)}; re-gating the remaining {len(rest)} as a new set")
             if rest and self.budget():
-                if self.gate_set(rest) == "red":
+                v = self.gate_set(rest)
+                if v == "red":
                     self.bisect_or_attribute(rest)
+                elif v == "regen-red":
+                    self.bisect([m for m in rest if m["status"] != "returned"])
             return
         self.bisect(members)
 
@@ -1222,13 +1295,20 @@ class Cycle:
         if not self.budget():
             return
         va = self.gate_set(a)
-        if va in ("green", "empty"):
+        red = ("red", "regen-red")   # a regeneration that fails on a set and pins nobody is bisected like a red (#498)
+        if va in ("green", "empty") and not self.regen_returned:
             self.bisect(b)          # b is red by inference (an empty half carried none of the set's change)
-        elif va == "red":
+        elif va in red:
             self.bisect(a)
             if self.budget():
                 vb = self.gate_set(b)
-                if vb == "red":
+                if vb in red:
+                    self.bisect(b)
+        elif va in ("green", "empty", "returned"):
+            # The regeneration's culprit was in a and has been returned, so b is not red by inference: gate it.
+            if self.budget():
+                vb = self.gate_set(b)
+                if vb in red:
                     self.bisect(b)
         # infra / flaky / regen: the cycle ends with everything undecided left in the queue
 
@@ -1317,7 +1397,8 @@ class Cycle:
         if cur and not kept:
             T.git(c.repo, "push", "-q", c.remote, "--delete", m["branch"], f"--force-with-lease=refs/heads/{m['branch']}:{cur}")
 
-    def _return_to_owner(self, m, why, cause, log_path, drop=True):
+    def _return_to_owner(self, m, why, cause, log_path, drop=True, detail=""):
+        """<why> is one line (it is the drop record's reason); <detail>, when given, is told to the owner only."""
         self._set_status([m], "returned", why[:200])
         self.returned_total.append(m["issue"])
         if drop:
@@ -1329,12 +1410,26 @@ class Cycle:
         then = (f" Reproduce on the branch merged with `{self.cfg.ref}`, fix, push with lease, post READY; the next train takes it at its new tip." if drop else
                 " Named by the path scan only, so it is not dropped at this tip: the next train offers it once more as it is. If the "
                 "failure is this branch's, fix, push with lease and post READY; a second path-scan return at this tip drops it.")
-        self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep}{then}")
+        self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep}{then}" + (f"\n\n{detail}" if detail else ""))
         self.log(f"returned #{m['issue']} ({m['branch']} @ {m['tip'][:10]}): {why[:160]}")
 
 
 class FaultError(Exception):
     """The train's own machinery failed (scratch, toolchain, regeneration, push): no member is to blame."""
+
+
+def _tail(text, lines=15, width=300):
+    """The last lines of a hook's output, each cut to <width>, for a comment."""
+    return "\n".join(ln[:width] for ln in text.splitlines()[-lines:]) or "(no output)"
+
+
+class RegenRed(Exception):
+    """The regeneration failed on the assembled tree, and the tree caused it (#498). `blamed` is the members it
+    is pinned on (`how`: named | alone), or empty (`together`: it needs members together, so bisect)."""
+
+    def __init__(self, code, last, tail, blamed, how):
+        super().__init__(f"regeneration failed (exit {code}): {last}")
+        self.code, self.last, self.tail, self.blamed, self.how = code, last, tail, blamed, how
 
 
 # ── the daemon: launch a cycle whenever the queue has a launchable item ──────────────────
