@@ -261,10 +261,10 @@ echo "🔍 Running vulnerability scan..."
 dotnet list package --vulnerable --include-transitive | tee $CURRENT
 
 # Count vulnerabilities
-CRITICAL=$(grep -c "Critical" "$CURRENT"); CRITICAL=${CRITICAL:-0}
-HIGH=$(grep -c "High" "$CURRENT"); HIGH=${HIGH:-0}
-MEDIUM=$(grep -c "Moderate" "$CURRENT"); MEDIUM=${MEDIUM:-0}
-LOW=$(grep -c "Low" "$CURRENT"); LOW=${LOW:-0}
+CRITICAL=$(grep -c "Critical" "$CURRENT" || true); CRITICAL=${CRITICAL:-0}
+HIGH=$(grep -c "High" "$CURRENT" || true); HIGH=${HIGH:-0}
+MEDIUM=$(grep -c "Moderate" "$CURRENT" || true); MEDIUM=${MEDIUM:-0}
+LOW=$(grep -c "Low" "$CURRENT" || true); LOW=${LOW:-0}
 
 # Calculate score
 PENALTY=$((CRITICAL * 10 + HIGH * 5 + MEDIUM * 2 + LOW / 2))
@@ -306,8 +306,8 @@ case $MODE in
     if [ -f $BASELINE ]; then
       echo "📈 Comparing to baseline..."
       diff $BASELINE $CURRENT > security-diff.txt || true
-      NEW=$(diff "$BASELINE" "$CURRENT" | grep -c ">"); NEW=${NEW:-0}
-      FIXED=$(diff "$BASELINE" "$CURRENT" | grep -c "<"); FIXED=${FIXED:-0}
+      NEW=$(diff "$BASELINE" "$CURRENT" | grep -c ">" || true); NEW=${NEW:-0}
+      FIXED=$(diff "$BASELINE" "$CURRENT" | grep -c "<" || true); FIXED=${FIXED:-0}
       echo "  New vulnerabilities: $NEW"
       echo "  Fixed vulnerabilities: $FIXED"
     fi

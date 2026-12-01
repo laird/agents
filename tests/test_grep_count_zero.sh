@@ -14,7 +14,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 d="$TMP/sec"; mkdir -p "$d/bin"
 printf 'nothing vulnerable\n' > "$d/current.txt"; cp "$d/current.txt" "$d/baseline.txt"
-printf '#!/bin/bash\necho "unrelated: 1 windows"\n' > "$d/bin/tmux"; chmod +x "$d/bin/tmux"
+printf '#!/bin/bash\necho "no server running" >&2; exit 1\n' > "$d/bin/tmux"; chmod +x "$d/bin/tmux"
 
 for copy in plugins/modernize/protocols/security-scanning-protocol.md .agent/protocols/security-scanning-protocol.md \
             plugins/autocoder/commands/autocoder-help.md .agent/workflows/autocoder-help.md; do
@@ -25,7 +25,10 @@ for copy in plugins/modernize/protocols/security-scanning-protocol.md .agent/pro
   fi
   lines=$(grep -E '^[[:space:]]*[A-Z_]+=\$\(.*grep -c ' "$ROOT/$copy" | sed 's/^[[:space:]]*//')
   [ -n "$lines" ] || { bad "$copy: no count lines found"; continue; }
+  # Under set -e (the security protocol's block sets it), and with tmux failing (no server): a zero
+  # count must neither abort the block nor print 0 twice.
   out=$(cd "$d" && PATH="$d/bin:$PATH" CURRENT="$d/current.txt" BASELINE="$d/baseline.txt" bash -c "
+    set -e
     $lines
     for v in CRITICAL HIGH MEDIUM LOW NEW FIXED ACTIVE_SESSIONS; do
       [ -n \"\${!v+x}\" ] && printf '%s=[%s]\n' \"\$v\" \"\${!v}\"

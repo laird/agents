@@ -24,7 +24,7 @@ HAS_CMUX=$(command -v cmux &>/dev/null && echo yes || echo no)
 ALIASES_INSTALLED=$(grep -l "startclt\|startct\|startgt\|startdt" ~/.zshrc ~/.bashrc ~/.profile 2>/dev/null | head -1)
 
 # Active sessions
-ACTIVE_SESSIONS=$(tmux list-sessions 2>/dev/null | grep -c "fix-loop\|claude-\|codex-\|gemini-\|droid-"); ACTIVE_SESSIONS=${ACTIVE_SESSIONS:-0}
+ACTIVE_SESSIONS=$(tmux list-sessions 2>/dev/null | grep -c "fix-loop\|claude-\|codex-\|gemini-\|droid-" || true); ACTIVE_SESSIONS=${ACTIVE_SESSIONS:-0}
 
 echo "Issue backend:  $ISSUE_SOURCE"
 echo "Agents:         $(echo claude=$HAS_CLAUDE codex=$HAS_CODEX gemini=$HAS_GEMINI droid=$HAS_DROID)"
