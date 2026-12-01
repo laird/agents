@@ -21,7 +21,7 @@ HAS_TMUX=$(command -v tmux &>/dev/null && echo yes || echo no)
 HAS_CMUX=$(command -v cmux &>/dev/null && echo yes || echo no)
 
 # Active sessions
-ACTIVE_SESSIONS=$(tmux list-sessions 2>/dev/null | grep -c "fix-loop\|claude-\|codex-\|gemini-\|droid-" || echo 0)
+ACTIVE_SESSIONS=$(tmux list-sessions 2>/dev/null | grep -c "fix-loop\|claude-\|codex-\|gemini-\|droid-"); ACTIVE_SESSIONS=${ACTIVE_SESSIONS:-0}
 
 echo "Issue backend:  $ISSUE_SOURCE"
 echo "Agents:         $(echo claude=$HAS_CLAUDE codex=$HAS_CODEX gemini=$HAS_GEMINI droid=$HAS_DROID)"
