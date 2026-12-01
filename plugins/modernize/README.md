@@ -271,7 +271,7 @@ Modernize runs on autocoder's mechanisms when the **autocoder** plugin is instal
 - **Specialist per phase.** The plan's `Lead:` becomes an `Agent:` line, and the `/fix` worker dispatches `modernize:<role>` for the phase.
 - **Quality gates are acceptance criteria.** Each phase's exit criteria go into its issue. Every phase lands through the same pre-landing review, merge gate and spot-check as any other issue, and a red tree is bounced back to its worker.
 - **Security first.** Phase 1 issues get the `security` label and Phase 3 issues get `dependencies`, so the claim order takes them ahead of feature work. Phases 0-1 are `P1`, the rest `P2`.
-- **No dispatcher of its own.** Workers running the fix loop claim the phases. `/monitor-workers` watches the swarm, and `dispatch-issue.sh` hands a phase to a chosen worker.
+- **No dispatcher of its own.** Workers running the fix loop claim the phases. `/monitor-workers` watches the swarm and restarts stalled workers, and `dispatch-issue.sh` hands a phase to a chosen worker.
 
 A re-run files nothing twice: a phase that already has an issue, open or closed, is reported as `existing`.
 
@@ -281,15 +281,15 @@ A re-run files nothing twice: a phase that already has an issue, open or closed,
 /install
 
 # 2. Start a swarm from your terminal (workers run the fix loop)
-startt 3          # or: startc 3 for cmux
+startclt 3        # or: startclc 3 for cmux
 
 # 3. In the manager session
 /assess           # Evaluate viability
-/plan             # Write PLAN.md (### Phase <N> headings, Depends on / Lead lines, exit criteria)
+/plan             # Write PLAN.md (## Phase Breakdown: ### Phase <N> headings, Depends on / Lead lines, #### Exit criteria)
 /modernize        # Files the phases as issues, then stops; the swarm works them
 
 # 4. While the phases run
-/monitor-workers  # Watch progress, reclaim stalled claims
+/monitor-workers  # Watch progress, restart stalled workers, dispatch idle ones
 /review-blocked   # Answer what workers escalate
 
 # 5. When every phase issue is closed
