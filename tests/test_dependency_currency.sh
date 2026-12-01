@@ -302,6 +302,15 @@ EOF2
 run "$P6b" "$TMP/out6k" "$TMP/err6k"
 if ! grep -q 'LATESECRET' "$TMP/err6k"; then ok "a credential beyond 200 characters never leaks"; else bad "late credential: $(cat "$TMP/err6k")"; fi
 
+LONGPW=$(printf 'P%.0s' $(seq 1 5000))
+cat > "$STUBS/npm" <<EOF2
+#!$(command -v bash)
+echo "short https://ci:${LONGPW}@reg.example.invalid/x" >&2; exit 1
+EOF2
+run "$P6b" "$TMP/out6m" "$TMP/err6m"
+if grep -q 'skip npm: short https://\*\*\*@' "$TMP/err6m" && ! grep -q 'PPPP' "$TMP/err6m"; then
+  ok "a credential longer than the raw cap is still masked"; else bad "long credential: $(head -c 300 "$TMP/err6m")"; fi
+
 # NUL-only output is not empty: it reaches the parser and is a skip
 printf '\0\0\0\0' > "$TMP/nul"; stub npm 0 "$TMP/nul"
 run "$P6b" "$TMP/out6l" "$TMP/err6l"
