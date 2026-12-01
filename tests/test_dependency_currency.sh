@@ -262,6 +262,27 @@ if grep -q '^autocoder-security: skip npm: tool error: ECONNREFUSED' "$TMP/err6c
   ok "npm error object is reported as a skip"; else bad "npm error object: $(cat "$TMP/err6c")"; fi
 eq "npm error object: no findings" "" "$(cat "$TMP/out6c")"
 
+# whitespace-only output from a failing tool is no output, not a clean scan
+printf '  \n\n' > "$TMP/blank"; stub npm 1 "$TMP/blank"
+run "$P6b" "$TMP/out6g" "$TMP/err6g"
+if grep -q '^autocoder-security: skip npm: exited 1 with no output' "$TMP/err6g"; then
+  ok "whitespace-only output is a skip"; else bad "whitespace-only: $(cat "$TMP/err6g")"; fi
+
+# credentials in a tool's error text never reach the skip line
+cat > "$STUBS/npm" <<EOF2
+#!$(command -v bash)
+echo "request to https://ci-bot:s3cr3t-token@registry.example.invalid/x failed" >&2; exit 1
+EOF2
+chmod +x "$STUBS/npm"
+run "$P6b" "$TMP/out6h" "$TMP/err6h"
+if grep -q 'https://\*\*\*@registry.example.invalid' "$TMP/err6h" && ! grep -q 's3cr3t' "$TMP/err6h"; then
+  ok "credentials in stderr are masked"; else bad "credentials: $(cat "$TMP/err6h")"; fi
+echo '{"error":{"code":"E401","summary":"auth failed for https://u:tok@registry.example.invalid"}}' > "$TMP/npmauth.json"
+stub npm 1 "$TMP/npmauth.json"
+run "$P6b" "$TMP/out6i" "$TMP/err6i"
+if grep -q 'E401' "$TMP/err6i" && ! grep -q 'u:tok' "$TMP/err6i"; then
+  ok "credentials in an npm error summary are masked"; else bad "summary credentials: $(cat "$TMP/err6i")"; fi
+
 # a dependency literally named "error" is data, not npm's failure object
 echo '{"error":{"current":"1.0.0","wanted":"1.0.1","latest":"1.0.1","location":"node_modules/error"}}' > "$TMP/errdep.json"
 stub npm 1 "$TMP/errdep.json"

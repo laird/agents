@@ -43,7 +43,13 @@ while [ $# -gt 0 ]; do
 done
 cd "$DIR" 2>/dev/null || { echo "dependency-currency.sh: no such directory: $DIR" >&2; exit 2; }
 
-skip() { echo "autocoder-security: skip $1: $2" >&2; }
+# A tool's own error text can name a registry URL with credentials in it
+# (https://user:token@host), so every reason is masked the way security-scan.sh does.
+skip() {
+  local why
+  why=$(printf '%s' "$2" | sed -E 's#://[^/@[:space:]]*@#://***@#g')
+  echo "autocoder-security: skip $1: ${why:0:200}" >&2
+}
 have() { command -v "$1" >/dev/null 2>&1; }
 
 if ! have python3; then
@@ -161,7 +167,7 @@ run_tool() {
   [ "${1:-}" = "--" ] && { shift; extra=("$@"); }
   local out="$TMP/$source.out" err="$TMP/$source.err" rc
   "${cmd[@]}" > "$out" 2> "$err" < /dev/null; rc=$?
-  if [ ! -s "$out" ]; then
+  if ! [[ "$(< "$out")" =~ [^[:space:]] ]]; then   # empty or whitespace only
     if [ -s "$err" ]; then
       skip "$source" "$(head -c 200 "$err" | tr '\n' ' ')"
     elif [ "$rc" -ne 0 ]; then
