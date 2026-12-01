@@ -173,9 +173,10 @@ echo ""
 RETRO_ISSUES=""
 RETRO_HISTORY=""
 if [ -n "$RETRO_LABEL" ]; then
-  RETRO_ISSUES=$(bash "${SCRIPT_DIR}/retro-scope.sh" issues --label "$RETRO_LABEL" | tr '\n' ' ') \
+  # Capture first, then reshape: a pipe would hide the script's exit status.
+  RETRO_ISSUES=$(bash "${SCRIPT_DIR}/retro-scope.sh" issues --label "$RETRO_LABEL") \
     || { echo "❌ Could not list the issues labelled '$RETRO_LABEL'; no scoped retro."; exit 1; }
-  RETRO_HISTORY=$(mktemp "${TMPDIR:-/tmp}/retro-history.XXXXXX")
+  RETRO_ISSUES=$(printf '%s' "$RETRO_ISSUES" | tr '\n' ' ')
   echo "Scoped to label '$RETRO_LABEL': $(wc -w <<<"$RETRO_ISSUES" | tr -d ' ') issue(s)"
   echo ""
 fi
@@ -189,6 +190,7 @@ For file backend:
 ```bash
 if [ -f "HISTORY.md" ] && [ -n "$RETRO_LABEL" ]; then
   # Only the entries naming a labelled issue (#492); later steps read this copy.
+  RETRO_HISTORY=$(mktemp "${TMPDIR:-/tmp}/retro-history.XXXXXX")
   bash "${SCRIPT_DIR}/retro-scope.sh" history --issues "$RETRO_ISSUES" HISTORY.md > "$RETRO_HISTORY"
   HISTORY_ENTRIES=$(grep -c "^## " "$RETRO_HISTORY" 2>/dev/null || echo "0")
   echo "📖 Found $HISTORY_ENTRIES history entries for label '$RETRO_LABEL' in HISTORY.md"

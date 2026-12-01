@@ -129,7 +129,9 @@ for line in sys.stdin:
         ev = json.loads(line)
     except ValueError:
         continue
-    if not isinstance(ev, dict) or ev.get("issue") not in keep or isinstance(ev.get("issue"), bool):
+    iss = ev.get("issue") if isinstance(ev, dict) else None
+    # Only an integer issue can match; a list, object or bool here is never one of ours.
+    if not isinstance(iss, int) or isinstance(iss, bool) or iss not in keep:
         continue
     if repo and ev.get("repo") != repo:
         continue

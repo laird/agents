@@ -130,6 +130,9 @@ OUT=$(cd "$REPO" && bash "$SCRIPTS/retro-scope.sh" events --issues "1 2 4" --any
 check "events --any-repo keeps another repo's line for the same issue" "$OUT" "2"
 OUT=$(cd "$REPO" && bash "$SCRIPTS/retro-scope.sh" events --issues "1 2 4" < "$ME" | jq -r .issue)
 check "events from stdin (merge-events)" "$OUT" "2"
+OUT=$(printf '{"repo":"%s","issue":[1],"event":"x"}\n{"repo":"%s","issue":{},"event":"y"}\n{"repo":"%s","issue":"1","event":"z"}\n{"repo":"%s","issue":1,"event":"ok"}\n' "$RID" "$RID" "$RID" "$RID" \
+  | bash "$SCRIPTS/retro-scope.sh" events --issues 1 --repo "$RID" 2>&1 | jq -r .event 2>&1)
+check "events: a list, object or string issue is skipped, not a crash" "$OUT" "ok"
 
 # ── revert-rate.sh --issues ─────────────────────────────────────────────────
 c() { (cd "$REPO" && echo "$RANDOM$RANDOM" >> f && git add f && git commit -q "$@"); }
@@ -183,6 +186,18 @@ has   "retro --label: history stats from the scoped history" "$SCOPED" "History 
 has   "retro --label: issue events of the labelled issues" "$SCOPED" "1 claim"
 has   "retro --label: merge events of the labelled issues" "$SCOPED" "1 attempt landed"
 hasnt "retro --label: no unlabelled merge events" "$SCOPED" "attempt conflict"
+
+# A tracker that cannot list the label stops the scoped retro; it must not report 0 issues.
+if [ "$(id -u)" -ne 0 ]; then
+  chmod 000 "$ISSUES_DIR/open/003.md"
+  FAILED=$(cd "$REPO" && bash "$TMP/claude.sh" --label modernize 2>&1); RC=$?
+  chmod 644 "$ISSUES_DIR/open/003.md"
+  check "retro --label with an unreadable tracker exits 1" "$RC" "1"
+  has   "retro --label with an unreadable tracker says it could not list" "$FAILED" "Could not list the issues labelled 'modernize'"
+  hasnt "retro --label with an unreadable tracker does not carry on with 0 issues" "$FAILED" "Scoped to label"
+else
+  echo "SKIP: unreadable-tracker case needs a non-root user"
+fi
 
 # Without --label the command must not call retro-scope.sh at all: give it a scripts
 # directory whose retro-scope.sh is a tripwire.
