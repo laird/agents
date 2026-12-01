@@ -287,8 +287,8 @@ cat > scripts/append-to-history.sh << 'EOF'
 #!/bin/bash
 # append-to-history.sh - Universal history logging
 #
-# SYNC NOTE: This inline copy must match plugins/modernize/scripts/append-to-history.sh
-# and scripts/append-to-history.sh (canonical source). When either changes, update here.
+# A standalone copy for projects run without autocoder. With autocoder installed, use
+# its append-to-history.sh --backend auto instead (scripts/append-to-history.sh is the source).
 
 HISTORY_FILE="docs/HISTORY.md"
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')

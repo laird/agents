@@ -354,7 +354,7 @@ Based on evaluation, **Option 3** appears most favorable:
 3. Document decision rationale
 4. List positive and negative consequences
 5. Add implementation plan outline
-6. **Log to HISTORY.md** via `append-to-history.sh`
+6. **Log to HISTORY.md** via autocoder's `append-to-history.sh --backend auto`. `$AUTOCODER_SCRIPTS` is autocoder's scripts directory, which `/modernize` locates; without autocoder, use the project's `./scripts/append-to-history.sh`
 7. Update ADR index (docs/ADR/README.md)
 
 **ADR Updates**:
@@ -403,7 +403,7 @@ Chosen option: "**Option 3: [Name]**", because:
 
 **HISTORY.md Entry** (MANDATORY):
 ```bash
-./scripts/append-to-history.sh \
+"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto \
   "Architecture: ADR #### [Decision Title] - Accepted" \
   "Decided on Option 3 ([Name]) after evaluating 4 alternatives. Evaluation matrix: Option 3 scored 4.5/5 (highest). Decision drivers: performance, maintainability, community support. Trade-offs: higher migration cost (12-16 hours) acceptable for long-term benefits. Implementation plan defined." \
   "Establish architectural direction for [problem area]. Ensure decision is well-researched (4 alternatives evaluated), documented (MADR 3.0.0 format), and justified (evaluation matrix with weighted scores). Provide clear implementation guidance." \
@@ -533,7 +533,7 @@ Rationale: [Explanation]
 
 **HISTORY.md Entry**:
 ```bash
-./scripts/append-to-history.sh \
+"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto \
   "Architecture: ADR #### Post-Implementation Review - Success" \
   "Reviewed ADR #### ([Decision Title]) 3 months post-implementation. Outcomes: Performance +18% (predicted +15-20% ✅), migration effort 14h (predicted 12-16h ✅), bug rate -40% (predicted -20% ✅ EXCEEDED), team satisfaction 8.5/10 (target >7/10 ✅). All success criteria met or exceeded. Unexpected benefits: [list]. Unexpected challenges: [list]. Would decide same again: YES." \
   "Validate architectural decision outcomes and learn from implementation experience. Ensure predictions were accurate and decision was sound. Inform future similar decisions." \
@@ -737,7 +737,7 @@ git add docs/ADR/ADR 0042 quick-decision.md
 git commit -m "docs: Complete ADR-0042 research and accept decision (Option 2 selected)"
 
 # Log to HISTORY.md
-./scripts/append-to-history.sh "Architecture: ADR-0042 Accepted" "..." "..." "..."
+"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Architecture: ADR-0042 Accepted" "..." "..." "..."
 ```
 
 ### Example 2: Complex Decision (2 Weeks + Implementation + Review)
@@ -765,7 +765,7 @@ git commit -m "docs: Complete ADR-0043 evaluation matrix (preliminary recommenda
 **Week 2 Day 3**: Decision approved
 ```bash
 git commit -m "docs: Accept ADR-0043 (Option 3 selected after 4-option evaluation)"
-./scripts/append-to-history.sh "Architecture: ADR-0043 Accepted" "..." "..." "..."
+"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Architecture: ADR-0043 Accepted" "..." "..." "..."
 ```
 
 **Week 3-4**: Implementation
@@ -776,7 +776,7 @@ git commit -m "docs: Update ADR-0043 with implementation notes (challenges encou
 **3 Months Later**: Post-implementation review
 ```bash
 git commit -m "docs: Add ADR-0043 post-implementation review (successful, all criteria met)"
-./scripts/append-to-history.sh "Architecture: ADR-0043 Review - Success" "..." "..." "..."
+"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Architecture: ADR-0043 Review - Success" "..." "..." "..."
 ```
 
 ---

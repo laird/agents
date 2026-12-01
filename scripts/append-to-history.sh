@@ -4,7 +4,6 @@
 #
 # SYNC NOTE: This file is the canonical source. Keep all copies in sync:
 #   plugins/autocoder/scripts/append-to-history.sh
-#   plugins/modernize/scripts/append-to-history.sh
 #   .agent/scripts/append-to-history.sh
 #   plugins/modernize/protocols/protocols-overview.md (inline heredoc)
 # When updating this file, update ALL copies above.

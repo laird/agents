@@ -93,235 +93,112 @@ else
     USE_ASSESSMENT=false
 fi
 
-# Check for plan
-if [ -f "PLAN.md" ]; then
-    echo "✅ Found PLAN.md - will follow existing plan"
+# Check for plan. /modernize-plan writes PLAN.md; Antigravity's /plan writes
+# docs/modernization-plan.md. Use whichever exists.
+PLAN_FILE=""
+for p in PLAN.md docs/modernization-plan.md; do
+    if [ -f "$p" ]; then PLAN_FILE="$p"; break; fi
+done
+if [ -n "$PLAN_FILE" ]; then
+    echo "✅ Found $PLAN_FILE - will follow existing plan"
     USE_PLAN=true
 else
-    echo "⚠️  No PLAN.md - will create plan on-the-fly"
-    echo "   Recommend running /modernize-plan first for better accuracy"
+    echo "⚠️  No PLAN.md - recommend running /modernize-plan first"
     USE_PLAN=false
 fi
 
-# Detect autocoder plugin for parallel issue resolution
-AUTOCODER_AVAILABLE=false
-if claude plugins list 2>/dev/null | grep -q "autocoder"; then
-    AUTOCODER_AVAILABLE=true
-    echo "✅ Autocoder plugin detected"
+# Locate autocoder's scripts. Found: a tracked run (see "Tracked Run" below).
+# Not found: the single-session fallback.
+AUTOCODER_SCRIPTS=$(
+  for d in "$(pwd)/.agent/scripts" \
+           "$(pwd)/plugins/autocoder/scripts" \
+           "$(pwd)/.claude-plugin/plugins/autocoder/scripts"; do
+    if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"; exit 0; fi
+  done
+  # The installed plugin. Only <ver>/scripts is a complete tree; rank by the <ver>
+  # directory alone, so the marketplace name does not decide.
+  find "$HOME/.claude/plugins/cache" -type d -name "scripts" -path "*/autocoder/*" -not -path "*/skills/*" 2>/dev/null \
+    | while read -r d; do if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"; fi; done \
+    | awk -F/ '{print $(NF-1) "\t" $0}' | sort -V -t$'\t' -k1,1 | tail -1 | cut -f2-
+)
+if [ -n "$AUTOCODER_SCRIPTS" ] && [ -f "$AUTOCODER_SCRIPTS/issue-fns.sh" ]; then
+    MODE=tracked
+    echo "✅ Autocoder found ($AUTOCODER_SCRIPTS): the plan's phases will be filed as tracked issues"
 else
-    echo "ℹ️  Autocoder plugin not installed — using direct fix-and-retest cycles"
-    echo "   Tip: Install autocoder (/plugin install autocoder) to enable parallel"
-    echo "   issue resolution via GitHub issues and worker agents"
-fi
-
-# Detect swarm environment (tmux/cmux/plain)
-SWARM_ENV="none"
-WORKER_COUNT=0
-if [ "$AUTOCODER_AVAILABLE" = true ]; then
-    if [ -n "$TMUX" ]; then
-        SWARM_ENV="tmux"
-        SESSION_NAME=$(tmux display-message -p '#{session_name}' 2>/dev/null)
-        WORKER_COUNT=$(tmux list-panes -t "$SESSION_NAME:0" -F '#{pane_index}' 2>/dev/null | wc -l | tr -d ' ')
-        echo "✅ tmux swarm detected (session: $SESSION_NAME, $WORKER_COUNT worker panes)"
-        echo "   Test failures will be filed as GitHub issues and resolved by workers in parallel"
-    elif cmux list-workspaces 2>/dev/null | grep -q "wt"; then
-        SWARM_ENV="cmux"
-        WORKER_COUNT=$(cmux list-workspaces 2>/dev/null | grep "wt" | wc -l | tr -d ' ')
-        echo "✅ cmux swarm detected ($WORKER_COUNT worker workspaces)"
-        echo "   Test failures will be filed as GitHub issues and resolved by workers in parallel"
-    else
-        echo "⚠️  Autocoder available but no swarm detected"
-        echo "   Recommend: exit, run 'startt 3' (or 'startc 3'), then /modernize in the manager session"
-        echo "   Continuing in single-agent mode — issues will be created, but you'll need workers to fix them"
-    fi
-fi
-
-# Ensure gh is authenticated as the correct user for this repo
-REPO_OWNER=$(gh repo view --json owner --jq '.owner.login' 2>/dev/null || echo "")
-if [ -n "$REPO_OWNER" ]; then
-    CURRENT_GH_USER=$(gh api user --jq '.login' 2>/dev/null || echo "")
-    if [ -n "$CURRENT_GH_USER" ] && [ "$CURRENT_GH_USER" != "$REPO_OWNER" ]; then
-        echo "🔄 Switching gh identity to match repo owner ($REPO_OWNER)..."
-        gh auth switch --user "$REPO_OWNER" 2>/dev/null || echo "⚠️  Could not switch to $REPO_OWNER"
-    fi
+    MODE=single-session
+    echo "ℹ️  Autocoder not found: running the single-session protocol in this session"
+    echo "   For a tracked, parallel run: install autocoder (/plugin install autocoder),"
+    echo "   set an issue source (/set-issue-source), then run /modernize again"
 fi
 ```
 
 **Recommendation Workflow**:
 
 **With autocoder installed (recommended)**:
-1. **Best**: Start swarm (`startt 3`), then in manager: `/assess` → `/plan` → `/modernize`
-2. **Good**: Start swarm, then `/modernize` (creates assessment/plan inline)
+1. **Best**: `/modernize-assess` → `/modernize-plan` → `/modernize` in the manager session, with a fix-loop swarm running
+2. **Good**: `/modernize-plan` → `/modernize`
 
 **Without autocoder**:
-1. **Best**: `/assess` → `/plan` → `/modernize`
-2. **Good**: `/plan` → `/modernize`
+1. **Best**: `/modernize-assess` → `/modernize-plan` → `/modernize`
+2. **Good**: `/modernize-plan` → `/modernize`
 3. **Acceptable**: `/modernize` (creates minimal assessment/plan inline)
 
 ---
 
-## Autocoder Integration (when both plugins installed)
+## Tracked Run (when autocoder is installed)
 
-When the autocoder plugin is detected, modernize changes how it handles test failures during phases. Instead of direct fix-and-retest cycles, it creates GitHub issues and lets autocoder workers resolve them in parallel.
+With autocoder present (`MODE=tracked`), `/modernize` does not run the phases itself. It files each phase of the plan as a tracked issue, then stops. The fix-loop swarm does the work: workers claim the phase issues in dependency order through `/fix`, and every phase lands through the same pre-landing review, merge gate and spot-check as any other issue. Modernize runs no dispatcher and no polling loop of its own.
 
-### How It Works
+**Step 1: Make sure there is a plan.** With no `PLAN_FILE`, run `/modernize-plan` first and stop here. The filer reads the plan's `## Phase Breakdown` block: one `### Phase <N>: <Name>` heading per phase, optional `Depends on: Phase <M>` and `Lead: <role>` lines, and a `#### Exit criteria` list.
 
-When a phase's quality gate fails due to test failures:
-
-**Step 1: Analyze and group failures**
+**Step 2: Preview, then file the phases.**
 
 ```bash
-# Run tests and capture output
-$TEST_COMMAND 2>&1 | tee /tmp/modernize-test-results.txt
+# What would be filed. Reads the plan only; touches no tracker.
+"$AUTOCODER_SCRIPTS/modernize-file-plan.sh" --plan "$PLAN_FILE" --dry-run
 
-# If tests fail, analyze and group by root cause
-if [ $? -ne 0 ]; then
-  echo "❌ Phase $CURRENT_PHASE quality gate failed — test failures detected"
-
-  if [ "$AUTOCODER_AVAILABLE" = true ]; then
-    echo "📋 Grouping failures by root cause for GitHub issue creation..."
-    # Group failures by:
-    # - Same module/directory (tests in same path)
-    # - Same error pattern (similar error messages)
-    # - Same triggering change (API replacement, dependency update)
-  fi
-fi
+# File them. One line per phase: phase-<N><TAB><issue#><TAB>created|existing
+FILED=$("$AUTOCODER_SCRIPTS/modernize-file-plan.sh" --plan "$PLAN_FILE") || {
+    printf '%s\n' "$FILED"
+    echo "❌ Filing stopped (a plan that does not parse, or a tracker error)."
+    echo "   The issues already filed stand; fix the cause and run /modernize again."
+    exit 1
+}
+printf '%s\n' "$FILED"
 ```
 
-**Step 2: Create GitHub issues (one per root-cause group)**
+A re-run files nothing twice: each phase issue carries a key, and a phase that already has an issue, open or closed, is reported as `existing`. Editing the plan afterwards does not change issues already filed.
+
+**What each phase issue carries**:
+- `Depends on: #<n>` lines naming the issues of the phases it follows. A phase is not claimable until those are closed.
+- `Agent: <role>` (the plan's `Lead:`, default `migration-coordinator`). The `/fix` worker dispatches `modernize:<role>` for the phase when that agent is installed.
+- `## Acceptance Criteria`: the phase's exit criteria from the plan.
+- Labels: `modernize`; `P1` for Phases 0-1 and `P2` for the rest; `security` on Phase 1 and `dependencies` on Phase 3, so the claim order takes security and dependency work ahead of feature work.
+
+**Quality gates are acceptance criteria.** Write each phase's blocking gates (see [Quality Gates](#quality-gates-blocking-criteria)) into its `#### Exit criteria` list in the plan. The filer copies them into the issue, the worker must meet them before it lands the phase, and the merge gate runs the full test suite on the integrated tree before anything lands. A red tree is bounced back to the phase's worker.
+
+**Step 3: Log the hand-off and stop.**
 
 ```bash
-# Ensure 'modernize' label exists
-gh label create "modernize" --description "Created by /modernize for phase test failures" --color "0e8a16" 2>/dev/null || true
-
-# For each root-cause group, create an issue
-CREATED_ISSUES=""
-for group in $FAILURE_GROUPS; do
-  ISSUE_NUM=$(gh issue create \
-    --title "[modernize] Phase $CURRENT_PHASE: $GROUP_DESCRIPTION" \
-    --label "$PRIORITY_LABEL" \
-    --label "modernize" \
-    --body "## Modernize Phase $CURRENT_PHASE - $PHASE_NAME
-
-**Root Cause**: $GROUP_DESCRIPTION
-
-**Changed**: $WHAT_WAS_MODIFIED
-
-**Failing Tests** ($FAILURE_COUNT):
-$(for test in $GROUP_TESTS; do echo "- \`$test\` - $ERROR_SUMMARY"; done)
-
-**Context**: This issue was created by \`/modernize\` during Phase $CURRENT_PHASE ($PHASE_NAME).
-Fix the failing tests to unblock the modernization workflow.
-
-**Phase Quality Gate**: $QUALITY_GATE_DESCRIPTION" \
-    --json number --jq '.number')
-
-  CREATED_ISSUES="$CREATED_ISSUES $ISSUE_NUM"
-  echo "📝 Created issue #$ISSUE_NUM: $GROUP_DESCRIPTION ($PRIORITY_LABEL)"
-done
-
-# Log to HISTORY.md
-./scripts/append-to-history.sh \
-  "Phase $CURRENT_PHASE: Created $(echo $CREATED_ISSUES | wc -w) issues for test failures" \
-  "Test failures during $PHASE_NAME grouped by root cause" \
-  "Issues: $CREATED_ISSUES" \
-  "Waiting for autocoder workers to resolve"
+"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto \
+    "Modernize: phases of $PLAN_FILE filed as tracked issues" \
+    "Filed one issue per phase with modernize-file-plan.sh, chained by Depends on" \
+    "Phases run through the fix-loop swarm's review, merge gate and spot-check" \
+    "$(printf '%s\n' "$FILED" | tr '\t' ' ' | paste -sd ';' -)"
 ```
 
-**Step 3: Wait for resolution (adaptive coordination)**
+Then tell the user what happens next, and end the command:
+- Workers running the fix loop (`/fix-loop`, or `/loop` over `/gate` or `/dispatch`) claim the phase issues as their dependencies close.
+- `/monitor-workers` watches the swarm and reclaims stalled claims. `dispatch-issue.sh <issue> --worktree <name>` hands a phase to a chosen worker.
+- When every phase issue is closed, offer `/retro`.
 
-```bash
-echo "⏳ Waiting for workers to resolve issues: $CREATED_ISSUES"
+**Do not run the phases in this session.** The protocol below is the single-session fallback.
 
-while true; do
-  # Check GitHub — source of truth
-  OPEN_COUNT=0
-  for issue_num in $CREATED_ISSUES; do
-    STATE=$(gh issue view "$issue_num" --json state --jq '.state')
-    if [ "$STATE" = "OPEN" ]; then
-      OPEN_COUNT=$((OPEN_COUNT + 1))
+---
 
-      # Check if any worker has claimed it
-      HAS_WORKING=$(gh issue view "$issue_num" --json labels --jq '.labels[].name' | grep -c "working")
-      if [ "$HAS_WORKING" = "0" ]; then
-        # Issue unclaimed — try to dispatch a worker
-        IDLE_DISPATCHED=false
+## Single-Session Fallback (autocoder not installed)
 
-        # Idle detection is a DOUBLE SAMPLE, not a pattern match. The previous
-        # version grepped the last 15 lines for "❯|╰|\$|waiting|idle" and
-        # dispatched on a hit — but the agent TUI renders a bare `❯` input box
-        # while a turn is running, and `╰` is part of its border, so every
-        # busy worker matched. Two samples a few seconds apart settle it: a
-        # working agent's status line ticks a per-second elapsed timer, so its
-        # screen changes even when the command it is running prints nothing.
-        # The manager's own pane ($TMUX_PANE) is skipped — it shares the
-        # session with its workers, and dispatching to it types the command
-        # into the manager's own input box.
-        if [ "$SWARM_ENV" = "tmux" ]; then
-          for pane in $(tmux list-panes -t "$SESSION_NAME:0" -F '#{pane_index}' 2>/dev/null); do
-            TARGET="$SESSION_NAME:0.$pane"
-            [ "$(tmux display-message -p -t "$TARGET" '#{pane_id}' 2>/dev/null)" = "${TMUX_PANE:-}" ] && continue
-            S1=$(tmux capture-pane -t "$TARGET" -p 2>/dev/null | tail -40)
-            sleep 4
-            S2=$(tmux capture-pane -t "$TARGET" -p 2>/dev/null | tail -40)
-            [ "$S1" != "$S2" ] && continue                                   # output changed => busy
-            echo "$S2" | grep -qE '\([0-9]+m [0-9]+s|\([0-9]+s |esc to interrupt' && continue
-            echo "🚀 Dispatching idle worker (pane $pane) to issue #$issue_num"
-            tmux send-keys -t "$TARGET" "/autocoder:fix $issue_num" Enter
-            IDLE_DISPATCHED=true
-            break
-          done
-        elif [ "$SWARM_ENV" = "cmux" ]; then
-          for ws in $(cmux list-workspaces 2>/dev/null | grep "wt"); do
-            S1=$(cmux read-screen --workspace "$ws" --lines 40 2>/dev/null)
-            sleep 4
-            S2=$(cmux read-screen --workspace "$ws" --lines 40 2>/dev/null)
-            [ "$S1" != "$S2" ] && continue
-            echo "$S2" | grep -qE '\([0-9]+m [0-9]+s|\([0-9]+s |esc to interrupt' && continue
-            echo "🚀 Dispatching idle worker ($ws) to issue #$issue_num"
-            cmux send --workspace "$ws" "/autocoder:fix $issue_num"
-            cmux send-key --workspace "$ws" Enter
-            IDLE_DISPATCHED=true
-            break
-          done
-        fi
-
-        if [ "$IDLE_DISPATCHED" = false ]; then
-          # Check how long the issue has been open without a worker
-          CREATED_AT=$(gh issue view "$issue_num" --json createdAt --jq '.createdAt')
-          MINUTES_AGO=$(( ($(date +%s) - $(date -d "$CREATED_AT" +%s 2>/dev/null || date -j -f "%Y-%m-%dT%H:%M:%SZ" "$CREATED_AT" +%s 2>/dev/null)) / 60 ))
-          if [ "$MINUTES_AGO" -gt 30 ]; then
-            echo "⚠️  Issue #$issue_num has been open for ${MINUTES_AGO}m with no worker assigned"
-            echo "   Please check on your worker agents or assign manually"
-          fi
-        fi
-      fi
-    fi
-  done
-
-  if [ "$OPEN_COUNT" -eq 0 ]; then
-    echo "✅ All modernize issues resolved"
-    break
-  fi
-
-  echo "⏳ $OPEN_COUNT issue(s) still open — checking again in 3 minutes..."
-  sleep 180
-done
-
-# Re-run quality gate after all issues resolved
-echo "🔄 Re-running phase quality gate..."
-$TEST_COMMAND 2>&1 | tee /tmp/modernize-retest-results.txt
-if [ $? -eq 0 ]; then
-  echo "✅ Phase $CURRENT_PHASE quality gate passed"
-else
-  echo "❌ New test failures after fixes — creating additional issues..."
-  # Repeat the issue creation cycle (the agent should loop back)
-fi
-```
-
-### Without Autocoder (default behavior)
-
-When autocoder is NOT installed, the standard fix-and-retest cycle is used:
+Used only when `MODE=single-session`: the autocoder scripts (`issue-fns.sh`) could not be located. The Migration Coordinator runs Phases 0-7 below in this session with the specialist agents. When a phase's quality gate fails on tests, the fix-and-retest cycle applies:
 
 1. Tester Agent documents failures and categorizes by priority
 2. Coder Agent fixes issues directly
@@ -329,7 +206,9 @@ When autocoder is NOT installed, the standard fix-and-retest cycle is used:
 4. Repeat up to 3 iterations
 5. If still failing after 3 iterations: BLOCK progression, escalate
 
-No GitHub issues are created. No swarm coordination. All existing behavior is unchanged.
+No issues are filed.
+
+The phases, quality gates and coordination patterns below apply in both modes. In a tracked run they are what each phase's exit criteria and worker follow; in the fallback this session follows them directly.
 
 ---
 
@@ -605,25 +484,23 @@ ELSE:
 
 3. **Continuous Testing** (BLOCKING)
    - Run tests after each change
-   - **If autocoder available**: Create GitHub issues for failures grouped by root cause, wait for workers to resolve (see [Autocoder Integration](#autocoder-integration-when-both-plugins-installed))
-   - **If no autocoder**: Direct fix-and-retest cycles (Coder + Tester, max 3 iterations)
+   - **Tracked run**: the phase's worker fixes failures on its own branch; the merge gate re-runs the full suite before the phase lands (see [Tracked Run](#tracked-run-when-autocoder-is-installed))
+   - **Single-session fallback**: direct fix-and-retest cycles (Coder + Tester, max 3 iterations)
    - Maintain 100% pass rate
    - No progression until tests pass
 
 **Parallel Execution Strategy**:
 
-With autocoder swarm:
+Tracked run:
 ```
-Migration Coordinator (manager session)
-  ↓ creates GitHub issues for failures
-  ├─ Autocoder Worker #1 (worktree 1) → picks up issue, fixes, PRs
-  ├─ Autocoder Worker #2 (worktree 2) → picks up issue, fixes, PRs
-  └─ Autocoder Worker #3 (worktree 3) → picks up issue, fixes, PRs
-  ↓ polls GitHub until all issues closed
-  ↓ re-runs quality gate
+/modernize (manager session)
+  ↓ modernize-file-plan.sh files one issue per phase, chained by Depends on
+  ├─ Worker #1 claims the next unblocked phase → /fix → review → merge gate
+  ├─ Worker #2 claims another unblocked phase, or a sub-task /fix split off
+  └─ /monitor-workers watches; the merge gate re-runs the suite before each landing
 ```
 
-Without autocoder:
+Single-session fallback:
 ```
 Migration Coordinator
   ↓
@@ -961,7 +838,7 @@ Tester Agent re-runs tests
 
 ## Logging Protocol
 
-**MANDATORY**: All agents must log to HISTORY.md using `./scripts/append-to-history.sh`
+**MANDATORY**: All agents must log to HISTORY.md. In a tracked run, use autocoder's writer: `"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Title" "What" "Why" "Impact"`. In the single-session fallback, use the project's `./scripts/append-to-history.sh`, which the logging setup in `protocols/protocols-overview.md` creates.
 
 **When to Log**:
 - After completing each phase
@@ -1121,13 +998,12 @@ Claude: This is a major migration requiring all agents:
 ```
 ❌ Test pass rate: 87% (required 100%)
 
-With autocoder:
-→ Group failures by root cause
-→ Create GitHub issues (P0/P1 + modernize label)
-→ Workers pick up and fix issues in parallel
-→ Poll until all issues closed, re-run quality gate
+Tracked run:
+→ The phase issue stays open; its worker fixes the failures on its branch
+→ The merge gate does not land a red tree; it bounces the branch back to the worker
+→ /monitor-workers shows a phase stuck in review or merge
 
-Without autocoder:
+Single-session fallback:
 → Tester Agent documents failures
 → Coder Agent fixes issues
 → Re-run fix-and-retest cycle (max 3 iterations)
