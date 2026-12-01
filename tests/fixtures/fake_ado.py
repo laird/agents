@@ -6,6 +6,7 @@ minimal WIQL evaluator so list/any-claimable/blocked genuinely filter.
 Covers (project prefix ignored; routing keys off the /_apis/wit/... suffix):
   POST /_apis/wit/wiql                    {query}         -> {workItems:[{id}]}
   POST /_apis/wit/workitemsbatch          {ids,fields} or {ids,$expand} -> {value:[{id,fields,relations?}]}
+                                          (more than 200 ids is a 400, as on real ADO)
                                           (both at once is a 400, as on real ADO)
   POST /_apis/wit/workitems/$Type         json-patch      -> {id,fields}   (create)
   GET  /_apis/wit/workitems/{id}                          -> {id,fields} / 404
@@ -151,6 +152,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, {"workItems": [{"id": n} for n in hits]})
         if low.endswith("/_apis/wit/workitemsbatch"):
             ids = body.get("ids", [])
+            if len(ids) > 200:   # the real API's cap on one batch (#499)
+                return self._send(400, {"message": "The maximum number of work items in a batch request is 200."})
             fields = body.get("fields")
             expand = str(body.get("$expand") or "").lower()
             if fields and expand:

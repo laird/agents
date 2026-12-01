@@ -208,17 +208,28 @@ cmd_list() {
   fi
   if [ -z "${ids// }" ]; then echo "[]"; return 0; fi
 
-  local batch
-  batch=$(IDS="$ids" python3 -c '
+  # workitemsbatch takes at most 200 ids per request (#499): send them in chunks and keep each
+  # response, one per line, for the parser below to join.
+  local batch chunk responses="" n=0
+  local -a all=($ids)
+  while [ "$n" -lt "${#all[@]}" ]; do
+    chunk="${all[*]:$n:200}"
+    batch=$(IDS="$chunk" python3 -c '
 import json, os
 ids = [int(x) for x in os.environ["IDS"].split()]
 print(json.dumps({"ids": ids, "$expand": "Relations"}))')
-  _ado_request_ok POST "/_apis/wit/workitemsbatch?api-version=${API_VERSION}" "$batch"
-  DONE="$ADO_DONE_STATES" RESP="$_ADO_BODY" python3 - <<'PY' || exit 3
+    _ado_request_ok POST "/_apis/wit/workitemsbatch?api-version=${API_VERSION}" "$batch"
+    responses="${responses}$(printf '%s' "$_ADO_BODY" | tr -d '\n')"$'\n'
+    n=$((n + 200))
+  done
+  DONE="$ADO_DONE_STATES" RESP="$responses" python3 - <<'PY' || exit 3
 import json, os
 done = set(os.environ["DONE"].split())
+data = {"value": []}
 try:
-    data = json.loads(os.environ["RESP"])
+    for line in os.environ["RESP"].splitlines():
+        if line.strip():
+            data["value"] += json.loads(line).get("value", [])
 except Exception:
     print("issues-ado.sh: could not parse workitemsbatch response", file=__import__("sys").stderr)
     raise SystemExit(3)
