@@ -39,9 +39,10 @@ Sub-tasks: #490 (this document), #491 (phase filer and plan template), #492
   dispatcher and a 3-minute polling loop. Both duplicate `/dispatch`,
   `/monitor-workers` and the claim loop.
 - The modernize `/retro` (about 1,100 lines) analyses `HISTORY.md`, ADRs and
-  conversations itself, with its own multi-agent protocol. It uses none of autocoder's
-  retro sources: sentinel reverts (`revert-rate.sh`), human corrections, repeated fix
-  attempts or blocked-issue counts.
+  conversations itself, with its own multi-agent protocol. It has its own keyword scan
+  of commit messages for corrections and reverts, but none of autocoder's scoped
+  sources: sentinel reverts (`revert-rate.sh` and its trailers), repeated fix attempts
+  or blocked-issue counts.
 - `/retro-apply` is already one protocol shared by both plugins (#150). It routes on
   the `IMPROVEMENTS.md` title.
 - `plugins/modernize/scripts/append-to-history.sh` is a hand-kept copy of autocoder's.
@@ -82,7 +83,7 @@ Sub-tasks: #490 (this document), #491 (phase filer and plan template), #492
 
 ## Interfaces
 
-These three are copied from the parent design note and are the contract between the
+These three are the parent design note's text (rewrapped) and are the contract between the
 sub-tasks.
 
 - **PLAN.md phase block.** Under `## Phase Breakdown`, each phase is a
