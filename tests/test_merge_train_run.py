@@ -1189,6 +1189,22 @@ def test_the_landed_hook_runs_on_a_partial_landing_and_names_the_members_apart(f
     assert (fx.state / "landed.log").read_text().splitlines() == [f"landed={issues[1]}\t{before[1]}\tfeature/m1", f"unlanded={issues[0]}\t{before[0]}\tfeature/m0"]
 
 
+def test_a_row_the_timings_writer_refuses_is_logged_and_the_cycle_goes_on(fx):
+    """#505: timing() is best-effort, but a refused row must leave a trace in the cycle's log."""
+    refuse = fx.root / "refuse.sh"
+    refuse.write_text("#!/bin/bash\necho \"landing-timings: argument --cause: invalid choice: 'bogus'\" >&2\nexit 2\n")
+    fx.train["timingsCmd"] = f"bash {refuse}"
+    fx.write_config()
+    issues = fx.members(2)
+    logs = []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    code, _ = cyc.run()
+    assert code == 0 and [fx.state_of(i) for i in issues] == ["CLOSED", "CLOSED"]   # never fatal
+    refused = [ln for ln in logs if ln.startswith("timings row refused")]
+    assert refused and all("invalid choice: 'bogus'" in ln and "(exit 2)" in ln for ln in refused)
+    assert any("change --issue" in ln for ln in refused)        # the refused row's own arguments are named
+
+
 def test_timing_rows_go_through_the_writer(fx):
     fx.members(3)
     fx.run()

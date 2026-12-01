@@ -521,9 +521,14 @@ class Cycle:
                 return
             cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(w))}"
         try:
-            subprocess.run(["bash", "-c", f'{cmd} "$@"', "_", *map(str, args)], capture_output=True, text=True, env=self._ledger_env())
-        except OSError:
-            pass
+            r = subprocess.run(["bash", "-c", f'{cmd} "$@"', "_", *map(str, args)], capture_output=True, text=True, env=self._ledger_env())
+        except OSError as e:
+            self.log(f"timings row not written: {' '.join(map(str, args))[:200]}: {e}")
+            return
+        # Best-effort, never fatal, but never silent (#505): a refused row names itself and the writer's reason.
+        if r.returncode != 0:
+            why = " ".join((r.stderr or r.stdout or "").split())[:300] or "no output"
+            self.log(f"timings row refused (exit {r.returncode}): {' '.join(map(str, args))[:200]}: {why}")
 
     def note_readys(self, rows):
         """The queue's READYs reach the ledger as `ready` rows once each, stamped with the comment's time
