@@ -139,7 +139,7 @@ The number is the worker count. Each swarm starts N worker agents + 1 manager ag
 /fix-loop
 ```
 
-### Pattern 3: Parallel Swarm (example: 3 Antigravity workers in tmux)
+### Pattern 3: Parallel Swarm (example: 3 Claude Code workers in tmux)
 
 ```bash
 startclt 3
