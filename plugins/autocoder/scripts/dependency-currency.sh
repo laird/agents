@@ -107,9 +107,9 @@ for obj in values:
     # npm's failure object: {"error": {"code", "summary", "detail"}}. A dependency
     # that is itself named "error" has version fields instead, and is data.
     err = obj.get("error") if isinstance(obj, dict) else None
-    if isinstance(err, dict) and ("code" in err or "summary" in err) \
-            and not {"current", "wanted", "latest"} & set(err):
-        reason = f"{err.get('code') or ''} {err.get('summary') or ''}".strip()
+    # Any other "error" object is a failure too, whatever fields it carries (#496).
+    if isinstance(err, dict) and not {"current", "wanted", "latest"} & set(err):
+        reason = " ".join(str(err.get(k)) for k in ("code", "summary", "message", "detail") if err.get(k)).strip()
         print(f"tool error: {reason or 'unknown'}", file=sys.stderr)
         sys.exit(3)
 if eco == "npm":
@@ -197,6 +197,9 @@ NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
 EGG = re.compile(r"#egg=([A-Za-z0-9][A-Za-z0-9._-]*)")
 for f in sorted(glob.glob("requirements*.txt")):
     for raw in open(f, encoding="utf-8", errors="replace"):
+        # pip's comment: a # at the start or after whitespace. A URL's #egg= fragment has none
+        # before it, so a comment that mentions #egg= names nothing (#496).
+        raw = re.sub(r"(^|\s)#.*$", "", raw.rstrip("\n"))
         egg = EGG.search(raw)
         if egg:                      # a URL or path line that names its package
             names.add(egg.group(1))
@@ -263,6 +266,13 @@ if [ -f pyproject.toml ] || compgen -G 'requirements*.txt' >/dev/null; then
     else
       skip pip "no package names found in requirements*.txt or pyproject.toml"
     fi
+  else
+    # pyproject.toml could not be read while requirements*.txt still named packages: say
+    # so, then check the names we have (#496).
+    [ -s "$TMP/py-names.err" ] && skip pip "$(reason_of "$TMP/py-names.err")"
+  fi
+  if [ "${#DECLARED[@]}" -eq 0 ]; then
+    :
   elif have pip; then
     run_tool pypi pip pip list --outdated --format json -- "${DECLARED[@]}"
   elif have pip3; then

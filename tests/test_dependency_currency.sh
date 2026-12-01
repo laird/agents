@@ -311,6 +311,32 @@ run "$P6b" "$TMP/out6m" "$TMP/err6m"
 if grep -q 'skip npm: short https://\*\*\*@' "$TMP/err6m" && ! grep -q 'PPPP' "$TMP/err6m"; then
   ok "a credential longer than the raw cap is still masked"; else bad "long credential: $(head -c 300 "$TMP/err6m")"; fi
 
+# #496: three silent passes closed
+# an npm error object with neither code nor summary is still a failure
+echo '{"error":{"message":"registry unreachable"}}' > "$TMP/npmmsg.json"; stub npm 1 "$TMP/npmmsg.json"
+run "$P6b" "$TMP/out6p" "$TMP/err6p"
+if grep -q '^autocoder-security: skip npm: tool error: registry unreachable' "$TMP/err6p" && [ ! -s "$TMP/out6p" ]; then
+  ok "an npm error object without code or summary is a skip"; else bad "message-only npm error: $(cat "$TMP/err6p")"; fi
+rm -f "$STUBS/npm"
+# a comment that mentions #egg= declares nothing; a URL's #egg= fragment still does
+P496="$TMP/egg496"; mkdir -p "$P496"
+printf '%s\n' 'requests==2.0  # see #egg=ghost' 'git+https://example.invalid/x.git#egg=ansible' > "$P496/requirements.txt"
+cat > "$TMP/egg.json" <<'EOF2'
+[{"name":"ghost","version":"1.0","latest_version":"2.0"},{"name":"ansible","version":"9.0.0","latest_version":"11.0.0"},{"name":"requests","version":"2.0","latest_version":"2.1"}]
+EOF2
+stub pip 0 "$TMP/egg.json"
+run "$P496" "$TMP/out6q" "$TMP/err6q"
+eq "a comment's #egg= declares nothing" MISSING "$(field "$TMP/out6q" outdated:pypi:ghost:major key)"
+eq "a URL's #egg= still declares its package" 11.0.0 "$(field "$TMP/out6q" outdated:pypi:ansible:major fixed)"
+# an unreadable pyproject.toml beside a requirements file that names packages is reported, and
+# the named packages are still checked
+echo 'this is [not toml' > "$P496/pyproject.toml"
+run "$P496" "$TMP/out6r" "$TMP/err6r"
+if grep -q '^autocoder-security: skip pip: pyproject.toml not read: ' "$TMP/err6r"; then
+  ok "an unreadable pyproject.toml is reported even when requirements name packages"; else bad "pyproject beside requirements: $(cat "$TMP/err6r")"; fi
+eq "the requirements' packages are still checked" "requests 2.0 -> 2.1" "$(field "$TMP/out6r" outdated:pypi:minor-patch detail)"
+rm -f "$STUBS/pip"
+
 # NUL-only output is not empty: it reaches the parser and is a skip
 printf '\0\0\0\0' > "$TMP/nul"; stub npm 0 "$TMP/nul"
 run "$P6b" "$TMP/out6l" "$TMP/err6l"
