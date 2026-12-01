@@ -385,6 +385,28 @@ def test_a_red_base_refusal_ends_the_cycle_with_everyone_in_the_queue_unfaulted_
     assert all("returned:" not in fx.comments(i) for i in issues)
 
 
+def test_a_red_base_gate_re_offers_a_member_dropped_earlier_for_the_same_failing_file(fx):
+    # #516: a member returned for t_shared.test, later proved red on master alone, is offered again at its tip
+    # without a re-bank and is told so; a drop that named another file stays.
+    issues = fx.members(2)
+    prior, other = fx.member(5), fx.member(6)
+    cfg = fx.rc().cfg
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    tp, to = T.short_tip(cfg, "feature/m5"), T.short_tip(cfg, "feature/m6")
+    (cfg.state_dir / "dropped.tsv").write_text(f"{prior}\t{tp}\t2026\tdefect\tt_shared.test\n{other}\t{to}\t2026\tdefect\tt_other.test\n")
+    (fx.state / "infra.script").write_text("red-base\n")
+    code, _ = fx.run()
+    assert code == 0 and all(fx.state_of(i) == "OPEN" for i in issues)
+    assert T.drops_left(cfg, prior, tp) == 0 and T.drops_left(cfg, other, to) == 1
+    assert "re-offered at" in fx.comments(prior) and "re-offered at" not in fx.comments(other)
+
+
+def test_a_return_records_the_failing_test_files_with_the_drop(fx):
+    st = R.State(fx.rc())
+    st.drop("7", "abc1234567", "the gate\tfailed", ["tests/a.test", "tests/b.test"])
+    assert fx.dropped() == [["7", "abc1234567", fx.dropped()[0][2], "the gate failed", "tests/a.test tests/b.test"]]
+
+
 def test_while_a_red_master_is_open_a_cycle_lands_only_the_hotfix_and_the_hold_lifts_when_the_red_closes(fx):
     """#7179 (ask 4): a red tracker state, one ordinary READY and one hotfix: only the hotfix lands; the ordinary member
     is told `held: red master #N` once and stays in the queue unfaulted; after the red closes, the next cycle lands it."""

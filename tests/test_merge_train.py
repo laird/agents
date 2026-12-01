@@ -797,7 +797,61 @@ def test_a_dropped_tip_is_skipped_until_it_is_rebanked(fx):
     rows = T.plan_queue(cfg)
     (cfg.state_dir / "dropped.tsv").write_text(f"{a}\t{rows[0]['tip']}\t2026\tx\n")
     out, _ = T.plan_train(cfg, [{**rows[0], "state": "queue"}])   # force it past the queue's own train-dropped state
-    assert out == [f"skip\t{a}\tfeature/a\tdropped from a train at this tip; re-bank to offer it again"]
+    assert out == [f'skip\t{a}\tfeature/a\treturned at this tip: "retry {a}" re-offers it, or re-bank']
+
+
+def test_a_first_row_on_a_dropped_tip_says_so_and_names_the_retry_lever(fx):
+    # #516: a `first` row on a returned tip was planned around with the same skip line, in silence.
+    fx.branch("feature/a", {"a.txt": "1\n"})
+    a = fx.ready("a", "feature/a")
+    cfg = fx.cfg()
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.state_dir / "dropped.tsv").write_text(f"{a}\t{T.short_tip(cfg, 'feature/a')}\t2026\tdefect\n")
+    cfg.overrides.write_text(f"first {a}\n")
+    q = fx.queue()[a]
+    assert q["state"] == "train-dropped" and q["note"] == f'first row, but returned at this tip: "retry {a}" re-offers it, or re-bank'
+    rows = T.plan_queue(cfg)
+    out, _ = T.plan_train(cfg, [{**rows[0], "state": "queue"}])
+    assert out == [f'skip\t{a}\tfeature/a\tfirst row, but returned at this tip: "retry {a}" re-offers it, or re-bank']
+
+
+def test_later_evidence_that_the_base_is_red_re_offers_a_dropped_tip_once(fx):
+    # #516: a member returned for a failure later proved the integration branch's is offered again at the tip it
+    # has, with a note, without a re-bank; a train that drops it again at that tip makes the drop stand once more.
+    fx.branch("feature/a", {"a.txt": "1\n"})
+    fx.branch("feature/b", {"b.txt": "1\n"})
+    a, b = fx.ready("a", "feature/a"), fx.ready("b", "feature/b")
+    cfg = fx.cfg()
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    ta, tb = T.short_tip(cfg, "feature/a"), T.short_tip(cfg, "feature/b")
+    (cfg.state_dir / "dropped.tsv").write_text(
+        f"{a}\t{ta}\t2026\tdefect\ttests/test_x.py tests/test_y.py\n"
+        f"{b}\t{tb}\t2026\tregen\t\n")   # b's drop named no files: no evidence can clear it
+    assert T.reoffer_drops(cfg, lambda files: set(files) <= {"tests/test_x.py"}, "why") == []   # covers only one of a's files
+    why = "re-offered: a later gate proved the failing file(s) red on master alone"
+    assert T.reoffer_drops(cfg, lambda files: set(files) <= {"tests/test_x.py", "tests/test_y.py"}, why) == [(str(a), ta)]
+    assert T.reoffer_drops(cfg, lambda files: True, why) == []   # once: the drop no longer stands
+    q = fx.queue()
+    assert (q[a]["state"], q[a]["note"]) == ("queue", why)
+    assert q[b]["state"] == "train-dropped"
+    out, fault = fx.plan()
+    assert fault is None and [r.split("\t")[1] for r in out if r.startswith("train\t")] == [str(a)]
+    with open(cfg.state_dir / "dropped.tsv", "a") as f:
+        f.write(f"{a}\t{ta}\t2026-12-01T00:00:00Z\tdefect\ttests/test_x.py\n")
+    assert fx.queue()[a]["state"] == "train-dropped"
+
+
+def test_an_open_red_integration_issue_naming_the_files_re_offers_the_drop(fx):
+    fx.branch("feature/a", {"a.txt": "1\n"})
+    a = fx.ready("a", "feature/a")
+    cfg = fx.cfg()
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    ta = T.short_tip(cfg, "feature/a")
+    (cfg.state_dir / "dropped.tsv").write_text(f"{a}\t{ta}\t2026\tdefect\ttests/test_x.py\n")
+    assert T.reoffer_for_reds(cfg, [{"number": 9, "title": "Red master: tests/test_other.py fails"}]) == []
+    assert T.reoffer_for_reds(cfg, [{"number": 9, "title": "Red master: tests/test_x.py fails on master"}]) == [(str(a), ta)]
+    q = fx.queue()[a]
+    assert q["state"] == "queue" and "#9" in q["note"]
 
 
 def test_merge_fault_hook_drops_a_candidate_whose_generator_failed(fx):

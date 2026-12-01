@@ -368,9 +368,12 @@ class State:
         self.cycle_path.unlink(missing_ok=True)
         (self.dir / "current.tsv").unlink(missing_ok=True)
 
-    def drop(self, issue, tip, reason):
+    def drop(self, issue, tip, reason, files=()):
+        """One drop row: issue, tip, time, reason, and the test files the failure named (#516), which a later
+        red-base gate or red-integration issue can put on the base to re-offer the tip without a re-bank."""
+        reason = " ".join(str(reason).split())
         with open(self.dir / "dropped.tsv", "a") as f:
-            f.write(f"{issue}\t{tip}\t{now_iso()}\t{reason}\n")
+            f.write(f"{issue}\t{tip}\t{now_iso()}\t{reason}\t{' '.join(files)}\n")
 
     # queue verdicts told once per (issue, tip): regenerate-only.tsv, tip-moved.tsv, followed-tip.tsv
     def told(self, kind, issue, tip):
@@ -1086,7 +1089,9 @@ class Cycle:
                 self.say.report(f"{train}: flaky red twice (`{line[:200]}`): the cycle ends with every member in the queue, unfaulted; file the flake.")
                 return "flaky"
             if verdict == "red-base":
-                self.red_base_hook(train, line, kept, red_base_files(log_path.read_text(errors="replace")))
+                base_red = red_base_files(log_path.read_text(errors="replace"))
+                self.red_base_hook(train, line, kept, base_red)
+                self.reoffer_on_red_base(base_red)
                 self.log(f"red {self.cfg.integration}, not a member's: the gate re-ran the failing file(s) on {self.cfg.ref} alone and they fail there too; nobody is dropped, held out, bisected or re-gated")
                 self.say.report(f"{train}: red `{self.cfg.integration}`, not a member's (`{line[:200]}`). The gate re-ran the file(s) that failed on the integrated tree on `{self.cfg.ref}` alone and they fail there too, so no member owns this red: nobody dropped, held out or re-gated (it would fail the same way on the same base); every member stays in the queue as it is. Open or cite the issue for red `{self.cfg.integration}` and fix it forward; the next train takes them.")
                 return "red-base"
@@ -1273,6 +1278,16 @@ class Cycle:
         T.git(c.repo, "push", "-q", c.remote, "--delete", train)
         self.landed_hook(train, [m for m in members if m not in unlanded], unlanded, landed)
 
+    def reoffer_on_red_base(self, base_red):
+        """#516: a member dropped for failing files this gate proved red on the base alone was returned for the
+        integration branch's red, not its own: re-offer it at the tip it has, with a note, without a re-bank."""
+        red = set(base_red)
+        why = f"re-offered: a later gate proved the failing file(s) red on `{self.cfg.integration}` alone"
+        for issue, tip in T.reoffer_drops(self.cfg, lambda files: set(files) <= red, why):
+            self.log(f"re-offered #{issue} @ {tip}: its drop's failing files are red on {self.cfg.ref} alone")
+            self.say.say(issue, f"re-offered at `{tip}`: the failure it was returned for is red on `{self.cfg.integration}` alone "
+                                f"(a later gate's retest), so it was not this branch's. The next train offers it as it is; no re-bank needed.")
+
     def red_base_hook(self, train, line, log_path, files):
         """The project's red-base close-out (#7130): file or reuse its red-integration issue, name the files. Run in
         the repo with the train, the base, the files and the kept log in its environment. It cannot change the
@@ -1332,7 +1347,8 @@ class Cycle:
         self._set_status([m], "returned", why[:200])
         self.returned_total.append(m["issue"])
         if drop:
-            self.state.drop(m["issue"], m["tip"][:10], why[:200])
+            files = failing_test_files(Path(log_path).read_text(errors="replace")) if log_path and Path(log_path).is_file() else []
+            self.state.drop(m["issue"], m["tip"][:10], why[:200], files)
         else:
             self.state.unlaunch([m])   # not dropped, and never left `awaiting its gate`
         self.timing("change", "--issue", m["issue"], "--event", "returned", "--cause", cause)

@@ -1860,9 +1860,11 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
         return ("in-train", tip, "in the live train", ("", ""))
     retried = ""
     if ts == "train-dropped":
-        if not retry_clears_drop(cfg, ov, issue, tip):
-            return ("train-dropped", tip, f'dropped from a train at this tip; re-bank, or add "retry {issue}", to offer it again', ("", ""))
-        retried = RETRY_DROPPED_NOTE   # #450: a `retry` row re-offers a dropped tip without a re-bank
+        if drop_stands(cfg, ov, issue, tip):
+            return ("train-dropped", tip, dropped_note(ov, issue), ("", ""))
+        # #450: a `retry` row re-offers a dropped tip without a re-bank; #516: so does later evidence that the
+        # failure was the integration branch's (a re-offer row).
+        retried = reoffer_note(cfg, issue, tip) or RETRY_DROPPED_NOTE
     if cfg.stale_days and picked.get("createdAt"):
         age = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(picked["createdAt"].replace("Z", "+00:00"))).days
         if age >= cfg.stale_days:
@@ -2011,6 +2013,8 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     in_flight = {int(x) for x in in_flight}
     gates = live_gates(cfg)   # once per listing: the host's live gates, which no item is planned beside
     reds = red_master_open(cfg)   # once per listing: the open red-integration issues (#7179), which hold every other item
+    for issue, tip in reoffer_for_reds(cfg, reds):   # #516: a red filed for a member's failure re-offers that member
+        say(f"re-offered #{issue} @ {tip}: an open red {cfg.integration} issue names the files its drop named")
     landed = landed_fix_map(cfg, reds)   # releaseOn landed: a red whose fix is on the tip with a green gate (#428)
     lifted = {n: sha for n, sha in landed.items() if sha not in _ci_red_shas(cfg)}   # a red CI puts that red back (#429)
     holding = [red for red in reds if red["number"] not in lifted]
@@ -2180,18 +2184,88 @@ def status_line(rows, when=None):
 
 
 # ── the planner ─────────────────────────────────────────────────────────────────────────
+def _drop_count(cfg: Config, name, issue, tip) -> int:
+    f = cfg.state_dir / name
+    if not f.is_file():
+        return 0
+    return sum(1 for ln in f.read_text().splitlines() if ln.split("\t")[:2] == [str(issue), tip])
+
+
+def drops_left(cfg: Config, issue, tip) -> int:
+    """The drops of <tip> still standing: its rows in dropped.tsv less its rows in reoffered.tsv (#516). A re-offer
+    row is written when later evidence puts the failure on the integration branch, so it cancels one drop; a train
+    that takes the re-offered tip and drops it again leaves one standing."""
+    return _drop_count(cfg, "dropped.tsv", issue, tip) - _drop_count(cfg, "reoffered.tsv", issue, tip)
+
+
 def retry_clears_drop(cfg: Config, ov: Overrides, issue, tip) -> bool:
     """True when a `retry <issue>` row re-offers the dropped <tip> (#450): the row is there and the tip was dropped
     once. A dropped tip is never planned again on its own, so a second drop row at the same tip is a train that took
     it on the retry and dropped it again: a retry row left in the file never re-offers a tip a later train found
-    guilty, whatever else rewrites the overrides file. Re-bank (a new tip) to offer it after that."""
+    guilty, whatever else rewrites the overrides file. Re-bank (a new tip) to offer it after that. Drops that a
+    re-offer row cancelled (#516) do not count."""
     if str(issue) not in ov.retry:
         return False
+    return drops_left(cfg, issue, tip) <= 1
+
+
+def drop_stands(cfg: Config, ov: Overrides, issue, tip) -> bool:
+    """True while a drop of <tip> still keeps it out of every plan: dropped, not re-offered (#516), no retry row."""
+    return drops_left(cfg, issue, tip) > 0 and not retry_clears_drop(cfg, ov, issue, tip)
+
+
+def dropped_note(ov: Overrides, issue) -> str:
+    """Why a dropped tip is skipped, and the operator's lever (#516): a `retry` row re-offers it; a `first` row does
+    not, and the note says so rather than planning around it in silence."""
+    if str(issue) in ov.retry:
+        return "returned again at this tip after a retry; re-bank to offer it again"
+    lead = "first row, but returned at this tip" if str(issue) in ov.first else "returned at this tip"
+    return f'{lead}: "retry {issue}" re-offers it, or re-bank'
+
+
+def reoffer_note(cfg: Config, issue, tip) -> str:
+    """The note of the last re-offer row for <tip> when re-offers cancelled every drop of it (#516), else ""."""
+    f = cfg.state_dir / "reoffered.tsv"
+    if not f.is_file() or drops_left(cfg, issue, tip) > 0:
+        return ""
+    note = ""
+    for ln in f.read_text().splitlines():
+        p = ln.split("\t")
+        if p[:2] == [str(issue), tip] and len(p) > 3:
+            note = p[3]
+    return note
+
+
+def reoffer_drops(cfg: Config, covers, why) -> list:
+    """Re-offer every standing drop whose failure the new evidence puts on the integration branch (#516): `covers`
+    takes a drop's failing files and says whether the evidence names all of them. A drop that recorded no files
+    is never re-offered this way. Appends a re-offer row per drop; returns [(issue, tip)]."""
     f = cfg.state_dir / "dropped.tsv"
     if not f.is_file():
-        return True
-    drops = sum(1 for ln in f.read_text().splitlines() if ln.split("\t")[:2] == [str(issue), tip])
-    return drops <= 1
+        return []
+    latest = {}
+    for ln in f.read_text().splitlines():
+        p = ln.split("\t")
+        if len(p) > 1:
+            latest[(p[0], p[1])] = p[4].split() if len(p) > 4 else []
+    out = []
+    for (issue, tip), files in latest.items():
+        if files and drops_left(cfg, issue, tip) > 0 and covers(files):
+            with open(cfg.state_dir / "reoffered.tsv", "a") as g:
+                g.write(f"{issue}\t{tip}\t{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\t{why}\n")
+            out.append((issue, tip))
+    return out
+
+
+def reoffer_for_reds(cfg: Config, reds) -> list:
+    """Re-offer drops whose failing files an open red-integration issue's title names (#516): the failure was the
+    integration branch's, filed as its own red, so the returned member was not at fault."""
+    out = []
+    for red in reds:
+        title = red.get("title") or ""
+        named = lambda files, t=title: all(x in t for x in files)
+        out += reoffer_drops(cfg, named, f"re-offered: red {cfg.integration} #{red['number']} names the same failing file(s)")
+    return out
 
 
 def dropped_tip(cfg: Config, issue):
@@ -2221,8 +2295,9 @@ def judge_candidate(cfg: Config, scratch, r):
          conflict from a prefilter-clean candidate is the planner's fault, not the branch's.
     """
     issue, branch, tip = r["issue"], r["branch"], r["tip"]
-    if dropped_tip(cfg, issue) == tip and not retry_clears_drop(cfg, Overrides.read(cfg.overrides), issue, tip):
-        return "skip", f"skip\t{issue}\t{branch}\tdropped from a train at this tip; re-bank to offer it again"
+    ov = Overrides.read(cfg.overrides)
+    if dropped_tip(cfg, issue) == tip and drop_stands(cfg, ov, issue, tip):
+        return "skip", f"skip\t{issue}\t{branch}\t{dropped_note(ov, issue)}"
     ref = cfg.remote_ref(branch)
     if git(scratch, "merge-base", "--is-ancestor", ref, "HEAD").returncode == 0:
         return "train", f"train\t{issue}\t{branch}\t{tip}\tcarried by an earlier member (a stack lands at its tip)"
