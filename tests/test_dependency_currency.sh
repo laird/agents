@@ -200,6 +200,29 @@ run "$P4c" "$TMP/out4c" "$TMP/err4c"
 if grep -q '^autocoder-security: skip pip: no package names found' "$TMP/err4c"; then
   ok "requirements naming no packages is skipped"; else bad "empty requirements: $(cat "$TMP/err4c")"; fi
 
+# URL and path lines: only a #egg= name counts; never a scheme or path fragment
+P4d="$TMP/urls"; mkdir -p "$P4d"
+printf '%s\n' 'https://example.com/pkgs/foo-1.0.tar.gz' './vendor/bar' \
+  'git+https://example.com/x.git#egg=ansible' 'requests @ https://example.com/r.whl' > "$P4d/requirements.txt"
+cat > "$TMP/urlpip.json" <<'EOF2'
+[{"name":"https","version":"1.0","latest_version":"1.1"},
+ {"name":"ansible","version":"9.0.0","latest_version":"11.0.0"},
+ {"name":"requests","version":"2.28.0","latest_version":"2.32.3"}]
+EOF2
+stub pip 0 "$TMP/urlpip.json"
+run "$P4d" "$TMP/out4d" "$TMP/err4d"
+eq "URL line does not declare its scheme" "requests 2.28.0 -> 2.32.3" "$(field "$TMP/out4d" outdated:pypi:minor-patch detail)"
+eq "#egg= names the package" 11.0.0 "$(field "$TMP/out4d" outdated:pypi:ansible:major fixed)"
+rm -f "$STUBS/pip"
+
+# an unreadable pyproject says why, rather than "no package names found"
+P4e="$TMP/badtoml"; mkdir -p "$P4e"; echo 'this is [not toml' > "$P4e/pyproject.toml"
+stub pip 0 "$TMP/pip.json"
+run "$P4e" "$TMP/out4e" "$TMP/err4e"
+if grep -q '^autocoder-security: skip pip: pyproject.toml not read: ' "$TMP/err4e"; then
+  ok "unreadable pyproject names the reason"; else bad "unreadable pyproject: $(cat "$TMP/err4e")"; fi
+rm -f "$STUBS/pip"
+
 # ── 5. no manifests: silent, exit 0 ──────────────────────────────────────────
 P5="$TMP/empty"; mkdir -p "$P5"
 run "$P5" "$TMP/out5" "$TMP/err5"; RC=$?
@@ -238,6 +261,13 @@ run "$P6b" "$TMP/out6c" "$TMP/err6c"
 if grep -q '^autocoder-security: skip npm: tool error: ECONNREFUSED' "$TMP/err6c"; then
   ok "npm error object is reported as a skip"; else bad "npm error object: $(cat "$TMP/err6c")"; fi
 eq "npm error object: no findings" "" "$(cat "$TMP/out6c")"
+
+# a dependency literally named "error" is data, not npm's failure object
+echo '{"error":{"current":"1.0.0","wanted":"1.0.1","latest":"1.0.1","location":"node_modules/error"}}' > "$TMP/errdep.json"
+stub npm 1 "$TMP/errdep.json"
+run "$P6b" "$TMP/out6f" "$TMP/err6f"
+eq "a package named error is reported" "error 1.0.0 -> 1.0.1" "$(field "$TMP/out6f" outdated:npm:minor-patch detail)"
+eq "a package named error is not a skip" "" "$(cat "$TMP/err6f")"
 
 # a prerelease or pseudo-version behind the release of the same number is behind
 cat > "$TMP/pre.json" <<'EOF2'

@@ -92,9 +92,13 @@ except ValueError as e:
 
 pairs = []  # (package, current, latest)
 for obj in values:
-    if isinstance(obj, dict) and isinstance(obj.get("error"), dict):
-        err = obj["error"]
-        print(f"tool error: {err.get('code') or ''} {err.get('summary') or ''}".strip(), file=sys.stderr)
+    # npm's failure object: {"error": {"code", "summary", "detail"}}. A dependency
+    # that is itself named "error" has version fields instead, and is data.
+    err = obj.get("error") if isinstance(obj, dict) else None
+    if isinstance(err, dict) and ("code" in err or "summary" in err) \
+            and not {"current", "wanted", "latest"} & set(err):
+        reason = f"{err.get('code') or ''} {err.get('summary') or ''}".strip()
+        print(f"tool error: {reason or 'unknown'}", file=sys.stderr)
         sys.exit(3)
 if eco == "npm":
     for obj in values:
@@ -173,23 +177,32 @@ run_tool() {
 # The package names a Python project declares: requirements*.txt lines and
 # pyproject.toml's [project] dependencies, optional dependencies and Poetry tables.
 PY_NAMES=$(cat <<'PY'
-import glob, re
+import glob, os, re, sys
 names = set()
 NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+EGG = re.compile(r"#egg=([A-Za-z0-9][A-Za-z0-9._-]*)")
 for f in sorted(glob.glob("requirements*.txt")):
-    for line in open(f, encoding="utf-8", errors="replace"):
-        line = line.split("#", 1)[0].strip()
-        if not line or line.startswith("-"):
+    for raw in open(f, encoding="utf-8", errors="replace"):
+        egg = EGG.search(raw)
+        if egg:                      # a URL or path line that names its package
+            names.add(egg.group(1))
             continue
+        line = raw.split("#", 1)[0].strip()
+        if not line or line.startswith(("-", ".", "/")) or "://" in line.split("@", 1)[0]:
+            continue                 # options, includes, bare paths and URLs name nothing
         m = NAME.match(line)
         if m:
             names.add(m.group(1))
-try:
-    import tomllib
-    with open("pyproject.toml", "rb") as fh:
-        doc = tomllib.load(fh)
-except (ImportError, OSError, ValueError):
-    doc = {}
+doc = {}
+if os.path.exists("pyproject.toml"):
+    try:
+        import tomllib
+        with open("pyproject.toml", "rb") as fh:
+            doc = tomllib.load(fh)
+    except ImportError:
+        print("pyproject.toml not read: needs Python 3.11+ (tomllib)", file=sys.stderr)
+    except (OSError, ValueError) as e:
+        print(f"pyproject.toml not read: {e}", file=sys.stderr)
 proj = doc.get("project", {})
 specs = list(proj.get("dependencies", []))
 for group in proj.get("optional-dependencies", {}).values():
@@ -229,9 +242,13 @@ fi
 
 # pip
 if [ -f pyproject.toml ] || compgen -G 'requirements*.txt' >/dev/null; then
-  mapfile -t DECLARED < <(python3 -c "$PY_NAMES" 2>/dev/null)
+  mapfile -t DECLARED < <(python3 -c "$PY_NAMES" 2> "$TMP/py-names.err")
   if [ "${#DECLARED[@]}" -eq 0 ]; then
-    skip pip "no package names found in requirements*.txt or pyproject.toml"
+    if [ -s "$TMP/py-names.err" ]; then
+      skip pip "$(head -c 200 "$TMP/py-names.err" | tr '\n' ' ')"
+    else
+      skip pip "no package names found in requirements*.txt or pyproject.toml"
+    fi
   elif have pip; then
     run_tool pypi pip pip list --outdated --format json -- "${DECLARED[@]}"
   elif have pip3; then
