@@ -1275,6 +1275,76 @@ def test_a_gate_ended_by_a_signal_is_infra_and_the_train_records_the_gate_end_it
     assert ends[0]["branch"].startswith("train/") and "signal" in ends[0]["detail"]["reason"] and ends[0]["detail"]["duration_s"] >= 0
 
 
+def _signalled_members(fx, n=2):
+    issues = fx.members(n)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    tips = [T.git(fx.work, "rev-parse", f"origin/feature/m{i}").stdout.strip() for i in range(n)]
+    return [{"issue": str(i), "branch": f"feature/m{k}", "tip": t} for k, (i, t) in enumerate(zip(issues, tips))]
+
+
+def test_a_signalled_waiter_is_judged_red_from_the_gate_s_own_log(fx, tmp_path):
+    # #517: the waiter was killed (exit -9) before it relayed the verdict; the gate's own log, named by the
+    # wrapper's `gate launched` line, has its full rejection: the verdict is the gate's, not `infra`
+    members = _signalled_members(fx)
+    own = tmp_path / "own-gate.log"
+    own.write_text("❌ Tests fail on the integrated tree 73ed0986 (1 named failure(s)).\n"
+                   "❌ origin/master passes alone, so this change broke it. NOT pushing.\n")
+    cap = tmp_path / "capture.log"
+    cap.write_text(f"gate launched: issue 0 pid 4242 log {own}\n⏳ waiting on the gate\n")
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    assert cyc.judge(-9, cap, members) == ("red", "❌ Tests fail on the integrated tree 73ed0986 (1 named failure(s)).")
+    # an ❌ line the gate wrote before it decided (killed during its base run) is not a verdict
+    own.write_text("❌ Tests fail on the integrated tree 73ed0986 (1 named failure(s)).\n")
+    assert cyc.judge(-9, cap, members)[0] == "infra"
+    # no own log at all: as before
+    cap.write_text("⏳ waiting on the gate\n")
+    assert cyc.judge(-9, cap, members) == ("infra", "the gate ended by signal (exit -9) with no verdict")
+
+
+def test_a_signalled_waiter_is_judged_green_from_the_gate_s_own_log_by_merge_launch_s_name(fx, tmp_path, monkeypatch):
+    # #517: no `gate launched` line; the own log is merge-launch.sh's autocoder-merge-<repo-id>-<issue>.log, written
+    # since the gate started. A `merged into` line counts only with the members' tips on the integration branch.
+    monkeypatch.setenv("AUTOCODER_TMP", str(tmp_path / "merge-tmp"))
+    (tmp_path / "merge-tmp").mkdir()
+    members = _signalled_members(fx)
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc.gate_t0 = __import__("time").time()
+    own = tmp_path / "merge-tmp" / f"autocoder-merge-{cyc.repo_id}-0.log"
+    own.write_text("✅ Issue #0 merged into 'master' and verified: tests passed on the published tree 0123abcd.\n")
+    cap = tmp_path / "capture.log"
+    cap.write_text("⏳ waiting on the gate\n")
+    assert cyc.judge(-9, cap, members)[0] == "infra"          # the members are not on master: a `merged into` alone is no landing
+    sh("git", "checkout", "-q", "-B", "land", "origin/master", cwd=fx.work)
+    for m in members:
+        sh("git", "merge", "-q", "--no-edit", m["tip"], cwd=fx.work)
+    sh("git", "push", "-q", "origin", "land:master", cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    assert cyc.judge(-9, cap, members) == ("green", "")
+    # the same name written before this gate started is an earlier gate's log, never read
+    os.utime(own, (cyc.gate_t0 - 600, cyc.gate_t0 - 600))
+    assert cyc.gate_own_log("") is None
+
+
+def test_a_member_landed_after_an_infra_cycle_is_closed_out_not_planned_again(fx):
+    # #517: the gate's waiter was killed, the cycle ended `infra`, and the gate's push went through afterwards;
+    # the next cycle finds the member's tip on master and closes it out with the landing sha before planning
+    issues = fx.members(2)
+    (fx.state / "infra.script").write_text("infra\ninfra\n")
+    fx.run()
+    assert [fx.state_of(i) for i in issues] == ["OPEN"] * 2 and len(fx.gates()) == 2
+    assert {r["issue"] for r in R.State(fx.rc()).undecided()} == {str(i) for i in issues}
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    tip0 = T.git(fx.work, "rev-parse", "origin/feature/m0").stdout.strip()
+    sh("git", "push", "-q", "origin", f"{tip0}:refs/heads/master", cwd=fx.work)       # the late landing
+    code, _ = fx.run()
+    assert code == 0
+    assert fx.state_of(issues[0]) == "CLOSED"
+    assert f"landed on `master` as `{tip0[:10]}`" in fx.comments(issues[0])
+    assert fx.gates()[2:] == [["files/m1.txt"]]                                     # only the other member was planned
+    assert fx.state_of(issues[1]) == "CLOSED" and fx.on_master(1)
+    assert R.State(fx.rc()).undecided() == []
+
+
 def test_a_gate_that_recorded_its_own_end_gets_no_second_gate_end_from_the_train(fx):
     fx.members(2)
     (fx.state / "infra.script").write_text("infra\n")

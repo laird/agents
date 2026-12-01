@@ -71,6 +71,16 @@ import train_depbot as D  # the dependency-bot pass (the daemon's tick) and its 
 SCRIPTS = T.SCRIPTS
 LANDED_RE = re.compile(r"✅ Issue #\d+ merged into ")
 ERROR_LINE_RE = re.compile(r"^(::error::|❌)")
+# #517: the gate's own rejection, the last thing it writes before it stops without pushing. A waiter killed by a
+# signal is judged from the gate's own log only when that log has one (or a landing, an INFRASTRUCTURE line, an
+# empty, flaky or red-base line): an ❌ line written before the gate decided (`Tests fail ...`, then a base run
+# the kill cut short) is not its verdict.
+GATE_REFUSED_RE = re.compile(r"^❌ .*NOT (pushing|closing)\.?\s*$", re.M)
+# A consumer gate wrapper's launch line, naming the log of the detached gate it waits on.
+GATE_LAUNCHED_RE = re.compile(r"gate launched:.*\blog [`'\"]?([^\s`'\"]+)")
+# How long a member a cycle left undecided is watched for a late landing (#517): a detached gate that outlived
+# its killed waiter lands within its own run; a day bounds the watch, never the gate.
+LATE_LANDING_WATCH_S = 24 * 3600
 INFRA_RE_DEFAULT = r"^::error::[A-Za-z0-9_-]+: INFRASTRUCTURE"
 # merge-to-integration.sh's lines for a rebase that left nothing to land (every commit dropped as
 # already upstream), matched at the start of a line with the gate's own marker, never a test's quote
@@ -363,6 +373,20 @@ class State:
 
     def plan(self):
         return _read_json(self.dir / "plan.json", {})
+
+    # members a cycle left undecided (#517): a gate whose waiter was killed may still land them
+    @property
+    def undecided_path(self):
+        return self.dir / "undecided.json"
+
+    def undecided(self):
+        return _read_json(self.undecided_path, [])
+
+    def save_undecided(self, rows):
+        if rows:
+            _write_json(self.undecided_path, rows)
+        else:
+            self.undecided_path.unlink(missing_ok=True)
 
     def clear_cycle(self):
         self.cycle_path.unlink(missing_ok=True)
@@ -662,6 +686,9 @@ class Cycle:
             self.log(f"ABORT: git fetch {c.remote} failed in {c.repo}: {f.stderr.strip()}")
             return 3, []
         self.reconcile()
+        late = self.close_late_landings()
+        if late and launchable is not None:
+            launchable = [x for x in launchable if str(x) not in late]
         pending = self.say.flush()
         if pending:
             self.log(f"{pending} tracker write(s) still queued from earlier cycles")
@@ -768,12 +795,82 @@ class Cycle:
         cur, nxt = self.state.record_batch(len(members), verdict)
         self.log(f"batch limit {cur} -> {nxt} (first gate {verdict}); landed {len(self.landed_total)}, returned {len(self.returned_total)}")
         left = [m for m in self.record["members"] if m["status"] in ("planned", "assembled", "gating")]
+        self.remember_undecided(left, verdict)
         if left:
             self._set_status(left, "requeued", "left in the queue, unfaulted")
             if self.state.unlaunch(left):
                 self.log(f"cleared the launched marker(s) of {' '.join('#' + m['issue'] for m in left)}: never decided, offered again")
         self.state.clear_cycle()
         return 0, []
+
+    def remember_undecided(self, left, verdict):
+        """#517: the members this cycle left undecided are kept (`undecided.json`) so the next cycle can find a late
+        landing: a gate whose waiter was killed may push minutes after the cycle filed it `infra`. A member this
+        cycle decided (landed, returned, landed nothing) leaves the list."""
+        mine = {m["issue"] for m in self.record.get("members", [])}
+        train = (self.record.get("trainBranches") or ["?"])[-1]
+        rows = [r for r in self.state.undecided() if r["issue"] not in mine]
+        rows += [{"issue": m["issue"], "branch": m["branch"], "tip": m["tip"], "train": train, "verdict": verdict, "ts": time.time()} for m in left]
+        self.state.save_undecided(rows)
+
+    def close_late_landings(self):
+        """#517: before planning, each member an earlier cycle left undecided whose tip is now on the integration
+        branch (the gate landed it after its waiter was killed) is closed out with the commit that landed it,
+        instead of being planned again. Returns the issues found landed. Rows older than LATE_LANDING_WATCH_S are
+        forgotten; the rest are kept until a cycle decides them."""
+        rows = self.state.undecided()
+        if not rows:
+            return set()
+        keep, done = [], set()
+        saved, self.record = self.record, {"members": []}
+        try:
+            for r in rows:
+                if time.time() - float(r.get("ts") or 0) > LATE_LANDING_WATCH_S:
+                    continue
+                proof = T.landing_proof(self.cfg, r["tip"])
+                if not proof:
+                    keep.append(r)
+                    continue
+                done.add(str(r["issue"]))
+                try:
+                    closed = json.loads(T.tracker(self.cfg, "issue_get", str(r["issue"])).stdout or "{}").get("state") == "CLOSED"
+                except (RuntimeError, ValueError):
+                    closed = False
+                if closed:
+                    self.log(f"#{r['issue']} ({r['branch']} @ {r['tip'][:10]}), left undecided by {r.get('train')}, is on {self.cfg.ref} and already closed")
+                    continue
+                landed, exact = self.landing_commit(r["tip"])
+                m = {"issue": r["issue"], "branch": r["branch"], "tip": r["tip"], "status": "gating"}
+                self.record["members"].append(m)
+                self.log(f"#{r['issue']} ({r['branch']} @ {r['tip'][:10]}) landed after {r.get('train')} was filed {r.get('verdict')}: "
+                         f"on {self.cfg.ref} as {landed[:10]} ({proof}); closed out, not planned again")
+                self._close_out(m, landed, r.get("train") or "?", proof=f"{proof}, found after that cycle ended {r.get('verdict')}", landed_is_this=exact)
+        finally:
+            self.record = saved
+            self.state.clear_cycle()   # _close_out's status writes went to a scratch record, not a live cycle
+            self.state.save_undecided(keep)
+        return done
+
+    def landing_commit(self, tip):
+        """(sha, exact): the integration branch's commit that landed <tip>: tip itself when it is in the first-parent
+        history (a fast-forward), the first-parent commit that merged it in, or the oldest of the branch's last 50
+        first-parent commits still carrying it (a rebase or squash landing); else the branch's head, inexact."""
+        c = self.cfg
+        head = T.git(c.repo, "rev-parse", c.ref).stdout.strip()
+        if T.git(c.repo, "merge-base", "--is-ancestor", tip, c.ref).returncode == 0:
+            if tip in T.git(c.repo, "rev-list", "--first-parent", c.ref).stdout.split():
+                return tip, True
+            path = T.git(c.repo, "rev-list", "--reverse", "--first-parent", "--ancestry-path", f"{tip}..{c.ref}").stdout.split()
+            return (path[0], True) if path else (head, False)
+        chain = T.git(c.repo, "rev-list", "--first-parent", "-n", "50", c.ref).stdout.split()
+        found = ""
+        for sha in chain:
+            if not T.landing_proof(c, tip, sha):
+                break
+            found = sha
+        if found and found != chain[-1]:
+            return found, True
+        return head, False
 
     def _full(self, tip, branch):
         r = T.git(self.cfg.repo, "rev-parse", "--verify", "--quiet", self.cfg.remote_ref(branch) + "^{commit}")
@@ -976,6 +1073,7 @@ class Cycle:
         # bisection holds out, so reading it named siblings the gate never saw.
         env = {**self._ledger_env(), "AUTOCODER_LANDING_BATCH": train.replace("/", "-"),
                "AUTOCODER_LANDING_MEMBERS": ",".join(str(m["issue"]) for m in members)}
+        self.gate_t0 = t0   # the gate's own log, read when its waiter dies by signal (#517), is this gate's only if written since
         with open(log_path, "w") as lf:
             r = subprocess.run(["bash", "-c", self.gate_command(train, sha)], stdout=lf, stderr=subprocess.STDOUT, cwd=str(self.cfg.repo), env=env)
         self.gates += 1
@@ -985,8 +1083,49 @@ class Cycle:
         """'green' | 'empty' | 'infra' | 'red' from the exit code, the log and git (a gate that pushed landed
         the members whatever it printed afterwards; a gate whose rebase left nothing to land is `empty`, a
         terminal verdict that blames nobody and is never bisected)."""
-        text = log_path.read_text(errors="replace")
+        text = Path(log_path).read_text(errors="replace")
         T.git(self.cfg.repo, "fetch", self.cfg.remote, "-q")
+        verdict, line = self._classify(rc_code, text, members)
+        if verdict != "signal":
+            return verdict, line
+        # #517: the waiter died by signal (a host sweep killed it), so its relay stopped short; the gate itself may
+        # have decided, or may still be running and land. Its own log is judged with the same rules, after a fresh
+        # fetch (a gate child that outlived the waiter may have pushed since).
+        own = self.gate_own_log(text)
+        if own:
+            T.git(self.cfg.repo, "fetch", self.cfg.remote, "-q")
+            verdict, line = self._classify(rc_code, text + "\n" + own.read_text(errors="replace"), members, own=True)
+            if verdict != "signal":
+                self.log(f"the gate's waiter ended by signal (exit {rc_code}) before relaying the verdict; the gate's own log {own} has it: {verdict}")
+                return verdict, line
+        return "infra", f"the gate ended by signal (exit {rc_code}) with no verdict"
+
+    def gate_own_log(self, text):
+        """The detached gate's own log (#517): the path a consumer gate wrapper names in its `gate launched: ... log
+        <path>` line, else merge-launch.sh's `autocoder-merge-<repo-id>-<issue>.log` (or a project launcher's
+        `autocoder-merge-<issue>.log`) for the gate issue in the gate dirs, written since this gate started."""
+        named = GATE_LAUNCHED_RE.findall(text)
+        if named and Path(named[-1]).is_file():
+            return Path(named[-1])
+        since = getattr(self, "gate_t0", None)
+        if since is None:
+            return None   # no gate of this cycle's started: a log found by name could be any earlier gate's
+        names = [f"autocoder-merge-{self.repo_id}-{self.rc.gate_issue}.log"] if self.repo_id else []
+        names.append(f"autocoder-merge-{self.rc.gate_issue}.log")
+        found = []
+        for d in T.default_gate_dirs():
+            for n in names:
+                p = d / n
+                try:
+                    if p.is_file() and p.stat().st_mtime >= since - 1:
+                        found.append(p)
+                except OSError:
+                    continue
+        return max(found, key=lambda p: p.stat().st_mtime) if found else None
+
+    def _classify(self, rc_code, text, members, own=False):
+        """judge()'s rules over one text. `signal`: ended by a signal with no verdict line of its own (with `own`,
+        the text includes the gate's own log, whose red counts only once the gate wrote its refusal)."""
         if rc_code == 0 and LANDED_RE.search(text):
             return "green", ""
         if members and all(tip_landed(self.cfg, m["tip"]) for m in members):
@@ -1007,10 +1146,10 @@ class Cycle:
         if red_files:
             return "red-base", f"red base: {' '.join(red_files)} (the gate's retest: fails on origin/{self.cfg.integration} too)"[:300]
         first = next((ln for ln in text.splitlines() if ERROR_LINE_RE.match(ln)), "")
-        if not first and (rc_code < 0 or rc_code > 128):
+        if (rc_code < 0 or rc_code > 128) and (not first or (own and not GATE_REFUSED_RE.search(text))):
             # Ended by a signal (a memory-cap kill, a host shutdown) with no verdict line of its own: the
             # host, not the tree, stopped it; nobody is blamed, bisected or held out.
-            return "infra", f"the gate ended by signal (exit {rc_code}) with no verdict"
+            return "signal", ""
         return "red", first[:300] or f"gate exited {rc_code} with no ::error:: line"
 
     def gate_set(self, members, first=False):
