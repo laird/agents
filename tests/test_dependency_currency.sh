@@ -347,6 +347,16 @@ chmod +x "$STUBS/npm"
 run "$P6b" "$TMP/out6n" "$TMP/err6n"
 if grep -q 'skip npm: ' "$TMP/err6n" && ! grep -qE 'pass|SPACETAIL' "$TMP/err6n" && grep -q 'https://\*\*\*@' "$TMP/err6n"; then
   ok "a space in a URL password is masked whole, before the cut"; else bad "spaced password: $(head -c 300 "$TMP/err6n")"; fi
+# a password holding both @ and a space (fails if the two masks run in the other order), and one
+# split across a newline in the tool's output
+cat > "$STUBS/npm" <<EOF2
+#!$(command -v bash)
+echo "fetch https://ci:p@ss wo-ATSPACE@reg.example.invalid/x" >&2
+printf 'GET https://ci:pass\nword-NEWLINE@reg.example.invalid/y\n' >&2; exit 1
+EOF2
+run "$P6b" "$TMP/out6o" "$TMP/err6o"
+if grep -q 'skip npm: ' "$TMP/err6o" && ! grep -qE 'ss wo|ATSPACE|pass|NEWLINE' "$TMP/err6o"; then
+  ok "a password with @ and a space, or split across lines, is masked whole"; else bad "@+space / newline password: $(head -c 300 "$TMP/err6o")"; fi
 
 # NUL-only output is not empty: it reaches the parser and is a skip
 printf '\0\0\0\0' > "$TMP/nul"; stub npm 0 "$TMP/nul"

@@ -57,8 +57,9 @@ skip() {
   echo "autocoder-security: skip $1: ${why:0:200}" >&2
 }
 # reason_of <file>: a file's text as a one-line reason. The whole file is masked
-# first and cut afterwards, so no cut can split a credential from its "@".
-reason_of() { sed -E -e "$MASK_USERINFO" -e "$MASK" "$1" | head -c 4096 | tr '\n' ' '; }
+# first and cut afterwards, so no cut can split a credential from its "@". Lines are joined before
+# the mask, so a newline inside a password cannot split it either (#504).
+reason_of() { tr '\n' ' ' < "$1" | sed -E -e "$MASK_USERINFO" -e "$MASK" | head -c 4096; }
 have() { command -v "$1" >/dev/null 2>&1; }
 
 if ! have python3; then
