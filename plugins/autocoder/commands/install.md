@@ -792,13 +792,15 @@ else
   echo "  ⏭️  REVIEW.md (skipped)"
 fi
 
-if [ "$USER_APPROVED_ALIASES" = "yes" ]; then
+# The install step sets USER_APPROVED_ALIASES to "auto" or "all" (#512). Name only
+# aliases the *-shell-aliases.sh files define (tests/test_install_alias_names.sh).
+if [ "$USER_APPROVED_ALIASES" = "auto" ] || [ "$USER_APPROVED_ALIASES" = "all" ]; then
   echo "  ✅ Shell aliases in $SHELL_RC"
   if [ "$HAS_TMUX" = true ]; then
-    echo "     → tmux: startt, joint, stopt, endt"
+    echo "     → Claude tmux: startclt, joinclt"
   fi
   if [ "$HAS_CMUX" = true ]; then
-    echo "     → cmux: startc, joinc, stopc, endc"
+    echo "     → Claude cmux: startclc, joinclc"
   fi
   if [ "$HAS_CODEX" = true ] && [ "$HAS_TMUX" = true ]; then
     echo "     → Codex tmux: startct, joinct"
