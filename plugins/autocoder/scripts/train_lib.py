@@ -1527,7 +1527,9 @@ def red_master_open(cfg: Config) -> list:
             continue
         full = issue if "comments" in issue else json.loads(tracker(cfg, "issue_get", str(number)).stdout)
         picked = pick_ready(cfg, ready_comments(full), number)
-        out.append({"number": number, "title": title, "branches": [picked["branch"]] if picked and picked.get("branch") else []})
+        created = it.get("createdAt") or issue.get("createdAt") or full.get("createdAt") or ""
+        out.append({"number": number, "title": title, "createdAt": created,
+                    "branches": [picked["branch"]] if picked and picked.get("branch") else []})
     return out
 
 
@@ -2013,11 +2015,11 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     in_flight = {int(x) for x in in_flight}
     gates = live_gates(cfg)   # once per listing: the host's live gates, which no item is planned beside
     reds = red_master_open(cfg)   # once per listing: the open red-integration issues (#7179), which hold every other item
-    for issue, tip in reoffer_for_reds(cfg, reds):   # #516: a red filed for a member's failure re-offers that member
-        say(f"re-offered #{issue} @ {tip}: an open red {cfg.integration} issue names the files its drop named")
     landed = landed_fix_map(cfg, reds)   # releaseOn landed: a red whose fix is on the tip with a green gate (#428)
     lifted = {n: sha for n, sha in landed.items() if sha not in _ci_red_shas(cfg)}   # a red CI puts that red back (#429)
     holding = [red for red in reds if red["number"] not in lifted]
+    for issue, tip in reoffer_for_reds(cfg, holding):   # #516: a red filed for a member's failure re-offers that member
+        say(f"re-offered #{issue} @ {tip}: an open red {cfg.integration} issue, filed after its drop, names the files the drop named")
     lifted_shas = [lifted[red["number"]] for red in reds if red["number"] in lifted]
     ci_backs = ci_hold_backs(cfg, landed)
     ci_greens = ci_green_notes(cfg, lifted)
@@ -2184,18 +2186,20 @@ def status_line(rows, when=None):
 
 
 # ── the planner ─────────────────────────────────────────────────────────────────────────
-def _drop_count(cfg: Config, name, issue, tip) -> int:
+def _rows(cfg: Config, name, issue, tip) -> list:
     f = cfg.state_dir / name
     if not f.is_file():
-        return 0
-    return sum(1 for ln in f.read_text().splitlines() if ln.split("\t")[:2] == [str(issue), tip])
+        return []
+    return [ln.split("\t") for ln in f.read_text().splitlines() if ln.split("\t")[:2] == [str(issue), tip]]
 
 
 def drops_left(cfg: Config, issue, tip) -> int:
-    """The drops of <tip> still standing: its rows in dropped.tsv less its rows in reoffered.tsv (#516). A re-offer
-    row is written when later evidence puts the failure on the integration branch, so it cancels one drop; a train
-    that takes the re-offered tip and drops it again leaves one standing."""
-    return _drop_count(cfg, "dropped.tsv", issue, tip) - _drop_count(cfg, "reoffered.tsv", issue, tip)
+    """The drops of <tip> still standing: its rows in dropped.tsv less the drops a re-offer row cancelled (#516).
+    A re-offer row names the drop it cancels by number (its 5th column, `drop N`), so two writers that re-offer the
+    same drop at once cancel it once, and a train that drops the re-offered tip again leaves one drop standing."""
+    drops = len(_rows(cfg, "dropped.tsv", issue, tip))
+    cancelled = {r[4] for r in _rows(cfg, "reoffered.tsv", issue, tip) if len(r) > 4}
+    return drops - len({c for c in cancelled if c.startswith("drop ") and c[5:].isdigit() and 1 <= int(c[5:]) <= drops})
 
 
 def retry_clears_drop(cfg: Config, ov: Overrides, issue, tip) -> bool:
@@ -2237,9 +2241,11 @@ def reoffer_note(cfg: Config, issue, tip) -> str:
 
 
 def reoffer_drops(cfg: Config, covers, why) -> list:
-    """Re-offer every standing drop whose failure the new evidence puts on the integration branch (#516): `covers`
-    takes a drop's failing files and says whether the evidence names all of them. A drop that recorded no files
-    is never re-offered this way. Appends a re-offer row per drop; returns [(issue, tip)]."""
+    """Re-offer the standing drop of each issue's latest dropped tip when new evidence puts its failure on the
+    integration branch (#516): `covers(files, dropped_at)` says whether the evidence names every failing file of a
+    drop made at `dropped_at`. Only the latest tip of an issue counts (an older tip was re-banked past), and a drop
+    that recorded no files is never re-offered this way. Appends a re-offer row per drop; returns [(issue, tip)].
+    The append is best effort: a state directory the caller cannot write (a read-only `queue`) re-offers nothing."""
     f = cfg.state_dir / "dropped.tsv"
     if not f.is_file():
         return []
@@ -2247,24 +2253,40 @@ def reoffer_drops(cfg: Config, covers, why) -> list:
     for ln in f.read_text().splitlines():
         p = ln.split("\t")
         if len(p) > 1:
-            latest[(p[0], p[1])] = p[4].split() if len(p) > 4 else []
+            latest[p[0]] = (p[1], p[2] if len(p) > 2 else "", p[4].split() if len(p) > 4 else [])
     out = []
-    for (issue, tip), files in latest.items():
-        if files and drops_left(cfg, issue, tip) > 0 and covers(files):
+    for issue, (tip, at, files) in latest.items():
+        left = drops_left(cfg, issue, tip)
+        if not files or left <= 0 or not covers(files, at):
+            continue
+        drops = len(_rows(cfg, "dropped.tsv", issue, tip))
+        stamp = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        try:
             with open(cfg.state_dir / "reoffered.tsv", "a") as g:
-                g.write(f"{issue}\t{tip}\t{datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\t{why}\n")
-            out.append((issue, tip))
+                g.write(f"{issue}\t{tip}\t{stamp}\t{why}\tdrop {drops}\n")
+        except OSError:
+            continue
+        out.append((issue, tip))
     return out
 
 
+def _names_file(text, path) -> bool:
+    """True when <text> names <path> as a whole token, not inside a longer name (`a.py` is not in `data.py`)."""
+    return re.search(r"(?<![\w./-])" + re.escape(path) + r"(?![\w./-])", text) is not None
+
+
 def reoffer_for_reds(cfg: Config, reds) -> list:
-    """Re-offer drops whose failing files an open red-integration issue's title names (#516): the failure was the
-    integration branch's, filed as its own red, so the returned member was not at fault."""
+    """Re-offer drops whose failing files a red-integration issue still holding the queue names in its title, when
+    the red was filed after the drop (#516): the failure was the integration branch's, filed as its own red, so the
+    returned member was not at fault. A red with no creation time, or filed before the drop, re-offers nothing: the
+    member may have been dropped for the very file the red already said was broken."""
     out = []
     for red in reds:
-        title = red.get("title") or ""
-        named = lambda files, t=title: all(x in t for x in files)
-        out += reoffer_drops(cfg, named, f"re-offered: red {cfg.integration} #{red['number']} names the same failing file(s)")
+        title, created = red.get("title") or "", red.get("createdAt") or ""
+        if not created:
+            continue
+        named = lambda files, at, t=title, c=created: bool(at) and at < c and all(_names_file(t, x) for x in files)
+        out += reoffer_drops(cfg, named, f"re-offered: red {cfg.integration} #{red['number']}, filed after the drop, names the same failing file(s)")
     return out
 
 

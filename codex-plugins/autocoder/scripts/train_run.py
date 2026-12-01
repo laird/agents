@@ -1283,7 +1283,7 @@ class Cycle:
         integration branch's red, not its own: re-offer it at the tip it has, with a note, without a re-bank."""
         red = set(base_red)
         why = f"re-offered: a later gate proved the failing file(s) red on `{self.cfg.integration}` alone"
-        for issue, tip in T.reoffer_drops(self.cfg, lambda files: set(files) <= red, why):
+        for issue, tip in T.reoffer_drops(self.cfg, lambda files, at: set(files) <= red, why):
             self.log(f"re-offered #{issue} @ {tip}: its drop's failing files are red on {self.cfg.ref} alone")
             self.say.say(issue, f"re-offered at `{tip}`: the failure it was returned for is red on `{self.cfg.integration}` alone "
                                 f"(a later gate's retest), so it was not this branch's. The next train offers it as it is; no re-bank needed.")

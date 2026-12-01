@@ -827,10 +827,10 @@ def test_later_evidence_that_the_base_is_red_re_offers_a_dropped_tip_once(fx):
     (cfg.state_dir / "dropped.tsv").write_text(
         f"{a}\t{ta}\t2026\tdefect\ttests/test_x.py tests/test_y.py\n"
         f"{b}\t{tb}\t2026\tregen\t\n")   # b's drop named no files: no evidence can clear it
-    assert T.reoffer_drops(cfg, lambda files: set(files) <= {"tests/test_x.py"}, "why") == []   # covers only one of a's files
+    assert T.reoffer_drops(cfg, lambda files, at: set(files) <= {"tests/test_x.py"}, "why") == []   # covers only one of a's files
     why = "re-offered: a later gate proved the failing file(s) red on master alone"
-    assert T.reoffer_drops(cfg, lambda files: set(files) <= {"tests/test_x.py", "tests/test_y.py"}, why) == [(str(a), ta)]
-    assert T.reoffer_drops(cfg, lambda files: True, why) == []   # once: the drop no longer stands
+    assert T.reoffer_drops(cfg, lambda files, at: set(files) <= {"tests/test_x.py", "tests/test_y.py"}, why) == [(str(a), ta)]
+    assert T.reoffer_drops(cfg, lambda files, at: True, why) == []   # once: the drop no longer stands
     q = fx.queue()
     assert (q[a]["state"], q[a]["note"]) == ("queue", why)
     assert q[b]["state"] == "train-dropped"
@@ -841,17 +841,37 @@ def test_later_evidence_that_the_base_is_red_re_offers_a_dropped_tip_once(fx):
     assert fx.queue()[a]["state"] == "train-dropped"
 
 
-def test_an_open_red_integration_issue_naming_the_files_re_offers_the_drop(fx):
+def test_an_open_red_integration_issue_filed_after_the_drop_and_naming_the_files_re_offers_it(fx):
     fx.branch("feature/a", {"a.txt": "1\n"})
     a = fx.ready("a", "feature/a")
     cfg = fx.cfg()
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
     ta = T.short_tip(cfg, "feature/a")
-    (cfg.state_dir / "dropped.tsv").write_text(f"{a}\t{ta}\t2026\tdefect\ttests/test_x.py\n")
-    assert T.reoffer_for_reds(cfg, [{"number": 9, "title": "Red master: tests/test_other.py fails"}]) == []
-    assert T.reoffer_for_reds(cfg, [{"number": 9, "title": "Red master: tests/test_x.py fails on master"}]) == [(str(a), ta)]
+    (cfg.state_dir / "dropped.tsv").write_text(f"{a}\t{ta}\t2026-12-01T10:00:00Z\tdefect\ttests/test_x.py\n")
+    red = lambda title, at: [{"number": 9, "title": title, "createdAt": at}]
+    assert T.reoffer_for_reds(cfg, red("Red master: tests/test_other.py fails", "2026-12-01T11:00:00Z")) == []
+    assert T.reoffer_for_reds(cfg, red("Red master: unit/tests/test_x.py.bak fails", "2026-12-01T11:00:00Z")) == []   # whole tokens only
+    assert T.reoffer_for_reds(cfg, red("Red master: tests/test_x.py fails", "2026-12-01T09:00:00Z")) == []   # filed before the drop
+    assert T.reoffer_for_reds(cfg, red("Red master: tests/test_x.py fails", "")) == []                      # no creation time
+    assert T.reoffer_for_reds(cfg, red("Red master: tests/test_x.py fails on master", "2026-12-01T11:00:00Z")) == [(str(a), ta)]
     q = fx.queue()[a]
     assert q["state"] == "queue" and "#9" in q["note"]
+
+
+def test_only_the_latest_dropped_tip_is_re_offered_and_a_re_offer_cancels_its_drop_once(fx):
+    # #516 review: an old tip the issue was re-banked past is never re-offered; two writers re-offering the same drop
+    # (the daemon and a `queue` reader) cancel it once, so a later drop of the re-offered tip stands.
+    cfg = fx.cfg()
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.state_dir / "dropped.tsv").write_text("7\told0000000\t2026\tdefect\tt.test\n7\tnew0000000\t2026\tdefect\tt.test\n")
+    assert T.reoffer_drops(cfg, lambda files, at: True, "w") == [("7", "new0000000")]
+    assert T.drops_left(cfg, "7", "old0000000") == 1
+    with open(cfg.state_dir / "reoffered.tsv", "a") as f:   # a second writer's row for the same drop
+        f.write("7\tnew0000000\t2026\tw\tdrop 1\n")
+    assert T.drops_left(cfg, "7", "new0000000") == 0
+    with open(cfg.state_dir / "dropped.tsv", "a") as f:
+        f.write("7\tnew0000000\t2026\tdefect\tt.test\n")
+    assert T.drops_left(cfg, "7", "new0000000") == 1
 
 
 def test_merge_fault_hook_drops_a_candidate_whose_generator_failed(fx):
