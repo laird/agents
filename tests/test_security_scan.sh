@@ -116,6 +116,14 @@ cat > "$FIX/govulncheck.json" <<'EOF'
               "trace": [{"module": "golang.org/x/crypto", "version": "v0.16.0", "package": "golang.org/x/crypto/ssh"}]}
 }
 EOF
+# What a module-level scan (-scan=module) reports: the config names the level, and every
+# finding's trace stops at the module.
+cat > "$FIX/govulncheck-module.json" <<'EOF'
+{"config": {"protocol_version": "v1.0.0", "scan_level": "module"}}
+{"osv": {"id": "GO-2026-0100", "summary": "Request smuggling in x/net", "aliases": ["CVE-2026-0100"]}}
+{"finding": {"osv": "GO-2026-0100", "fixed_version": "v0.23.0",
+             "trace": [{"module": "golang.org/x/net", "version": "v0.20.0"}]}}
+EOF
 cat > "$FIX/osv.json" <<'EOF'
 {"results":[{"source":{"path":"/repo/go.sum","type":"lockfile"},"packages":[
   {"package":{"name":"golang.org/x/net","version":"v0.20.0","ecosystem":"Go"},
@@ -178,7 +186,9 @@ exit 1
 EOF
 cat > "$STUB/govulncheck" <<EOF
 #!/bin/bash
-echo "govulncheck \$*" >> "$LOG"; cat "$FIX/govulncheck.json"; exit 3
+echo "govulncheck \$*" >> "$LOG"; echo "GOTOOLCHAIN=\${GOTOOLCHAIN:-unset}" >> "$LOG"
+[ -n "\${GOVULN_MODULE:-}" ] && { cat "$FIX/govulncheck-module.json"; exit 3; }
+cat "$FIX/govulncheck.json"; exit 3
 EOF
 cat > "$STUB/osv-scanner" <<EOF
 #!/bin/bash
@@ -409,6 +419,18 @@ check "an unknown argument is a usage error (exit 2)" '[ "$RC" -eq 2 ]'
 NOTGIT="$TMP/notgit"; mkdir -p "$NOTGIT"
 run "$NOTGIT"
 check "outside a git checkout: exit 2" '[ "$RC" -eq 2 ]'
+
+# ── 6b. govulncheck builds nothing unless asked (#511) ───────────────────────
+: > "$LOG"
+OSV_EMPTY=1 run "$R" --sources govulncheck
+check "govulncheck by default scans the module graph only (-scan=module), no package load" 'grep -qx "govulncheck -scan=module -json ./..." "$LOG"'
+check "govulncheck by default may not fetch a toolchain (GOTOOLCHAIN=local)" 'grep -qx "GOTOOLCHAIN=local" "$LOG"'
+: > "$LOG"
+AUTOCODER_GOVULNCHECK_SYMBOL=1 OSV_EMPTY=1 run "$R" --sources govulncheck
+check "AUTOCODER_GOVULNCHECK_SYMBOL=1 restores the symbol scan" 'grep -qx "govulncheck -json ./..." "$LOG" && ! grep -q -- "-scan=module" "$LOG" && grep -qx "GOTOOLCHAIN=unset" "$LOG"'
+GOVULN_MODULE=1 run "$R" --sources govulncheck
+L=$(printf '%s\n' "$OUT" | grep "GO-2026-0100\|CVE-2026-0100" | head -1)
+check "a module-level finding is medium, not 'required but not imported'" '[ -n "$L" ] && [ "$(field "$L" severity)" = "medium" ] && case "$(field "$L" detail)" in *"module-level scan does not check"*) true ;; *) false ;; esac'
 
 # ── 7. read-only ─────────────────────────────────────────────────────────────
 check "never touches the tracker: no issue layer, no gh write verbs" '! grep -qE "issue-fns|issue_(create|comment|update)|gh (issue|api -X|api --method)" "$SCAN"'

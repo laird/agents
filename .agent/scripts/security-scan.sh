@@ -28,7 +28,9 @@
 #                    resolution, so the scan refuses the file itself).
 #                    AUTOCODER_PIP_AUDIT_RESOLVE=1 restores resolution in a temporary venv
 #                    (transitive dependencies too; it builds sdists, so only where trusted).
-#   govulncheck      govulncheck -json ./...         (go.mod)
+#   govulncheck      govulncheck -scan=module -json  (go.mod; reads the module graph with
+#                                                     GOTOOLCHAIN=local, so it builds no
+#                                                     package and fetches no toolchain)
 #   osv-scanner      osv-scanner --format json -r .  (any lockfile it recognises)
 #
 # OUTPUT: one JSON object per finding on stdout, in the finding schema of #482's design
@@ -242,7 +244,19 @@ if wanted pip-audit; then
 fi
 if wanted govulncheck; then
   if [ -f go.mod ]; then
-    need_tool govulncheck govulncheck && run_scanner govulncheck govulncheck -json ./...
+    # A symbol scan loads packages through `go list -export`, which compiles the
+    # dependencies (cgo included) and may fetch a toolchain: third-party build code,
+    # run unattended on every worker tick (#511, as #509 for pip-audit). By default
+    # scan the module graph only: every advisory against a required module, without
+    # whether the code calls it. AUTOCODER_GOVULNCHECK_SYMBOL=1 restores the symbol
+    # scan where the module's dependencies are trusted.
+    if need_tool govulncheck govulncheck; then
+      if [ "${AUTOCODER_GOVULNCHECK_SYMBOL:-}" = 1 ]; then
+        run_scanner govulncheck govulncheck -json ./...
+      else
+        run_scanner govulncheck env GOTOOLCHAIN=local govulncheck -scan=module -json ./...
+      fi
+    fi
   else
     skip govulncheck "no go.mod"
   fi
@@ -469,10 +483,12 @@ def pip_audit(docs):
                      f"Advisory {v.get('id') or 'unknown'}; severity is not reported by pip-audit.")
 
 def govulncheck(docs):
-    osvs, found = {}, {}
+    osvs, found, module_scan = {}, {}, False
     for d in docs:
         if not isinstance(d, dict):
             continue
+        if isinstance(d.get("config"), dict) and d["config"].get("scan_level") == "module":
+            module_scan = True
         if isinstance(d.get("osv"), dict):
             osvs[d["osv"].get("id")] = d["osv"]
         f = d.get("finding")
@@ -490,8 +506,14 @@ def govulncheck(docs):
     for (oid, mod), (ver, fixed, level) in sorted(found.items(), key=lambda x: (str(x[0][0]), str(x[0][1]))):
         o = osvs.get(oid) or {}
         how = ("called from this module's code", "imported but not called", "required but not imported")[2 - level]
+        sev = "high" if level == 2 else "low" if level == 0 else "medium"
+        if module_scan:
+            # A module scan never looks at packages, so "only required" is not known:
+            # the code may call the vulnerable symbol (#511).
+            how = "the module is required; a module-level scan does not check whether the code calls it"
+            sev = "medium"
         vuln("govulncheck", "go", mod or "unknown", advisory(oid, o.get("aliases") or []),
-             "high" if level == 2 else "low" if level == 0 else "medium",
+             sev,
              ver, fixed, o.get("summary") or "", f"https://pkg.go.dev/vuln/{oid}",
              f"Advisory {oid}; {how}.")
 
