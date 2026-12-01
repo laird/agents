@@ -76,3 +76,8 @@ export AUTOCODER_REBOOT_STATE_DIR
 XDG_STATE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/test-state-home.XXXXXX" 2>/dev/null || mktemp -d "/tmp/test-state-home.XXXXXX") \
   || { echo "private-event-logs.sh: cannot create a private XDG_STATE_HOME; refusing to run against the real one" >&2; exit 1; }
 export XDG_STATE_HOME
+
+# The security tick (#488): fix-loop-gate.sh starts security-tick.sh on every tick,
+# which runs the real scanners and files findings. A test that drives the gate must
+# not do that; test_security_tick.sh turns it back on for its own runs.
+export AUTOCODER_SECURITY_TICK=0

@@ -97,6 +97,11 @@ if [ -z "${ISSUE_SOURCE:-}" ]; then
   exit 2
 fi
 
+# ── Security and dependency findings, at most once per interval (#488) ──
+# Detached and stamp-guarded, so it costs a busy or idle tick almost nothing and
+# never fails or blocks it. Before the resume step, so it runs whatever this worker holds.
+[ -f "${SCRIPT_DIR}/security-tick.sh" ] && { bash "${SCRIPT_DIR}/security-tick.sh" --detach >/dev/null 2>&1 || true; }
+
 # ── 0. Resume this worktree's own claim before claiming anything new (#182) ──
 # A worker compacted, cleared or restarted mid-issue would otherwise claim fresh
 # work and strand its own `working` issue. AUTOCODER_RESUME_OWN_CLAIM=0 disables.
