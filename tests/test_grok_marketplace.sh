@@ -149,7 +149,8 @@ TIMEOUT_CMD=$(command -v timeout || command -v gtimeout || true)
 run_grok() {
   local bin="$1"; shift
   [ -n "$TIMEOUT_CMD" ] || return 125
-  HOME="$ISO" "$TIMEOUT_CMD" "$GROK_TIMEOUT" "$bin" "$@"
+  # -k: a grok that ignores TERM is killed 5s later, so the bound holds.
+  HOME="$ISO" "$TIMEOUT_CMD" -k 5 "$GROK_TIMEOUT" "$bin" "$@"
 }
 
 # Self-tests of the guard, with stubs (no real grok, no network).
@@ -181,7 +182,8 @@ if [ -n "$TIMEOUT_CMD" ]; then
 fi
 rm -rf "$STUB"
 
-GROK_BIN=$(resolve_grok 2> "${TMPDIR:-/tmp}/grok-why.$$"); GROK_WHY=$(cat "${TMPDIR:-/tmp}/grok-why.$$"); rm -f "${TMPDIR:-/tmp}/grok-why.$$"
+WHY_FILE=$(mktemp)
+GROK_BIN=$(resolve_grok 2> "$WHY_FILE"); GROK_WHY=$(cat "$WHY_FILE"); rm -f "$WHY_FILE"
 if [ -z "$GROK_BIN" ]; then
   [ "$GROK_WHY" = "grok not on PATH" ] || echo "WARN: live grok checks skipped: $GROK_WHY"
   ok "live grok checks skipped ($GROK_WHY)"
@@ -198,6 +200,8 @@ else
   if [ "$LIVE_RC" -eq 124 ]; then
     echo "WARN: live grok checks skipped: a grok call took longer than ${GROK_TIMEOUT}s"
     ok "live grok checks skipped (timed out)"
+  elif [ "$LIVE_RC" -ne 0 ]; then
+    bad "live grok call failed (exit $LIVE_RC)"
   else
     python3 - "$ISO/list.json" << 'PY'
 import json, sys
