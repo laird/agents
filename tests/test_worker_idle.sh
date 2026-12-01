@@ -109,10 +109,10 @@ if grep -qE 'grep -qiE "\(no\.\*issues\|waiting\|idle\|╰\|❯' "$MOD" 2>/dev/n
 else
   echo "PASS: modernize.md does not dispatch on a prompt-character grep"; PASS=$((PASS + 1))
 fi
-assert_eq "modernize.md double-samples before dispatching" "yes" \
-  "$(grep -qE 'S1" != "\$S2' "$MOD" && echo yes || echo no)"
-assert_eq "modernize.md skips the manager's own pane" "yes" \
-  "$(grep -q 'TMUX_PANE' "$MOD" && echo yes || echo no)"
+# Since #493 modernize dispatches nothing itself: it files the plan's phases as issues
+# and the fix-loop swarm claims them, so no idle-pane detection is left to get wrong.
+assert_eq "modernize.md types nothing into worker panes (#493)" "no" \
+  "$(grep -qE 'tmux send-keys|cmux send' "$MOD" && echo yes || echo no)"
 
 # ── Test 7: the README's "How Dispatching Works" examples are copy-pasted by
 #    operators, so a stale `capture-pane | tail -15  # Check` there reintroduces
