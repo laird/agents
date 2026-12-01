@@ -436,7 +436,7 @@ git commit -m "ADR-0003: Researched MessagePack (recommended)"
 
 #### When Decision Made
 
-> **Tracked run (autocoder installed):** log with autocoder's writer instead, with the same four arguments: `"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Title" "What" "Why" "Impact"` (`$AUTOCODER_SCRIPTS` is the autocoder scripts directory `/modernize` locates). `./scripts/append-to-history.sh` is the project copy the single-session setup creates (see protocols-overview.md).
+> **Tracked run (autocoder installed):** log with autocoder's writer instead, with the same four arguments: `"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Title" "What" "Why" "Impact"` `$AUTOCODER_SCRIPTS` is not set for you: point it at autocoder's scripts directory first (`.agent/scripts` or `plugins/autocoder/scripts` in the repo, else the installed autocoder plugin's `scripts/`; `/modernize`'s Prerequisites Check shows the search). `./scripts/append-to-history.sh` is the project copy the single-session setup creates (see protocols-overview.md).
 
 ```bash
 # Update ADR with decision

@@ -21,9 +21,14 @@ for dir in plugins/modernize/protocols .agent/protocols; do
   done
 done
 
-# The .agent copy of adr-lifecycle.md differs from the plugin copy only in the agent-file name.
-d=$(diff "$ROOT/plugins/modernize/protocols/adr-lifecycle.md" "$ROOT/.agent/protocols/adr-lifecycle.md" | grep -c '^[<>]')
-if [ "$d" -eq 2 ]; then ok "adr-lifecycle.md copies match apart from CLAUDE.md/GEMINI.md"; else bad "adr-lifecycle.md copies differ in $d lines"; fi
+# The .agent copy of adr-lifecycle.md differs from the plugin copy only in the agent-file name:
+# with GEMINI.md read as CLAUDE.md the two must be identical, so any other drift fails.
+if diff -q <(sed 's/GEMINI\.md/CLAUDE.md/g' "$ROOT/.agent/protocols/adr-lifecycle.md") \
+           "$ROOT/plugins/modernize/protocols/adr-lifecycle.md" >/dev/null; then
+  ok "adr-lifecycle.md copies match apart from CLAUDE.md/GEMINI.md"
+else
+  bad "adr-lifecycle.md copies differ beyond CLAUDE.md/GEMINI.md"
+fi
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
