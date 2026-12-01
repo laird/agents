@@ -37,6 +37,28 @@ def rows_of(path):
 
 
 # ── writer ──────────────────────────────────────────────────────────────────
+def test_every_cause_the_train_writes_is_one_the_writer_accepts(tmp_path):
+    """#502: the train's timing() discards the writer's refusal, so a batch or returned row whose cause the
+    writer does not accept (`flaky` once was) is lost silently, and so is a non-green batch with no cause."""
+    sys.path.insert(0, str(SCRIPTS))
+    try:
+        import train_run
+    finally:
+        sys.path.remove(str(SCRIPTS))
+    src = (SCRIPTS / "train_run.py").read_text()
+    returned = set(re.findall(r'\bcause="([^"]+)"', src)) | set(re.findall(r'"--cause", "([^"]+)"', src))
+    for verdict, cause in train_run.BATCH_CAUSES.items():
+        log = tmp_path / f"{verdict}.jsonl"
+        r = write(log, "batch", "--batch", "b1", "--members", "7", "--verdict", "red" if verdict != "infra" else "infra", "--cause", cause)
+        assert r.returncode == 0, (verdict, cause, r.stderr)
+    for cause in returned:
+        r = write(tmp_path / "c.jsonl", "change", "--issue", "7", "--event", "returned", "--cause", cause)
+        assert r.returncode == 0, (cause, r.stderr)
+    # every verdict judge() can return that is not green (or not a batch) has a cause
+    judged = set(re.findall(r'return "([a-z-]+)", ', src))
+    assert judged - {"green", "regen"} <= set(train_run.BATCH_CAUSES), judged - set(train_run.BATCH_CAUSES)
+
+
 def test_writer_rows_and_nulls_not_zeros(tmp_path):
     log = tmp_path / "l.jsonl"
     assert write(log, "change", "--issue", "7", "--event", "ready", "--ts", "2026-11-01T10:00:00Z").returncode == 0

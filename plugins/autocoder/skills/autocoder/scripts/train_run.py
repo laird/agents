@@ -81,6 +81,11 @@ NOTHING_LANDED = "landed nothing (regenerate-only or already on the integration 
 RED_BASE_RE = re.compile(r"^merge-to-integration: RED-BASE -- .*$", re.M)
 # The gate re-ran the failing files on the same tree and they passed: the red did not reproduce (nobody's).
 FLAKY_RE = re.compile(r"^merge-to-integration: FLAKY -- .*$", re.M)
+# The cause the train's batch row carries for each non-green verdict. landing-timings.py refuses a non-green
+# row with no cause, or a cause outside its CAUSES, and timing() discards the refusal, so a verdict missing
+# here, or a typo, loses the row silently (#502: `flaky` was refused and a plain red passed no cause).
+# `red` is `defect`, the cause the gate writes on the same batch id.
+BATCH_CAUSES = {"red": "defect", "infra": "infra", "empty": "other", "red-base": "red-integration", "flaky": "flaky"}
 # The gate's per-file retest verdicts (#298): each file that failed on the integrated tree, re-run on the
 # integration branch alone. "fails ... too" is the base's red; the other two wordings are the change's.
 RETEST_RED_RE = re.compile(r"^\s+(\S+): fails on origin/\S+ too \(red base, not this change's\)\s*$", re.M)
@@ -932,7 +937,7 @@ class Cycle:
                 alone = self.attribute_regeneration(hook, scratch, base, assembled)
                 if alone:
                     for m in alone:
-                        self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {r.returncode}: {last}), and it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)", cause="regenerate", log_path=None)
+                        self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {r.returncode}: {last}), and it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)", cause="regen", log_path=None)
                     raise FaultError(f"regeneration failed (exit {r.returncode}): {last}; it fails alone for {', '.join('#' + m['issue'] for m in alone)}, returned to their owners; the next cycle trains the rest")
             raise FaultError(f"regeneration failed (exit {r.returncode}): {last}"
                              + (f"; members whose diff touches the files it names: {', '.join('#' + m['issue'] for m in blamed)}" if blamed else ""))
@@ -1031,8 +1036,7 @@ class Cycle:
             # row with the publish seconds once the close-out is done.
             self.timing("batch", "--batch", batch_id, "--members", member_ids, "--assembly-s", assembly_s, "--gate-s", gate_s,
                         "--verdict", {"green": "green", "red": "red", "infra": "infra", "empty": "aborted", "red-base": "red", "flaky": "aborted"}[verdict],
-                        *(["--cause", "infra"] if verdict == "infra" else ["--cause", "other"] if verdict == "empty"
-                          else ["--cause", "red-integration"] if verdict == "red-base" else ["--cause", "flaky"] if verdict == "flaky" else []))
+                        *(["--cause", BATCH_CAUSES[verdict]] if verdict in BATCH_CAUSES else []))
             if verdict == "infra":
                 self.gate_end_event(gate_since, train, gate_s, line)
             if verdict == "green":

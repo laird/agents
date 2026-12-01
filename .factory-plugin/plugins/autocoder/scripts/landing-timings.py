@@ -72,7 +72,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 CHANGE_EVENTS = ("claimed", "ready", "launched", "batched", "landed", "returned", "rebase", "precheck")
-CAUSES = ("defect", "conflict", "stale-base", "red-integration", "infra", "docs-resync", "other")
+CAUSES = ("defect", "conflict", "stale-base", "red-integration", "infra", "flaky", "docs-resync", "regen", "other")
 VERDICTS = ("green", "red", "aborted", "infra")
 PLAN_VERDICTS = ("train", "skip", "drop", "fault")
 UNCACHEABLE_CONCLUSIONS = ("unknown", "pending", "none", "")   # not a verdict: the report asks the forge again
