@@ -75,7 +75,21 @@ else
 fi
 wanted() { case "$WANT" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
-skip() { echo "autocoder-security: skip $1: $2" >&2; }
+# Mask credentials in text bound for stderr (#497, #501), the same shapes as the
+# Python mask() below:
+#   scheme://user:pass@host   URL userinfo, greedy to the last @ in the word
+#   user:pass@host            no scheme; the password may not hold /
+#   Bearer|Basic <cred>       and "Authorization: token <cred>"
+#   --password=<v> --token <v> and similar flags
+mask_secrets() {
+  sed -E \
+    -e 's#((^|[^[:alnum:]_])([Bb]earer|[Bb]asic)[[:space:]]+)[^[:space:]"'"'"',;]+#\1***#g' \
+    -e 's#([Aa]uthorization:[[:space:]]*[Tt]oken[[:space:]]+)[^[:space:]"'"'"',;]+#\1***#g' \
+    -e 's#(--?(password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)(=|[[:space:]]+))[^[:space:]"'"'"',;]+#\1***#g' \
+    -e 's#(^|[[:space:]"'"'"'(<=,])[^[:space:]:/@"'"'"'(<=,]+:[^[:space:]/"'"'"']*@#\1***@#g' \
+    -e 's#://[^[:space:]]*@#://***@#g'
+}
+skip() { echo "autocoder-security: skip $1: $(printf '%s' "$2" | mask_secrets)" >&2; }
 
 REPO=$(git -C "${REPO:-.}" rev-parse --show-toplevel 2>/dev/null) || {
   echo "security-scan.sh: not a git checkout: ${REPO:-.}" >&2; exit 2; }
@@ -91,11 +105,11 @@ capped() {
 # The first line of a command's stderr, trimmed, as a skip reason.
 reason_from() {
   local r
-  # Strip URL credentials (an index URL with user:token@) before the reason is cut and
-  # printed. Greedy to the last @ in the word, so a password holding / or @ is masked
-  # whole (#497); it may over-mask a URL path, never under-mask.
+  # Mask credentials before the reason is cut, so a cut cannot leave a password's
+  # head unmasked (#497, #501). The URL mask is greedy to the last @ in the word, so a
+  # password holding / or @ is masked whole; it may over-mask a URL path, never under-mask.
   r=$(grep -v '^[[:space:]]*$' "$1" 2>/dev/null | head -1 | tr -d '\r' \
-      | sed -E 's#://[^[:space:]]*@#://***@#g' | cut -c1-200)
+      | mask_secrets | cut -c1-200)
   printf '%s' "${r:-exit $2}"
 }
 
@@ -215,10 +229,22 @@ ECOSYSTEMS = {"rust": "cargo", "crates.io": "cargo", "cargo": "cargo",
               "nuget": "nuget", "composer": "composer", "packagist": "composer"}
 GHSA = re.compile(r"GHSA(-[0-9a-z]{4}){3}", re.I)
 
-CRED = re.compile(r"://\S*@")  # greedy to the last @ in the word: a password may hold / or @ (#497)
+# Credential shapes, as mask_secrets in the shell part (#497, #501).
+SECRET_SUBS = [
+    (re.compile(r"((?:^|[^\w])(?:[Bb]earer|[Bb]asic)\s+)[^\s\"',;]+"), r"\1***"),
+    (re.compile(r"([Aa]uthorization:\s*[Tt]oken\s+)[^\s\"',;]+"), r"\1***"),
+    (re.compile(r"(--?(?:password|passwd|pass|token|access-token|auth-token|api-key|apikey|secret)(?:=|\s+))[^\s\"',;]+"), r"\1***"),
+    (re.compile(r"(^|[\s\"'(<=,])[^\s:/@\"'(<=,]+:[^\s/\"']*@"), r"\1***@"),
+    (re.compile(r"://\S*@"), "://***@"),  # greedy to the last @ in the word: a password may hold / or @ (#497)
+]
+
+def mask(text):
+    for pat, repl in SECRET_SUBS:
+        text = pat.sub(repl, text)
+    return text
 
 def skip(src, why):
-    why = CRED.sub("://***@", str(why))[:200]  # a scanner's own error text may hold a URL with credentials
+    why = mask(str(why))[:200]  # a scanner's own error text may hold a URL with credentials
     print(f"autocoder-security: skip {src}: {why}", file=sys.stderr)
 
 def documents(path):

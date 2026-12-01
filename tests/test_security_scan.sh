@@ -140,6 +140,7 @@ cat > "$STUB/npm" <<EOF
 echo "npm \$*" >> "$LOG"
 [ -n "\${NPM_ERROR:-}" ] && { echo '{"error":{"code":"E401","summary":"Unable to authenticate, need: Basic realm"}}'; exit 1; }
 [ -n "\${NPM_CREDERR:-}" ] && { echo '{"error":{"code":"E403","summary":"403 Forbidden - GET https://bob:hunter2@reg.example.test/-/npm/v1/security/audits"}}'; exit 1; }
+[ -n "\${NPM_CREDERR_OTHER:-}" ] && { echo '{"error":{"code":"E401","summary":"GET as npmuser:NPMBARE@reg.example.test with Bearer NPMBEARER and --token=NPMFLAG"}}'; exit 1; }
 [ -n "\${NPM_CREDERR_SHAPES:-}" ] && { echo '{"error":{"code":"E403","summary":"403 Forbidden - GET https://ci:pa/ss-NPMSLASH@reg.example.test/x and https://ci:pa@ss-NPMAT@reg.example.test/y"}}'; exit 1; }
 [ -n "\${NPM_BLANK:-}" ] && { printf '\\n  \\n'; exit 0; }
 [ -n "\${NPM_ODD:-}" ] && { echo '{"auditReportVersion":3,"something":{}}'; exit 0; }
@@ -175,6 +176,10 @@ echo "osv-scanner \$*" >> "$LOG"
 [ -n "\${OSV_CRED:-}" ] && { echo "fetching https://alice:s3cr3tT0ken@registry.example.test/x failed" >&2; exit 1; }
 [ -n "\${OSV_CRED_SLASH:-}" ] && { echo "fetching https://ci:pa/ss-SLASHTAIL@reg.example.test/x failed" >&2; exit 1; }
 [ -n "\${OSV_CRED_AT:-}" ] && { echo "fetching https://ci:pa@ss-ATTAIL@reg.example.test/x failed" >&2; exit 1; }
+[ -n "\${OSV_CRED_BARE:-}" ] && { echo "fetching ci:BARETOKEN@reg.example.test failed" >&2; exit 1; }
+[ -n "\${OSV_CRED_BEARER:-}" ] && { echo "401 with Authorization: Bearer BEARERTOKEN.x-y" >&2; exit 1; }
+[ -n "\${OSV_CRED_GHTOKEN:-}" ] && { echo "sent Authorization: token GHTOKENVALUE" >&2; exit 1; }
+[ -n "\${OSV_CRED_FLAG:-}" ] && { echo "ran with --password=FLAGPASS --token FLAGTOKEN" >&2; exit 1; }
 [ -n "\${OSV_CRED_LONG:-}" ] && { printf '%0175d https://ci:LONGTAILSECRET@reg.example.test/x failed\n' 0 >&2; exit 1; }
 cat "$FIX/osv.json"; exit 1
 EOF
@@ -331,6 +336,17 @@ OSV_CRED_AT=1 run "$R" --sources osv-scanner
 check "an @ in a URL password is redacted, tail included" 'printf "%s" "$ERR" | grep -q "https://\*\*\*@reg.example.test" && ! printf "%s" "$ERR" | grep -q "ATTAIL"'
 OSV_CRED_LONG=1 run "$R" --sources osv-scanner
 check "credentials are masked before the reason is cut to 200 chars" '! printf "%s" "$ERR" | grep -q "LONGTAIL" && printf "%s" "$ERR" | grep -q "https://\\*\\*\\*@"'
+# #501: credentials outside a URL, on the shell path (reason_from) and the Python path (skip()).
+OSV_CRED_BARE=1 run "$R" --sources osv-scanner
+check "user:token@host without a scheme is redacted" 'printf "%s" "$ERR" | grep -q "\*\*\*@reg.example.test" && ! printf "%s" "$ERR" | grep -q "BARETOKEN"'
+OSV_CRED_BEARER=1 run "$R" --sources osv-scanner
+check "a Bearer token is redacted" 'printf "%s" "$ERR" | grep -q "Bearer \*\*\*" && ! printf "%s" "$ERR" | grep -q "BEARERTOKEN"'
+OSV_CRED_GHTOKEN=1 run "$R" --sources osv-scanner
+check "an Authorization: token header is redacted" 'printf "%s" "$ERR" | grep -q "token \*\*\*" && ! printf "%s" "$ERR" | grep -q "GHTOKENVALUE"'
+OSV_CRED_FLAG=1 run "$R" --sources osv-scanner
+check "--password= and --token values are redacted" 'printf "%s" "$ERR" | grep -q -- "--password=\*\*\* --token \*\*\*" && ! printf "%s" "$ERR" | grep -qE "FLAGPASS|FLAGTOKEN"'
+NPM_CREDERR_OTHER=1 run "$R" --sources npm-audit
+check "npm error summary: bare user:token@, Bearer and --token= are redacted" '! printf "%s" "$ERR" | grep -qE "NPMBARE|NPMBEARER|NPMFLAG" && printf "%s" "$ERR" | grep -q "^autocoder-security: skip npm-audit: E401"'
 NPM_CREDERR_SHAPES=1 run "$R" --sources npm-audit
 check "npm error summary: / and @ in URL passwords are redacted" '! printf "%s" "$ERR" | grep -qE "NPMSLASH|NPMAT" && printf "%s" "$ERR" | grep -q "https://\*\*\*@reg.example.test"'
 R3="$TMP/spaced"; mkrepo "$R3" "https://gitlab.example/acme/widget.git"; : > "$R3/requirements dev.txt"
