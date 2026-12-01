@@ -14,7 +14,7 @@ Sub-tasks: #490 (this document), #491 (phase filer and plan template), #492
 
 | Need | Autocoder mechanism |
 |---|---|
-| Tracked work on any tracker | `issue-fns.sh`, one set of verbs over the GitHub, file, Jira and Azure DevOps backends (`list`, `get`, `create`, `comment`, `update`, `close`, `claim`, `release`) |
+| Tracked work on any tracker | `issue-fns.sh`, one set of verbs over the GitHub, file, Jira and Azure DevOps backends (`list`, `get`, `create`, `comment`, `update`, `close`, `claim`, `release`, `any-claimable`, and more) |
 | Ordering between pieces of work | `Depends on: #<n>` lines and native "blocked by" links, enforced at claim time by `issue-deps.sh` |
 | Workers taking work | The fix-loop gate (`fix-loop-gate.sh`) and `claim-issue.sh`: priority pick, claim-then-verify, `working` lock, `Touches:` overlap avoidance |
 | Sending work to a given worker | `/dispatch` (`dispatch-issue.sh`) and `/monitor-workers` |
@@ -23,8 +23,8 @@ Sub-tasks: #490 (this document), #491 (phase filer and plan template), #492
 | Landing | `merge-launch.sh` and `merge-to-integration.sh`: rebase, gate the integrated tree, push, verify, close |
 | After landing | `main-sentinel.sh` (re-gates the integration tip, reverts the push that broke it) and `/spot-check` (`spot-check-select.sh`) |
 | Worker health | `idle-sentinel.sh`, `worker-auth-watchdog.sh`, `worker-verdict-watchdog.sh`, `quota-failover.sh` |
-| Record of what happened | `append-to-history.sh --backend auto`, plus the issue and merge event logs |
-| Self-improvement | `/retro`, which reads the history log, the event logs, sentinel reverts (`revert-rate.sh`) and blocked-issue counts and writes `IMPROVEMENTS.md`, and `/retro-apply`, which applies it |
+| Record of what happened | `append-to-history.sh --backend auto` (the history log), plus the issue and merge event logs that the issue layer and the merge pipeline append to |
+| Self-improvement | `/retro`, which reads the history log, sentinel reverts (`revert-rate.sh`), human-correction commits, repeated fix attempts and blocked-issue counts and writes `IMPROVEMENTS.md`, and `/retro-apply`, which applies it. `/retro` does not read the event logs yet: #492 adds them as a source when it scopes `/retro` by label |
 | Security-first ordering | #482: `hotfix` before `security` and `dependencies` before everything else (#484), with findings filed by #485 to #488 |
 
 ## Survey: how modernize works today
@@ -39,12 +39,14 @@ Sub-tasks: #490 (this document), #491 (phase filer and plan template), #492
   dispatcher and a 3-minute polling loop. Both duplicate `/dispatch`,
   `/monitor-workers` and the claim loop.
 - The modernize `/retro` (about 1,100 lines) analyses `HISTORY.md`, ADRs and
-  conversations itself. It reads none of autocoder's retro data: the history log, the
-  issue and merge event logs, `revert-rate.sh` or blocked-issue counts.
+  conversations itself, with its own multi-agent protocol. It uses none of autocoder's
+  retro sources: sentinel reverts (`revert-rate.sh`), human corrections, repeated fix
+  attempts or blocked-issue counts.
 - `/retro-apply` is already one protocol shared by both plugins (#150). It routes on
   the `IMPROVEMENTS.md` title.
-- `plugins/modernize/scripts/append-to-history.sh` is an older fork of autocoder's.
-  The two have diverged, and the modernize copy has no `--backend`.
+- `plugins/modernize/scripts/append-to-history.sh` is a hand-kept copy of autocoder's.
+  Today the two differ only in a comment, but nothing keeps them in step, so any fix to
+  one silently misses the other.
 
 ## Decisions
 
@@ -104,6 +106,9 @@ sub-tasks.
   reverts of their commits, and blocked counts. Without `--label`, behaviour is
   unchanged. Consumed by modernize's `/retro`.
 
+  Note: `/retro` does not read the issue and merge event logs today, so #492 adds them
+  as a source as well as scoping them.
+
 ## How a modernization runs after the change
 
 1. `/modernize-assess` writes `ASSESSMENT.md`, as today.
@@ -140,7 +145,7 @@ sub-tasks.
 | Specialist agent chosen by the coordinator | `Agent: <role>` line; the `/fix` worker dispatches `modernize:<role>` | #491, #493 |
 | Modernize `/retro` with its own analysis | Wrapper over autocoder's `/retro --label modernize`, plus ADRs and phase gate outcomes | #492, #494 |
 | `/retro-apply` | Unchanged: already shared (#150), routed by the `IMPROVEMENTS.md` title | none |
-| `plugins/modernize/scripts/append-to-history.sh` (fork) | Deleted; autocoder's `append-to-history.sh --backend auto` | #493 |
+| `plugins/modernize/scripts/append-to-history.sh` (hand-kept copy) | Deleted; autocoder's `append-to-history.sh --backend auto` | #493 |
 | `/modernize-assess`, `/modernize-plan` | Unchanged, except that the plan template gains the phase block format | #491 |
 | Six specialist agents | Unchanged | none |
 | Without autocoder | Today's single-session protocol, after an install hint | #493 |
