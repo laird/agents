@@ -130,6 +130,30 @@ check "three concurrent ticks from two worktrees run it once" "$(runs)" "1"
 bash "$TICK" --repo "$TMP/repo4-wt" 2>/dev/null
 check "the other worktree's next tick sees the shared stamp" "$(runs)" "1"
 
+# ── 4b. Without flock: the mkdir lock, and a stale one left by a killed run ──
+export XDG_STATE_HOME="$TMP/state4b"; export CALLS="$TMP/calls4b"
+R="$TMP/repo4b"; new_repo "$R"
+export AUTOCODER_SECURITY_TICK_NO_FLOCK=1
+STUB_MODE=slow bash "$TICK" --repo "$R" 2>/dev/null & p1=$!
+STUB_MODE=slow bash "$TICK" --repo "$R" 2>/dev/null & p2=$!
+wait "$p1" "$p2"
+check "without flock, two concurrent ticks run it once" "$(runs)" "1"
+LOCKD="$(ls -d "$XDG_STATE_HOME"/autocoder/security-tick-*.lock.d 2>/dev/null)"
+check "the mkdir lock is removed after the run" "$LOCKD" ""
+BASE="$(stamp_file)"; BASE="${BASE%.stamp}"
+rm -f "$BASE.stamp"
+sleep 30 & live=$!
+mkdir "$BASE.lock.d"; echo "$live" > "$BASE.lock.d/pid"
+bash "$TICK" --repo "$R" 2>/dev/null
+check "a lock held by a live process is respected" "$(runs)" "1"
+kill "$live" 2>/dev/null; wait "$live" 2>/dev/null
+bash "$TICK" --repo "$R" 2>/dev/null
+check "a lock left by a dead process is taken over" "$(runs)" "2"
+unset AUTOCODER_SECURITY_TICK_NO_FLOCK
+
+# A bare --repo neither loops nor fails.
+timeout 5 bash "$TICK" --repo 2>/dev/null; check "a bare --repo exits 0 at once" "$?" "0"
+
 # ── 5. The gate starts it, detached, before the pick ────────────────────────
 GATE="$REAL_DIR/fix-loop-gate.sh"
 hook=$(grep -n 'security-tick.sh" --detach' "$GATE" | head -1 | cut -d: -f1)

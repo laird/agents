@@ -32,6 +32,7 @@
 #   AUTOCODER_SECURITY_TICK=0          do nothing (the test prelude sets it)
 #   AUTOCODER_SECURITY_TICK_TIMEOUT    cap in seconds on each of the three steps
 #                                      (default 900)
+#   AUTOCODER_SECURITY_TICK_NO_FLOCK=1  use the mkdir lock even where flock exists (tests)
 
 set -u
 
@@ -39,7 +40,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO=""; DETACH=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --repo) REPO="${2:-}"; shift 2 ;;
+    --repo) [ $# -ge 2 ] || { echo "autocoder-security: tick: --repo needs a directory" >&2; exit 0; }
+            REPO="$2"; shift 2 ;;
     --detach) DETACH=1; shift ;;
     -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) echo "autocoder-security: tick: unknown argument: $1" >&2; exit 0 ;;
@@ -110,12 +112,22 @@ log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG" 2>/dev/
 
 # One run per repository at a time: a worker that finds the lock held leaves it.
 exec 9>>"$LOCK" || { echo "autocoder-security: tick: cannot open $LOCK" >&2; exit 0; }
-if command -v flock >/dev/null 2>&1; then
+if [ "${AUTOCODER_SECURITY_TICK_NO_FLOCK:-0}" != 1 ] && command -v flock >/dev/null 2>&1; then
   flock -n 9 || exit 0
 else
-  # No flock (macOS without util-linux): an atomic mkdir stands in for the lock.
-  mkdir "$LOCK.d" 2>/dev/null || exit 0
-  trap 'rmdir "$LOCK.d" 2>/dev/null' EXIT
+  # No flock (macOS without util-linux): an atomic mkdir stands in for the lock, with
+  # the holder's pid inside. A holder killed by a signal that skips the EXIT trap
+  # leaves the directory behind; its dead pid marks it stale, so the next tick takes it.
+  if ! mkdir "$LOCK.d" 2>/dev/null; then
+    holder="$(cat "$LOCK.d/pid" 2>/dev/null)"; holder="${holder//[^0-9]/}"
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then exit 0; fi
+    # No pid yet may be a holder between its mkdir and its pid write: leave a young one.
+    if [ -z "$holder" ] && [ -n "$(find "$LOCK.d" -maxdepth 0 -mmin -1 2>/dev/null)" ]; then exit 0; fi
+    rm -rf "$LOCK.d" 2>/dev/null
+    mkdir "$LOCK.d" 2>/dev/null || exit 0
+  fi
+  echo $$ > "$LOCK.d/pid"
+  trap 'rm -rf "$LOCK.d" 2>/dev/null' EXIT
 fi
 due || exit 0   # another worker ran it while this one waited to start
 date +%s > "$STAMP"
@@ -143,12 +155,12 @@ step() {
 }
 
 FINDINGS="$(mktemp "${TMPDIR:-/tmp}/autocoder-security-findings.XXXXXX")" || { log "cannot create a temporary file"; exit 0; }
-trap 'rm -f "$FINDINGS"; [ -d "$LOCK.d" ] && rmdir "$LOCK.d" 2>/dev/null; true' EXIT
+trap 'rm -f "$FINDINGS"; [ -f "$LOCK.d/pid" ] && [ "$(cat "$LOCK.d/pid" 2>/dev/null)" = "$$" ] && rm -rf "$LOCK.d"; true' EXIT
 
 log "run started for $REPO (interval ${INTERVAL_S}s)"
 step scan security-scan.sh --repo "$REPO" >> "$FINDINGS"
 step currency dependency-currency.sh --dir "$REPO" >> "$FINDINGS"
-log "$(grep -c . "$FINDINGS" 2>/dev/null || echo 0) finding line(s)"
+NFIND="$(grep -c . "$FINDINGS" 2>/dev/null)"; log "${NFIND:-0} finding line(s)"
 step file security-file-findings.sh "$FINDINGS" >> "$LOG"
 log "run finished"
 exit 0
