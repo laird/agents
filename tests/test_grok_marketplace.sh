@@ -144,7 +144,8 @@ resolve_grok() {
   esac
 }
 
-# run_grok <bin> <args...>: one bounded live call; exit 124 means it timed out.
+# run_grok <bin> <args...>: one bounded live call. Exit 124 means it timed out;
+# 137 means it ignored TERM and timeout's -k killed it, which is a timeout too.
 TIMEOUT_CMD=$(command -v timeout || command -v gtimeout || true)
 run_grok() {
   local bin="$1"; shift
@@ -180,6 +181,14 @@ if [ -n "$TIMEOUT_CMD" ]; then
     && ok "a hanging grok call is cut off by the timeout" \
     || bad "a hanging grok call was not cut off (rc=$RC)"
 fi
+if [ -n "$TIMEOUT_CMD" ]; then
+  printf '#!/bin/bash\ntrap "" TERM\nsleep 30\n' > "$STUB/bin/stubborn"; chmod +x "$STUB/bin/stubborn"
+  ISO="$STUB"; T0=$(date +%s)
+  GROK_TIMEOUT=1 run_grok "$STUB/bin/stubborn" plugin list 2>/dev/null; RC=$?
+  [ "$RC" -eq 137 ] && [ $(( $(date +%s) - T0 )) -lt 15 ] \
+    && ok "a grok that ignores TERM is killed after the grace period" \
+    || bad "a TERM-ignoring grok was not killed (rc=$RC)"
+fi
 rm -rf "$STUB"
 
 WHY_FILE=$(mktemp)
@@ -197,7 +206,7 @@ else
   [ "$LIVE_RC" -eq 0 ] && { run_grok "$GROK_BIN" plugin install autocoder --trust >/dev/null || LIVE_RC=$?; }
   [ "$LIVE_RC" -eq 0 ] && { run_grok "$GROK_BIN" plugin install modernize --trust >/dev/null || LIVE_RC=$?; }
   [ "$LIVE_RC" -eq 0 ] && { run_grok "$GROK_BIN" plugin list --json > "$ISO/list.json" || LIVE_RC=$?; }
-  if [ "$LIVE_RC" -eq 124 ]; then
+  if [ "$LIVE_RC" -eq 124 ] || [ "$LIVE_RC" -eq 137 ]; then
     echo "WARN: live grok checks skipped: a grok call took longer than ${GROK_TIMEOUT}s"
     ok "live grok checks skipped (timed out)"
   elif [ "$LIVE_RC" -ne 0 ]; then
@@ -215,7 +224,7 @@ PY
     mkdir -p "$ISO/proj"
     INSPECT_RC=0
     (cd "$ISO/proj" && run_grok "$GROK_BIN" inspect --json > "$ISO/inspect.json") || INSPECT_RC=$?
-    if [ "$INSPECT_RC" -eq 124 ]; then
+    if [ "$INSPECT_RC" -eq 124 ] || [ "$INSPECT_RC" -eq 137 ]; then
       echo "WARN: live grok inspect skipped: it took longer than ${GROK_TIMEOUT}s"
       ok "live grok inspect skipped (timed out)"
     else
