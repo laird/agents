@@ -384,6 +384,7 @@ All agents working on this project MUST follow these protocols:
 
 ### 3. Logging Protocol
 - **ALWAYS** log completed work to HISTORY.md using `./scripts/append-to-history.sh`
+  **Tracked run (autocoder installed):** log with autocoder's writer instead, with the same four arguments: `"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Title" "What" "Why" "Impact"` (`$AUTOCODER_SCRIPTS` is the autocoder scripts directory `/modernize` locates). `./scripts/append-to-history.sh` is the project copy the single-session setup creates (see protocols-overview.md).
 - See: docs/agents/GENERIC-AGENT-LOGGING-PROTOCOL.md (detailed specification)
 - Required parameters: TITLE, WHAT_CHANGED, WHY_CHANGED, IMPACT
 - Integrated in DOCUMENTATION-PROTOCOL.md Part 1

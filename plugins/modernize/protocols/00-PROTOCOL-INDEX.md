@@ -302,6 +302,8 @@ touch "docs/adr/ADR 0004 Your Decision Title.md"
 
 **Script**: `scripts/append-to-history.sh`
 
+> **Tracked run (autocoder installed):** log with autocoder's writer instead, with the same four arguments: `"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Title" "What" "Why" "Impact"` (`$AUTOCODER_SCRIPTS` is the autocoder scripts directory `/modernize` locates). `./scripts/append-to-history.sh` is the project copy the single-session setup creates (see protocols-overview.md).
+
 ---
 
 ### 4. Incremental Documentation (Detailed)

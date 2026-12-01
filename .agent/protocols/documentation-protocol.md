@@ -64,6 +64,8 @@ HISTORY.md provides a **complete chronological record** of all significant chang
 
 **Mandatory Script**: `./scripts/append-to-history.sh`
 
+> **Tracked run (autocoder installed):** log with autocoder's writer instead, with the same four arguments: `"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Title" "What" "Why" "Impact"` (`$AUTOCODER_SCRIPTS` is the autocoder scripts directory `/modernize` locates). `./scripts/append-to-history.sh` is the project copy the single-session setup creates (see protocols-overview.md).
+
 ```bash
 ./scripts/append-to-history.sh \
   "STAGE_TITLE" \

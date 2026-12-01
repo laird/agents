@@ -53,6 +53,8 @@ The HISTORY.md file provides:
 
 **Use the script**: `./scripts/append-to-history.sh`
 
+> **Tracked run (autocoder installed):** log with autocoder's writer instead, with the same four arguments: `"$AUTOCODER_SCRIPTS/append-to-history.sh" --backend auto "Title" "What" "Why" "Impact"` (`$AUTOCODER_SCRIPTS` is the autocoder scripts directory `/modernize` locates). `./scripts/append-to-history.sh` is the project copy the single-session setup creates (see protocols-overview.md).
+
 **Script Usage**:
 
 ```bash
