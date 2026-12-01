@@ -1117,13 +1117,57 @@ def test_a_regeneration_failure_that_names_a_member_returns_it_and_lands_the_res
     code, cyc = fx.run()
     assert code == 0 and len(fx.gates()) == 1
     assert [str(i) for i in cyc.returned_total] == [str(issues[2])]
-    assert [d[0] for d in fx.dropped()] == [str(issues[2])]
+    assert fx.dropped() == []                     # #450: named by the path scan only, so not dropped the first time
     told = fx.comments(issues[2])
     assert "regeneration" in told and "stale pin in files/m2.txt" in told   # the log's tail goes to the owner
     assert [fx.on_master(i) for i in range(4)] == [True, True, False, True]
     assert [fx.state_of(i) for i in issues] == ["CLOSED", "CLOSED", "OPEN", "CLOSED"]
-    code, cyc2 = fx.run()                                   # the next cycle does not re-plan the same failure
-    assert code == 0 and cyc2.returned_total == [] and len(fx.gates()) == 1
+    code, cyc2 = fx.run()                         # offered once more; the same failure returns and drops it
+    assert code == 0 and [str(i) for i in cyc2.returned_total] == [str(issues[2])]
+    assert [d[0] for d in fx.dropped()] == [str(issues[2])]
+    code, cyc3 = fx.run()                         # and then it is not planned again at this tip
+    assert code == 0 and cyc3.returned_total == [] and len(fx.gates()) == 1
+
+
+def test_a_member_returned_for_the_regeneration_never_rejoins_a_later_set_of_the_cycle(fx):
+    """After a regeneration return the rest go red on another member: the bisection that follows must not
+    re-assemble the returned member (it would be returned twice, or land after being returned)."""
+    issues = fx.members(4, bad={3})
+    fx.train["hooks"] = {"regenerate": PAIR_HOOK.format(a=1, b=2, named="stale pin in files/m2.txt")}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0
+    assert sorted(map(str, cyc.returned_total)) == sorted([str(issues[2]), str(issues[3])])
+    assert fx.comments(issues[2]).count("returned:") == 1
+    assert [fx.on_master(i) for i in range(4)] == [True, True, False, False]
+
+
+def test_a_full_disk_during_the_regeneration_blames_nobody(fx):
+    issues = fx.members(3)
+    fx.train["hooks"] = {"regenerate": "if [ -f files/m1.txt ]; then "
+                                       "echo 'write files/m1.txt: No space left on device'; exit 1; fi; true"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and fx.gates() == [] and fx.dropped() == [] and cyc.returned_total == []
+    assert [fx.state_of(i) for i in issues] == ["OPEN"] * 3
+
+
+def test_the_regeneration_output_told_to_the_owner_is_masked_and_cannot_break_out_of_its_block(fx):
+    issues = fx.members(2)
+    hook = ("if [ -f files/m1.txt ]; then "
+            "echo 'GET https://ci:hunter2secret@registry.example.invalid/x'; "
+            "echo 'Authorization: token ghp_abcdefghijklmnopqrstuvwxyz0123456789'; "
+            "echo 'API_TOKEN=s3cr3tvalue'; echo '```'; echo '@someone see #1'; "
+            "echo 'pin drift in files/m1.txt'; exit 3; fi; true")
+    fx.train["hooks"] = {"regenerate": hook}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and [str(i) for i in cyc.returned_total] == [str(issues[1])]
+    told = fx.comments(issues[1])
+    for secret in ("hunter2secret", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "s3cr3tvalue"):
+        assert secret not in told, secret
+    body = told.split("```text", 1)[1]
+    assert "```" in body and body.index("```") > body.index("@someone")   # only the block's own fence closes it
 
 
 def test_a_regeneration_failure_only_a_pair_causes_is_bisected_and_the_rest_land(fx):
@@ -1138,7 +1182,8 @@ def test_a_regeneration_failure_only_a_pair_causes_is_bisected_and_the_rest_land
     assert len(returned) == 1 and returned[0] in (str(issues[1]), str(issues[4]))
     culprit = [str(i) for i in issues].index(returned[0])
     assert [fx.on_master(i) for i in range(6)] == [i != culprit for i in range(6)]
-    assert "regeneration" in fx.comments(issues[culprit])
+    told = fx.comments(issues[culprit])
+    assert "regeneration" in told and "found by elimination" not in told   # its own tree was regenerated, not inferred
 
 
 def test_a_regeneration_failure_on_one_member_whose_base_regenerates_returns_it(fx):

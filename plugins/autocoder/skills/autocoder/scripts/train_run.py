@@ -741,7 +741,7 @@ class Cycle:
         elif first == "regen-red":
             # #498: the regeneration fails on the set but on no member alone, and names nobody: the members that
             # only fail together are found by bisection, as a red gate's are.
-            live = [m for m in members if m["status"] != "returned"]
+            live = [m for m in members if m.get("status") != "returned"]
             if self.budget():
                 self.bisect(live)
         elif first == "returned":
@@ -933,8 +933,10 @@ class Cycle:
 
     def _scratch_fault(self, code, tail):
         """A regeneration the host stopped, not the tree: the hook could not run (126 not executable, 127 a
-        missing command), or its output matches the infrastructure pattern (a full disk, a lost network)."""
-        return code in (126, 127) or bool(re.compile(self.rc.infra_pattern, re.M).search(tail))
+        missing command), its output says the host failed (a full disk, a missing command, no memory), or it
+        matches the infrastructure pattern."""
+        return (code in (126, 127) or bool(REGEN_HOST_FAULT_RE.search(tail))
+                or bool(re.compile(self.rc.infra_pattern, re.M).search(tail)))
 
     def regenerate(self, scratch, base, assembled):
         """The project's regeneration on the ASSEMBLED tree, committed, so the tree the gate records is the
@@ -957,9 +959,9 @@ class Cycle:
             failed = f"regeneration failed (exit {r.returncode}): {last}"
             if self._scratch_fault(r.returncode, tail):
                 raise FaultError(f"{failed}; the hook could not run on this host, so no member is blamed")
-            blamed = self.named_members(base, assembled, tail)
+            blamed, why = self.attribute(base, assembled, tail)
             if blamed:
-                raise RegenRed(r.returncode, last, tail, blamed, "named")
+                raise RegenRed(r.returncode, last, tail, blamed, "named", why)
             if len(assembled) > 1:
                 alone = self.attribute_regeneration(hook, scratch, base, assembled)
                 if alone is None:
@@ -1044,12 +1046,15 @@ class Cycle:
         infra_left = self.rc.infra_regates
         flaky_left = self.rc.flaky_regates
         self.regen_returned = []
+        members = [m for m in members if m.get("status") != "returned"]   # a returned member never re-enters a set
+        if not members:
+            return "returned"
         while True:
             t_asm = time.time()
             try:
                 train, sha, assembled, _ = self.assemble(members)
             except RegenRed as e:
-                live = [m for m in members if m["status"] != "returned"]
+                live = [m for m in members if m.get("status") != "returned"]
                 log = self.keep_regen_log(e)
                 if not e.blamed:
                     self.record["lastRed"] = {"train": None, "line": str(e), "log": str(log)}
@@ -1057,11 +1062,17 @@ class Cycle:
                              f"{' '.join('#' + m['issue'] for m in live)}")
                     return "regen-red"
                 for m in e.blamed:
-                    pinned = ("its diff touches the files the failure names" if e.how == "named" else
+                    evidence = e.why.get(m["issue"], "")
+                    pinned = (f"the failure names this branch ({evidence})" if e.how == "named" else
                               f"it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)")
-                    self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {e.code}: {e.last}), and {pinned}.",
-                                          cause="regen", log_path=log,
-                                          detail=f"The regeneration's output ends:\n\n```\n{_tail(e.tail)}\n```\n")
+                    # #450, as for a red: a member only the path scan named is not dropped at its tip the first time.
+                    scan = evidence.startswith("path scan")
+                    spare = scan and not self.state.told("scan-returned", m["issue"], m["tip"][:10])
+                    if spare:
+                        self.state.tell("scan-returned", m["issue"], m["tip"][:10])
+                    self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {e.code}: `{_code_span(e.last)}`), and {pinned}.",
+                                          cause="regen", log_path=log, drop=not spare,
+                                          detail=f"The regeneration's output ends (credentials masked):\n\n```text\n{_tail(e.tail)}\n```\n")
                 self.regen_returned += e.blamed
                 members = [m for m in live if m not in e.blamed]
                 self.log(f"returned {' '.join('#' + m['issue'] for m in e.blamed)} for the regeneration ({e.how}); "
@@ -1251,6 +1262,9 @@ class Cycle:
         return (hits, why) if discriminates(hits) else ([], {})
 
     def bisect_or_attribute(self, members):
+        members = [m for m in members if m.get("status") != "returned"]
+        if not members:
+            return
         red = self.record["lastRed"]
         text = Path(red["log"]).read_text(errors="replace")
         base = T.git(self.cfg.repo, "rev-parse", self.cfg.ref).stdout.strip()
@@ -1273,7 +1287,7 @@ class Cycle:
                 if v == "red":
                     self.bisect_or_attribute(rest)
                 elif v == "regen-red":
-                    self.bisect([m for m in rest if m["status"] != "returned"])
+                    self.bisect([m for m in rest if m.get("status") != "returned"])
             return
         self.bisect(members)
 
@@ -1285,6 +1299,16 @@ class Cycle:
 
     def bisect(self, members):
         """members is known red. Never lands untested work: a half is gated, or red by inference."""
+        members = [m for m in members if m.get("status") != "returned"]
+        if not members:
+            return
+        if len(members) == 1 and "lastRed" in self.record and self.record["lastRed"].get("train") is None:
+            # #498: a regeneration red is not inferred onto the last member: its own tree is assembled on the
+            # current base and regenerated, so it is returned only when its tree fails (cause regen), and lands
+            # when it does not (its partner may have landed meanwhile, or the failure was its partner's alone).
+            if self.budget():
+                self.gate_set(members)
+            return
         if len(members) == 1:
             m = members[0]
             red = self.record["lastRed"]
@@ -1418,18 +1442,45 @@ class FaultError(Exception):
     """The train's own machinery failed (scratch, toolchain, regeneration, push): no member is to blame."""
 
 
+REGEN_HOST_FAULT_RE = re.compile(r"(?i)no space left on device|disk quota exceeded|cannot allocate memory|"
+                                 r"out of memory|command not found|: not found$|\bkilled\b", re.M)
+SECRET_RES = (
+    (re.compile(r"://[^\s/@]*:[^\s@]*@"), "://***@"),                                     # URL credentials
+    (re.compile(r"(?i)\b(authorization|proxy-authorization)\s*[:=]\s*\S+(\s+\S+)?"), r"\1: ***"),
+    (re.compile(r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 ***"),
+    (re.compile(r"(?i)\b([a-z0-9_]*(?:token|secret|password|passwd|api_?key)[a-z0-9_]*)\s*([:=])\s*\S+"), r"\1\2***"),
+    (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|"
+                r"xox[abprs]-[A-Za-z0-9-]{10,}|sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b"), "***"),
+)
+
+
+def _redact(text):
+    """Mask credentials and the home directory in a hook's output before any of it reaches the tracker."""
+    for rx, sub in SECRET_RES:
+        text = rx.sub(sub, text)
+    home = os.path.expanduser("~")
+    return text.replace(home, "~") if home not in ("", "/", "~") else text
+
+
+def _code_span(text):
+    """One line made safe inside a markdown code span: no backticks."""
+    return _redact(text).replace("`", "'")
+
+
 def _tail(text, lines=15, width=300):
-    """The last lines of a hook's output, each cut to <width>, for a comment."""
-    return "\n".join(ln[:width] for ln in text.splitlines()[-lines:]) or "(no output)"
+    """The last lines of a hook's output, each cut to <width>, credentials masked and code fences broken,
+    for a comment."""
+    out = "\n".join(ln[:width] for ln in _redact(text).splitlines()[-lines:]) or "(no output)"
+    return out.replace("```", "'''")
 
 
 class RegenRed(Exception):
     """The regeneration failed on the assembled tree, and the tree caused it (#498). `blamed` is the members it
     is pinned on (`how`: named | alone), or empty (`together`: it needs members together, so bisect)."""
 
-    def __init__(self, code, last, tail, blamed, how):
+    def __init__(self, code, last, tail, blamed, how, why=None):
         super().__init__(f"regeneration failed (exit {code}): {last}")
-        self.code, self.last, self.tail, self.blamed, self.how = code, last, tail, blamed, how
+        self.code, self.last, self.tail, self.blamed, self.how, self.why = code, last, tail, blamed, how, why or {}
 
 
 # ── the daemon: launch a cycle whenever the queue has a launchable item ──────────────────
