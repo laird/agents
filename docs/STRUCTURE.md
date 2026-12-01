@@ -118,6 +118,7 @@ agents/
 │   ├── DROID.md                         # Droid platform guide
 │   ├── jira-setup.md                    # Jira backend setup
 │   ├── ado-setup.md                     # Azure DevOps backend setup
+│   ├── specs/modernize-on-autocoder.md  # Design: modernize as a client of autocoder (#483)
 │   └── swarm-quickstart-{claude,gemini,codex,droid}.md
 ├── tests/                               # Test suites
 │   ├── test_*.sh                        # Shell tests
