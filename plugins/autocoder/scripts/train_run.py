@@ -822,10 +822,14 @@ class Cycle:
         if not rows:
             return set()
         keep, done = [], set()
+        rows = [r for r in rows if isinstance(r, dict) and r.get("tip") and r.get("issue") and r.get("branch")]
         saved, self.record = self.record, {"members": []}
         try:
-            for r in rows:
-                if time.time() - float(r.get("ts") or 0) > LATE_LANDING_WATCH_S:
+            for i, r in enumerate(rows):
+                try:
+                    if time.time() - float(r.get("ts") or 0) > LATE_LANDING_WATCH_S:
+                        continue
+                except (TypeError, ValueError):
                     continue
                 proof = T.landing_proof(self.cfg, r["tip"])
                 if not proof:
@@ -844,7 +848,13 @@ class Cycle:
                 self.record["members"].append(m)
                 self.log(f"#{r['issue']} ({r['branch']} @ {r['tip'][:10]}) landed after {r.get('train')} was filed {r.get('verdict')}: "
                          f"on {self.cfg.ref} as {landed[:10]} ({proof}); closed out, not planned again")
-                self._close_out(m, landed, r.get("train") or "?", proof=f"{proof}, found after that cycle ended {r.get('verdict')}", landed_is_this=exact)
+                try:
+                    self._close_out(m, landed, r.get("train") or "?", proof=f"{proof}, found after that cycle ended {r.get('verdict')}", landed_is_this=exact)
+                except Exception as e:   # an unexpected failure keeps this row and the rest for the next tick
+                    self.log(f"late close-out of #{r['issue']} failed ({type(e).__name__}: {str(e)[:160]}); kept for the next tick")
+                    done.discard(str(r["issue"]))
+                    keep.extend(rows[i:])
+                    break
         finally:
             self.record = saved
             self.state.clear_cycle()   # _close_out's status writes went to a scratch record, not a live cycle
@@ -1074,6 +1084,7 @@ class Cycle:
         env = {**self._ledger_env(), "AUTOCODER_LANDING_BATCH": train.replace("/", "-"),
                "AUTOCODER_LANDING_MEMBERS": ",".join(str(m["issue"]) for m in members)}
         self.gate_t0 = t0   # the gate's own log, read when its waiter dies by signal (#517), is this gate's only if written since
+        self.gate_ident = (train, sha)   # ... and only if it names this gate's train branch or sha (#517 review)
         with open(log_path, "w") as lf:
             r = subprocess.run(["bash", "-c", self.gate_command(train, sha)], stdout=lf, stderr=subprocess.STDOUT, cwd=str(self.cfg.repo), env=env)
         self.gates += 1
@@ -1117,11 +1128,21 @@ class Cycle:
             for n in names:
                 p = d / n
                 try:
-                    if p.is_file() and p.stat().st_mtime >= since - 1:
+                    if p.is_file() and p.stat().st_mtime >= since - 1 and self._names_this_gate(p):
                         found.append(p)
                 except OSError:
                     continue
         return max(found, key=lambda p: p.stat().st_mtime) if found else None
+
+    def _names_this_gate(self, path):
+        """A log found by name is shared by every gate of the gate issue on the repo: it is this gate's only when it
+        names this gate's train branch or the sha it gated (merge-to-integration.sh prints both). A prior gate that
+        outlived its own killed waiter keeps writing the same file, and its refusal must never return these members."""
+        train, sha = getattr(self, "gate_ident", ("", ""))
+        if not train and not sha:
+            return False
+        text = path.read_text(errors="replace")
+        return bool(train and train in text) or bool(sha and len(sha) >= 7 and sha[:10] in text)
 
     def _classify(self, rc_code, text, members, own=False):
         """judge()'s rules over one text. `signal`: ended by a signal with no verdict line of its own (with `own`,

@@ -1310,7 +1310,8 @@ def test_a_signalled_waiter_is_judged_green_from_the_gate_s_own_log_by_merge_lau
     cyc = R.Cycle(fx.rc(), log=lambda m: None)
     cyc.gate_t0 = __import__("time").time()
     own = tmp_path / "merge-tmp" / f"autocoder-merge-{cyc.repo_id}-0.log"
-    own.write_text("✅ Issue #0 merged into 'master' and verified: tests passed on the published tree 0123abcd.\n")
+    cyc.gate_ident = ("train/t-1", "")
+    own.write_text("Feature: train/t-1\n✅ Issue #0 merged into 'master' and verified: tests passed on the published tree 0123abcd.\n")
     cap = tmp_path / "capture.log"
     cap.write_text("⏳ waiting on the gate\n")
     assert cyc.judge(-9, cap, members)[0] == "infra"          # the members are not on master: a `merged into` alone is no landing
@@ -1320,6 +1321,10 @@ def test_a_signalled_waiter_is_judged_green_from_the_gate_s_own_log_by_merge_lau
     sh("git", "push", "-q", "origin", "land:master", cwd=fx.work)
     sh("git", "checkout", "-q", "master", cwd=fx.work)
     assert cyc.judge(-9, cap, members) == ("green", "")
+    # a log of the same name that names another train is another gate's, never read
+    cyc.gate_ident = ("train/t-2", "fedcba9876543210")
+    assert cyc.gate_own_log("") is None
+    cyc.gate_ident = ("train/t-1", "")
     # the same name written before this gate started is an earlier gate's log, never read
     os.utime(own, (cyc.gate_t0 - 600, cyc.gate_t0 - 600))
     assert cyc.gate_own_log("") is None

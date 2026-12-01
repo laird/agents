@@ -944,6 +944,9 @@ if [ -z "$FEATURE_SHA" ]; then
   echo "❌ Could not resolve '${FEATURE}' to a commit (no --feature-sha given and the branch is not in ${CALLER_DIR})." >&2
   _fail 1 "could not resolve '${FEATURE}' to a commit"
 fi
+# Name the gated branch and commit in the log (#517): a merge train whose waiter dies by signal reads this log to
+# find the gate's verdict, and accepts it only when the log names its own train branch or sha.
+echo "ℹ️  Gating ${FEATURE} @ ${FEATURE_SHA:0:12} for '${INTEGRATION_BRANCH}' (issue #${ISSUE_NUM})"
 
 # Resolve the gate BEFORE touching anything: an ungated push to the integration branch is
 # never acceptable, so a missing command must stop us while the branch is still unmoved.
