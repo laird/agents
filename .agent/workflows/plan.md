@@ -189,7 +189,7 @@ Create `docs/modernization-plan.md` using the collected data. The document MUST 
 1. **Executive Summary**: Objectives, Timeline, Team, Success Criteria.
 2. **Assessment Summary**: Score, Risks, Mitigation.
 3. **Scope**: In/Out scope, criteria.
-4. **Phase Breakdown**: Detailed tasks/deliverables for Phases 0-7.
+4. **Phase Breakdown**: Detailed tasks/deliverables for Phases 0-7, in the block format `modernize-file-plan.sh` reads: one `### Phase <N>: <Name>` heading per phase, optional `Depends on: Phase <M>[, Phase <K>]` (default: the previous phase) and `Lead: <role>` (one of the six agents; default `migration-coordinator`) lines, and a `#### Exit criteria` list that becomes the phase issue's acceptance criteria.
 5. **Timeline & Milestones**: Gantt, table.
 6. **Resource Allocation**: Team plan.
 7. **Risk Management**: Register & Mitigation.

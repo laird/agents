@@ -801,15 +801,38 @@ Week 18:    Phase 7 (Validate)  ████
 
 ## Phase Breakdown
 
-[Include all 7 phases with tasks, durations, teams, deliverables, exit criteria]
+[Include every phase with tasks, durations, teams and deliverables. Keep the block format
+below exactly: `/modernize` files each phase as a tracked issue with
+`modernize-file-plan.sh` (autocoder), which reads it.]
+
+<!-- Phase block format, read by modernize-file-plan.sh:
+     - one `### Phase <N>: <Name>` heading per phase;
+     - optional `Depends on: Phase <M>[, Phase <K>]` (default: the previous phase;
+       none for Phase 0; only earlier phases);
+     - optional `Lead: <role>`, one of architect, coder, documentation,
+       migration-coordinator, security, tester (default migration-coordinator);
+     - a `#### Exit criteria` list, which becomes the issue's acceptance criteria.
+     Phase 1 is filed with the `security` label and Phase 3 with `dependencies`,
+     so the swarm works them ahead of feature work. -->
 
 ### Phase 0: Discovery & Assessment
+Lead: migration-coordinator
+
 [Detailed breakdown as created above]
 
+#### Exit criteria
+- [Criterion, e.g. "Baseline test pass rate recorded"]
+
 ### Phase 1: Security Remediation
+Depends on: Phase 0
+Lead: security
+
 [Detailed breakdown]
 
-[... Phases 2-7 ...]
+#### Exit criteria
+- [Criterion, e.g. "No CRITICAL or HIGH vulnerabilities remain"]
+
+[... Phases 2-7, each in the same format ...]
 
 ---
 
