@@ -7,6 +7,9 @@
   status                 the batch limit and its history, the live cycle record, queued tracker writes
   limit   [--set N]      print the adaptive batch limit; --set pins it (clamped to batchMin..batchMax)
   abandon                clear a cycle record without touching the tracker or any branch
+  stop-gate [--reason R] stop the running train gate on purpose (#523): write the stop marker, then end the
+                         gate's process group. The cycle judges the gate `abandoned`: nobody blamed or returned,
+                         nothing bisected or re-gated, the batch limit unchanged. Exit 1 when no gate runs.
   daemon  [--interval S] [--once] [--max-ticks N]
                          launch a cycle whenever the queue has a launchable item and no train holds the
                          lease; otherwise poll every S seconds (60). Holds, the lane and launched tips are
@@ -58,6 +61,8 @@ def main(argv=None):
     lim = sub.add_parser("limit")
     lim.add_argument("--set", type=int, dest="set_to")
     sub.add_parser("abandon")
+    sg = sub.add_parser("stop-gate")
+    sg.add_argument("--reason", default="", help="why the gate is stopped; the cycle's log and report name it")
     d = sub.add_parser("daemon")
     d.add_argument("--interval", type=int, default=60, help="seconds between ticks when nothing is launchable (60)")
     d.add_argument("--once", action="store_true", help="one tick, then exit (tests, cron)")
@@ -101,6 +106,10 @@ def main(argv=None):
             print("resumed: " + daemon_status(state))
             return 0
         return R.Daemon(rc, interval=a.interval, once=a.once, max_ticks=a.max_ticks).loop()
+    if a.cmd == "stop-gate":
+        code, msg = R.stop_gate(state, a.reason)
+        print(msg)
+        return code
     if a.cmd == "limit":
         if a.set_to:
             b = state.batch()

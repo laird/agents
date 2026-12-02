@@ -95,9 +95,15 @@ FLAKY_RE = re.compile(r"^merge-to-integration: FLAKY -- .*$", re.M)
 # row with no cause, or a cause outside its CAUSES, and timing() discards the refusal, so a verdict missing
 # here, or a typo, loses the row silently (#502: `flaky` was refused and a plain red passed no cause).
 # `red` is `defect`, the cause the gate writes on the same batch id.
-BATCH_CAUSES = {"red": "defect", "infra": "infra", "empty": "other", "red-base": "red-integration", "flaky": "flaky"}
+BATCH_CAUSES = {"red": "defect", "infra": "infra", "empty": "other", "red-base": "red-integration", "flaky": "flaky",
+                "abandoned": "other"}
 # The verdict the train's batch row carries for each verdict judge() returns.
-BATCH_VERDICTS = {"green": "green", "red": "red", "infra": "infra", "empty": "aborted", "red-base": "red", "flaky": "aborted"}
+BATCH_VERDICTS = {"green": "green", "red": "red", "infra": "infra", "empty": "aborted", "red-base": "red", "flaky": "aborted",
+                  "abandoned": "aborted"}
+# #523: `stop-gate` writes this file in the state dir before it stops the running gate, so the judge has a positive
+# signal that the gate was stopped from outside, not only the absence of a verdict; the gate's pid is in GATE_PID.
+GATE_STOP = "gate.stop"
+GATE_PID = "gate.pid"
 # The gate's per-file retest verdicts (#298): each file that failed on the integrated tree, re-run on the
 # integration branch alone. "fails ... too" is the base's red; the other two wordings are the change's.
 RETEST_RED_RE = re.compile(r"^\s+(\S+): fails on origin/\S+ too \(red base, not this change's\)\s*$", re.M)
@@ -428,6 +434,48 @@ class State:
         _write_json(self.dir / "pending.json", rows)
 
 
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def stop_gate(state, reason="", grace=10.0):
+    """#523: stop the running train gate on purpose. Writes the `gate.stop` marker (with the reason) FIRST, so the
+    judge reads the stop as `abandoned` (nobody blamed, returned, bisected or re-gated) rather than as a red, then
+    sends SIGTERM to the gate's process group (gate.pid) and SIGKILL after `grace` seconds if any of it is left.
+    Returns (0, message) when a gate was stopped, (1, message) when none is running (no marker is left then)."""
+    pidfile = state.dir / GATE_PID
+    try:
+        pid = int(pidfile.read_text().split()[0])
+    except (OSError, ValueError, IndexError):
+        return 1, f"no train gate is running ({pidfile} missing or unreadable)"
+    try:
+        if os.getpgid(pid) != pid:
+            return 1, f"pid {pid} in {pidfile} is not a gate's process group leader; nothing stopped"
+    except ProcessLookupError:
+        return 1, f"the gate in {pidfile} (pid {pid}) has already ended"
+    _write_json(state.dir / GATE_STOP, {"reason": reason.strip(), "ts": now_iso(), "pid": pid})
+    try:
+        os.killpg(pid, 15)
+    except ProcessLookupError:
+        return 0, f"marked the gate (pid {pid}) stopped; it had already ended"
+    deadline = time.time() + grace
+    while time.time() < deadline and _group_alive(pid):
+        time.sleep(0.2)
+    if _group_alive(pid):
+        try:
+            os.killpg(pid, 9)
+        except ProcessLookupError:
+            pass
+        return 0, f"stopped the gate (process group {pid}) with SIGKILL after {grace:g}s; the cycle judges it abandoned"
+    return 0, f"stopped the gate (process group {pid}); the cycle judges it abandoned"
+
+
 # ── the lease: one train at a time per repo and integration branch ──────────────────────
 class Lease:
     """An flock on a file in the state dir, held for the life of the process (the OS releases it when
@@ -527,6 +575,7 @@ class Cycle:
         self.log = log or (lambda m: print(f"{now_iso()} merge-train-run: {m}", flush=True))
         self.say = Reporter(rc, self.state, self.log)
         self.gates = 0
+        self.abandoned = ""   # #523: the line of a gate this cycle abandoned; it ends the cycle
         self.seq = 0
         self.record = {}
         self.landed_total, self.returned_total = [], []
@@ -792,6 +841,8 @@ class Cycle:
             self.log("the assembled tree could not be regenerated: the cycle ends, nobody blamed")
         elif first == "withdrawn":
             self.log("every planned member was withdrawn between list and launch: nothing gated")
+        elif first == "abandoned":
+            self.log("the gate was abandoned (stopped from outside, or no verdict of its own): the cycle ends, every member stays in the queue unfaulted")
         elif first == "empty":
             self.log("nothing to land: the gate's rebase dropped every commit as already upstream; every member is marked landed nothing, no bisection")
         verdict = {"green": "green", "red": "red"}.get(first, first)
@@ -1090,18 +1141,43 @@ class Cycle:
                "AUTOCODER_LANDING_MEMBERS": ",".join(str(m["issue"]) for m in members)}
         self.gate_t0 = t0   # the gate's own log, read when its waiter dies by signal (#517), is this gate's only if written since
         self.gate_ident = (train, sha)   # ... and only if it names this gate's train branch or sha (#517 review)
+        # #523: the gate runs in a process group of its own, named in gate.pid, so `stop-gate` can stop all of it
+        # (and only it) after writing its marker. A marker left from an earlier gate never judges this one.
+        self.state.dir.mkdir(parents=True, exist_ok=True)
+        (self.state.dir / GATE_STOP).unlink(missing_ok=True)
+        pidfile = self.state.dir / GATE_PID
         with open(log_path, "w") as lf:
-            r = subprocess.run(["bash", "-c", self.gate_command(train, sha)], stdout=lf, stderr=subprocess.STDOUT, cwd=str(self.cfg.repo), env=env)
+            proc = subprocess.Popen(["bash", "-c", self.gate_command(train, sha)], stdout=lf, stderr=subprocess.STDOUT,
+                                    cwd=str(self.cfg.repo), env=env, start_new_session=True)
+            try:
+                pidfile.write_text(f"{proc.pid}\n")
+                code = proc.wait()
+            except BaseException:
+                # the daemon itself is going down: take the gate's group with it, as subprocess.run took the gate
+                try:
+                    os.killpg(proc.pid, 9)
+                except OSError:
+                    pass
+                proc.wait()
+                raise
+            finally:
+                pidfile.unlink(missing_ok=True)
         self.gates += 1
-        return r.returncode, log_path, int(time.time() - t0)
+        return code, log_path, int(time.time() - t0)
 
     def judge(self, rc_code, log_path, members):
-        """'green' | 'empty' | 'infra' | 'red' from the exit code, the log and git (a gate that pushed landed
-        the members whatever it printed afterwards; a gate whose rebase left nothing to land is `empty`, a
-        terminal verdict that blames nobody and is never bisected)."""
+        """'green' | 'empty' | 'infra' | 'flaky' | 'red-base' | 'red' | 'abandoned' from the exit code, the log and
+        git (a gate that pushed landed the members whatever it printed afterwards; a gate whose rebase left
+        nothing to land is `empty`, a terminal verdict that blames nobody and is never bisected). #523: a gate
+        stopped from outside (`stop-gate`'s marker), or one that ended with no verdict line of its own, is
+        `abandoned`: nobody blamed, returned, bisected or re-gated."""
         text = Path(log_path).read_text(errors="replace")
         T.git(self.cfg.repo, "fetch", self.cfg.remote, "-q")
         verdict, line = self._classify(rc_code, text, members)
+        if verdict != "green":
+            stopped = self.take_stop_marker()
+            if stopped is not None:
+                return "abandoned", f"stopped from outside: {stopped}" if stopped else "stopped from outside"
         if verdict != "signal":
             return verdict, line
         # #517: the waiter died by signal (a host sweep killed it), so its relay stopped short; the gate itself may
@@ -1114,7 +1190,22 @@ class Cycle:
             if verdict != "signal":
                 self.log(f"the gate's waiter ended by signal (exit {rc_code}) before relaying the verdict; the gate's own log {own} has it: {verdict}")
                 return verdict, line
-        return "infra", f"the gate ended by signal (exit {rc_code}) with no verdict"
+        return "abandoned", f"the gate ended by signal (exit {rc_code}) with no verdict"
+
+    def take_stop_marker(self):
+        """The reason `stop-gate` wrote for this gate ('' when it gave none), consumed; None when nobody stopped it.
+        A marker older than this gate's start is an earlier gate's and is removed unread."""
+        p = self.state.dir / GATE_STOP
+        try:
+            mtime = p.stat().st_mtime
+        except OSError:
+            return None
+        since = getattr(self, "gate_t0", None)
+        try:
+            reason = (_read_json(p, {}) or {}).get("reason", "") if since is not None and mtime >= since - 1 else None
+        finally:
+            p.unlink(missing_ok=True)
+        return reason
 
     def gate_own_log(self, text):
         """The detached gate's own log (#517): the path a consumer gate wrapper names in its `gate launched: ... log
@@ -1176,12 +1267,18 @@ class Cycle:
             # Ended by a signal (a memory-cap kill, a host shutdown) with no verdict line of its own: the
             # host, not the tree, stopped it; nobody is blamed, bisected or held out.
             return "signal", ""
-        return "red", first[:300] or f"gate exited {rc_code} with no ::error:: line"
+        if not first:
+            # #523: no verdict line of its own (no `::error::`, no `❌`, no landing) is no verdict: a runner stopped
+            # from outside, or one that died before deciding. Judging it red blamed the newest members, returned
+            # them and re-trained the rest on a set nobody chose.
+            return "abandoned", f"the gate exited {rc_code} with no verdict line"
+        return "red", first[:300]
 
     def gate_set(self, members, first=False):
         """Assemble and gate one set. Lands it on green. Returns 'green', 'red', 'infra', 'flaky', 'red-base', 'regen',
-        'empty' (nothing to land: the members are marked landed nothing and dropped at their tips) or 'withdrawn'
-        (the first set only: every member was withdrawn before its gate, #519)."""
+        'empty' (nothing to land: the members are marked landed nothing and dropped at their tips), 'withdrawn'
+        (the first set only: every member was withdrawn before its gate, #519) or 'abandoned' (#523: stopped from
+        outside or no verdict of its own; the cycle ends with every member in the queue)."""
         infra_left = self.rc.infra_regates
         flaky_left = self.rc.flaky_regates
         while True:
@@ -1220,7 +1317,7 @@ class Cycle:
             self.timing("batch", "--batch", batch_id, "--members", member_ids, "--assembly-s", assembly_s, "--gate-s", gate_s,
                         "--verdict", BATCH_VERDICTS[verdict],
                         *(["--cause", BATCH_CAUSES[verdict]] if verdict in BATCH_CAUSES else []))
-            if verdict == "infra":
+            if verdict in ("infra", "abandoned"):
                 self.gate_end_event(gate_since, train, gate_s, line)
             if verdict == "green":
                 landed = T.git(self.cfg.repo, "rev-parse", self.cfg.ref).stdout.strip()
@@ -1237,6 +1334,13 @@ class Cycle:
             # anyone, so it lands between two gate passes instead of waiting for the whole cycle (a bisecting
             # cycle runs for hours; the lane starved behind it, laird/agents#379).
             self.drain_lane()
+            if verdict == "abandoned":
+                # #523: stopped from outside, or no verdict of its own: it says nothing about the members. Nobody
+                # is blamed, returned, bisected or re-gated, and the cycle ends here (budget() refuses the rest).
+                self.abandoned = line
+                self.log(f"gate abandoned ({line}): the cycle ends; nobody blamed, returned, bisected or re-gated; every member stays in the queue at its tip")
+                self.say.report(f"{train}: gate abandoned (`{line[:200]}`, log `{kept}`): it was stopped from outside or ended with no verdict line of its own, so it says nothing about its members. Nobody is blamed, returned, bisected or re-gated; every member stays in the queue at its tip.")
+                return "abandoned"
             # Only a red that can be attributed is the red a bisection cites: an infrastructure refusal or a
             # flake says nothing about the members and must not overwrite the line a later return names
             # (a member was once returned "by elimination" citing an INFRASTRUCTURE line, laird/agents#382).
@@ -1411,6 +1515,8 @@ class Cycle:
         self.bisect(members)
 
     def budget(self):
+        if self.abandoned:
+            return False   # #523: an abandoned gate ends the cycle; no further set is gated
         if self.gates >= self.rc.max_gates + 1:
             self.log(f"gate budget ({self.rc.max_gates} after the first) spent: the undecided members stay in the queue, unfaulted")
             return False
@@ -1436,7 +1542,7 @@ class Cycle:
                 vb = self.gate_set(b)
                 if vb == "red":
                     self.bisect(b)
-        # infra / flaky / regen: the cycle ends with everything undecided left in the queue
+        # infra / flaky / regen / abandoned: the cycle ends with everything undecided left in the queue
 
     # ----- publish and close-out -----
     def publish(self, train, members, landed, log_path):

@@ -59,6 +59,13 @@ if [ -s "$FX_STATE/infra.script" ]; then
   fi
   # killed: the whole gate dies by SIGKILL (an OOM kill of its scope) with no verdict line and no trap
   if [ "$first" = killed ]; then kill -KILL $$; fi
+  # noverdict (#523): the runner prints its stages and exits 1 with no verdict line of its own
+  if [ "$first" = noverdict ]; then echo "stage: build ok"; echo "stage: tests running"; exit 1; fi
+  # hang (#523): a gate a coordinator stops from outside; it prints an early ❌ line (not a verdict) and waits
+  if [ "$first" = hang ]; then
+    echo "❌ Tests fail on the integrated tree 73ed0986 (1 named failure(s))."
+    touch "$FX_STATE/hanging"; sleep 60 & wait; exit 1
+  fi
   # red-base: the plugin's refusal on a red base (the files that failed on the integrated tree fail on master alone too)
   if [ "$first" = red-base ]; then
     echo "❌ Tests fail on the integrated tree 73ed0986 (1 named failure(s))."
@@ -1356,15 +1363,35 @@ def test_every_ledger_row_and_the_gate_learn_the_repository_id(fx):
     assert set((fx.state / "gate-repo.log").read_text().split()) == {rid}
 
 
-def test_a_gate_ended_by_a_signal_is_infra_and_the_train_records_the_gate_end_it_could_not(fx):
+def _batch_verdicts(fx):
+    rows = [ln.split() for ln in (fx.state / "timings.log").read_text().splitlines()]
+    return [(r[r.index("--verdict") + 1], r[r.index("--cause") + 1] if "--cause" in r else "") for r in rows if r[:1] == ["batch"] and "--verdict" in r]
+
+
+def _abandoned_cleanly(fx, issues, limit_before):
+    """#523: one gate, nobody returned or dropped, every member open and offered again, the limit unchanged."""
+    assert len(fx.gates()) == 1                                         # no re-gate, no re-train of the rest
+    assert fx.dropped() == [] and [fx.state_of(i) for i in issues] == ["OPEN"] * len(issues)
+    for i in issues:   # nobody told the gate failed or handed the branch back
+        assert "gate failed" not in fx.comments(i) and "returned" not in fx.comments(i).lower()
+    assert _batch_verdicts(fx) == [("aborted", "other")]
+    b = R.State(fx.rc()).batch()
+    assert b["limit"] == limit_before and b["history"][-1]["verdict"] == "abandoned"
+    launched = fx.rc().cfg.launched
+    assert not launched.exists() or launched.read_text().strip() == ""   # offered again at the same tips
+
+
+def test_a_gate_ended_by_a_signal_is_abandoned_and_the_train_records_the_gate_end_it_could_not(fx):
+    # #523 (was infra, re-gated once): a signal with no verdict line is abandoned; the cycle ends at once
     issues = fx.members(3)
+    limit = R.State(fx.rc()).limit()
     (fx.state / "infra.script").write_text("killed\n")
     fx.run()
-    assert len(fx.gates()) == 2 and fx.gates()[0] == fx.gates()[1]     # re-gated once, the same set
-    assert fx.dropped() == [] and [fx.state_of(i) for i in issues] == ["CLOSED"] * 3
-    rows = [ln.split() for ln in (fx.state / "timings.log").read_text().splitlines()]
-    verdicts = [(r[r.index("--verdict") + 1], r[r.index("--cause") + 1] if "--cause" in r else "") for r in rows if r[:1] == ["batch"] and "--verdict" in r]
-    assert verdicts[0] == ("infra", "infra") and ("green", "") in verdicts
+    _abandoned_cleanly(fx, issues, limit)
+    events = [json.loads(ln) for ln in Path(os.environ["AUTOCODER_ISSUE_EVENTS"]).read_text().splitlines()]
+    ends = [e for e in events if e["event"] == "gate-end"]
+    assert len(ends) == 1 and ends[0]["issue"] == 0 and ends[0]["detail"]["outcome"] == "aborted"
+    assert ends[0]["branch"].startswith("train/") and "signal" in ends[0]["detail"]["reason"] and ends[0]["detail"]["duration_s"] >= 0
     events = [json.loads(ln) for ln in Path(os.environ["AUTOCODER_ISSUE_EVENTS"]).read_text().splitlines()]
     ends = [e for e in events if e["event"] == "gate-end"]
     assert len(ends) == 1 and ends[0]["issue"] == 0 and ends[0]["detail"]["outcome"] == "aborted"
@@ -1391,10 +1418,10 @@ def test_a_signalled_waiter_is_judged_red_from_the_gate_s_own_log(fx, tmp_path):
     assert cyc.judge(-9, cap, members) == ("red", "❌ Tests fail on the integrated tree 73ed0986 (1 named failure(s)).")
     # an ❌ line the gate wrote before it decided (killed during its base run) is not a verdict
     own.write_text("❌ Tests fail on the integrated tree 73ed0986 (1 named failure(s)).\n")
-    assert cyc.judge(-9, cap, members)[0] == "infra"
-    # no own log at all: as before
+    assert cyc.judge(-9, cap, members)[0] == "abandoned"
+    # no own log at all: no verdict, abandoned (#523)
     cap.write_text("⏳ waiting on the gate\n")
-    assert cyc.judge(-9, cap, members) == ("infra", "the gate ended by signal (exit -9) with no verdict")
+    assert cyc.judge(-9, cap, members) == ("abandoned", "the gate ended by signal (exit -9) with no verdict")
 
 
 def test_a_signalled_waiter_is_judged_green_from_the_gate_s_own_log_by_merge_launch_s_name(fx, tmp_path, monkeypatch):
@@ -1410,7 +1437,7 @@ def test_a_signalled_waiter_is_judged_green_from_the_gate_s_own_log_by_merge_lau
     own.write_text("Feature: train/t-1\n✅ Issue #0 merged into 'master' and verified: tests passed on the published tree 0123abcd.\n")
     cap = tmp_path / "capture.log"
     cap.write_text("⏳ waiting on the gate\n")
-    assert cyc.judge(-9, cap, members)[0] == "infra"          # the members are not on master: a `merged into` alone is no landing
+    assert cyc.judge(-9, cap, members)[0] == "abandoned"      # the members are not on master: a `merged into` alone is no landing
     sh("git", "checkout", "-q", "-B", "land", "origin/master", cwd=fx.work)
     for m in members:
         sh("git", "merge", "-q", "--no-edit", m["tip"], cwd=fx.work)
@@ -1424,6 +1451,69 @@ def test_a_signalled_waiter_is_judged_green_from_the_gate_s_own_log_by_merge_lau
     # the same name written before this gate started is an earlier gate's log, never read
     os.utime(own, (cyc.gate_t0 - 600, cyc.gate_t0 - 600))
     assert cyc.gate_own_log("") is None
+
+
+def test_a_gate_that_exits_1_with_no_verdict_line_is_abandoned_not_red(fx):
+    # #523: stages printed, exit 1, no `::error::` / `❌` / landing line: no return comments, no second gate
+    issues = fx.members(3)
+    limit = R.State(fx.rc()).limit()
+    (fx.state / "infra.script").write_text("noverdict\n")
+    fx.run()
+    _abandoned_cleanly(fx, issues, limit)
+
+
+def test_a_real_error_line_with_exit_1_is_still_red(fx, tmp_path):
+    members = _signalled_members(fx)
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cap = tmp_path / "capture.log"
+    cap.write_text("stage: tests\n::error::tests: 1 failed\n")
+    assert cyc.judge(1, cap, members) == ("red", "::error::tests: 1 failed")
+    cap.write_text("stage: tests\n")
+    assert cyc.judge(1, cap, members) == ("abandoned", "the gate exited 1 with no verdict line")
+
+
+def test_stop_gate_marks_the_running_gate_abandoned_and_ends_its_process_group(fx):
+    # #523: a coordinator stops a running gate; its early ❌ line is not read as a red, nobody is returned
+    import threading, time as _t
+    issues = fx.members(3)
+    limit = R.State(fx.rc()).limit()
+    (fx.state / "infra.script").write_text("hang\n")
+    state = R.State(fx.rc())
+    out = {}
+
+    def stopper():
+        deadline = _t.time() + 60
+        while _t.time() < deadline and not ((fx.state / "hanging").exists() and (state.dir / R.GATE_PID).exists()):
+            _t.sleep(0.1)
+        out["pid"] = int((state.dir / R.GATE_PID).read_text())
+        out["res"] = R.stop_gate(state, "plan was wrong", grace=5)
+
+    th = threading.Thread(target=stopper)
+    th.start()
+    fx.run()
+    th.join(70)
+    assert out["res"][0] == 0
+    _abandoned_cleanly(fx, issues, limit)
+    with pytest.raises(ProcessLookupError):
+        os.killpg(out["pid"], 0)                                      # the gate's whole group is gone (its sleep too)
+    assert not (state.dir / R.GATE_STOP).exists() and not (state.dir / R.GATE_PID).exists()
+    assert R.stop_gate(state, "again")[0] == 1                        # no gate running: refused, no marker left
+    assert not (state.dir / R.GATE_STOP).exists()
+
+
+def test_a_stop_marker_from_an_earlier_gate_is_never_read(fx, tmp_path):
+    members = _signalled_members(fx)
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc.state.dir.mkdir(parents=True, exist_ok=True)
+    R._write_json(cyc.state.dir / R.GATE_STOP, {"reason": "old"})
+    cyc.gate_t0 = __import__("time").time() + 600                     # this gate started after the marker
+    cap = tmp_path / "capture.log"
+    cap.write_text("::error::tests: 1 failed\n")
+    assert cyc.judge(1, cap, members)[0] == "red"
+    assert not (cyc.state.dir / R.GATE_STOP).exists()                  # removed unread
+    R._write_json(cyc.state.dir / R.GATE_STOP, {"reason": "manager: host needed"})
+    cyc.gate_t0 = __import__("time").time() - 5
+    assert cyc.judge(1, cap, members) == ("abandoned", "stopped from outside: manager: host needed")
 
 
 def test_a_member_landed_after_an_infra_cycle_is_closed_out_not_planned_again(fx):
