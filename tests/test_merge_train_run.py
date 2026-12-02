@@ -341,6 +341,18 @@ def test_a_ready_withdrawn_between_list_and_launch_is_not_gated_and_its_tip_is_t
     assert code == 0 and fx.on_master(1)
 
 
+def test_a_withdrawn_member_is_left_out_of_the_bisection_after_a_red_first_gate(fx, monkeypatch):
+    issues = fx.members(4, bad=(0,))
+    _withdraw_after_plan(fx, monkeypatch, [issues[1]])
+    code, cyc = fx.run()
+    assert code == 0
+    assert not any("files/m1.txt" in g for g in fx.gates())        # never in any gate, bisection included
+    assert not fx.on_master(1) and fx.on_master(2) and fx.on_master(3) and not fx.on_master(0)
+    assert str(issues[1]) not in cyc.returned_total and str(issues[1]) not in _launched_issues(fx)
+    assert all(d[0] != str(issues[1]) for d in fx.dropped())
+    assert R.State(fx.rc()).batch()["history"][-1]["size"] == 3    # the set gated, not the set planned
+
+
 def test_a_train_every_member_of_which_was_withdrawn_gates_nothing_and_keeps_the_limit(fx, monkeypatch):
     issues = fx.members(2)
     _withdraw_after_plan(fx, monkeypatch, issues)
