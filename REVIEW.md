@@ -47,3 +47,17 @@ Rules for reviewing changes to laird/agents. The autocoder pre-landing review
 
 When reviewers keep flagging the same thing, stop finding it by hand: add the rule
 here, make it a lint or test check, or put it in a skill.
+
+- **A test that runs a real orchestration script inherits the live job's state**
+  (#520). A gate runner, merge job, sentinel or train spawned with `{**os.environ}`
+  or the inherited shell sees whatever a live worker exported: `AUTOCODER_TMP` (the
+  live merge root), the job's ledger, train and stage files. It then acts on the live
+  job, and its exit trap destroys it. Such a test starts from a scrubbed environment:
+  the `tests/lib/private-event-logs.sh` prelude for shell tests, the autouse
+  `tests/conftest.py` fixture for pytest, or an `env=` built without them. Flag a new
+  test runner, helper or fixture that bypasses both.
+- **An exit trap that destroys state proves the state is its own first** (#520). A
+  trap that removes a tree, ends processes or releases a lock first checks an owner
+  file it wrote, a path it created (`mktemp -d` this run), or a lock whose holder is
+  its own pid, and does nothing otherwise. A trap that acts on a path or pid read
+  from the environment or a shared state file is Important.

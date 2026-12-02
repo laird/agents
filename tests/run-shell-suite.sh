@@ -77,7 +77,10 @@ SUITE_LOG=$(mktemp "${TMPDIR:-/tmp}/shell-suite.XXXXXX")
 REAL_HOME="${HOME:-}"
 SUITE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/suite-home.XXXXXX")
 SUITE_STATE=$(mktemp -d "${TMPDIR:-/tmp}/suite-state.XXXXXX")
-trap 'rm -f "$SUITE_EVENTS" "$SUITE_ISSUE_EVENTS" "$SUITE_LANDING" "$SUITE_LOG"; rm -rf "$SUITE_HOME" "$SUITE_STATE"' EXIT
+SUITE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/suite-autocoder-tmp.XXXXXX")
+SUITE_SNAPS=$(mktemp -d "${TMPDIR:-/tmp}/suite-merge-root-snaps.XXXXXX")
+REAL_ROOT_CANARIES=()
+trap 'rm -f "$SUITE_EVENTS" "$SUITE_ISSUE_EVENTS" "$SUITE_LANDING" "$SUITE_LOG" "${REAL_ROOT_CANARIES[@]}"; rm -rf "$SUITE_HOME" "$SUITE_STATE" "$SUITE_TMP" "$SUITE_SNAPS"' EXIT
 # Symlinks, not XDG_CONFIG_HOME and friends: a test that sets its own HOME and
 # expects ~/.config under it must not have an exported XDG_CONFIG_HOME send it
 # to the real one.
@@ -87,6 +90,78 @@ if [ -n "$REAL_HOME" ] && [ -d "$REAL_HOME" ]; then
         [ -e "$REAL_HOME/$p" ] && ln -s "$REAL_HOME/$p" "$SUITE_HOME/$p"
     done
 fi
+
+# The merge state root (#520). A live worker or merge job exports AUTOCODER_TMP, the
+# root its .pid/.exit/.log/.run.sh live in, and the merge gate runs this suite inside
+# such a job. A test that ran a real merge job, gate or sentinel with the inherited
+# value acted on the live job's state, and an exit trap that removed "its" tree or
+# ended "its" processes destroyed the live job. Every test_*.sh replaces AUTOCODER_TMP
+# in its prelude, and tests/conftest.py does it for every pytest test; the suite also
+# exports a private one, so nothing it runs inherits the live root.
+#
+# "The real one" is the root the scripts would have used: the inherited AUTOCODER_TMP,
+# or with none the default autocoder_tmp_root (repo-id-fns.sh) resolves, worked out
+# from the real HOME / XDG_STATE_HOME before they are replaced below, plus its /tmp
+# fallback. Each is checked afterwards:
+#   * a canary file planted in it must still be there: nothing removed or swept it;
+#   * an inherited AUTOCODER_TMP that is not the shared default, and in which no merge
+#     job was running (no .pid naming a live process) before or after the run, must
+#     hold exactly what it held before. The shared default root, and any root with a
+#     live job, get the canary check only: every worker on the host launches its merge
+#     jobs there, so its contents change while the suite runs whether or not a test
+#     leaked (the reason the per-user state check above uses a scratch HOME, #282).
+case "${XDG_STATE_HOME:-}" in
+    /*) DEFAULT_MERGE_ROOT="$XDG_STATE_HOME/autocoder/merge" ;;
+    *)  DEFAULT_MERGE_ROOT="${REAL_HOME:+$REAL_HOME/.local/state/autocoder/merge}" ;;
+esac
+FALLBACK_MERGE_ROOT="${AUTOCODER_TMP_BASE:-/tmp}/autocoder-$(id -u)"
+REAL_MERGE_ROOTS=()
+REAL_ROOT_STRICT=()
+if [ -n "${AUTOCODER_TMP:-}" ]; then
+    REAL_MERGE_ROOTS+=("$AUTOCODER_TMP")
+    case "${AUTOCODER_TMP%/}" in
+        "${DEFAULT_MERGE_ROOT%/}"|"${FALLBACK_MERGE_ROOT%/}") REAL_ROOT_STRICT+=(0) ;;
+        *) REAL_ROOT_STRICT+=(1) ;;
+    esac
+else
+    [ -n "$DEFAULT_MERGE_ROOT" ] && { REAL_MERGE_ROOTS+=("$DEFAULT_MERGE_ROOT"); REAL_ROOT_STRICT+=(0); }
+    REAL_MERGE_ROOTS+=("$FALLBACK_MERGE_ROOT"); REAL_ROOT_STRICT+=(0)
+fi
+# A listing of the root: every path, with a checksum for regular files. Empty when absent.
+merge_root_snapshot() {
+    [ -d "$1" ] || return 0
+    (cd "$1" 2>/dev/null && find . -mindepth 1 ! -name '.run-shell-suite-canary.*' 2>/dev/null | LC_ALL=C sort |
+        while IFS= read -r p; do
+            if [ -f "$p" ] && [ ! -L "$p" ]; then printf '%s %s\n' "$p" "$(cksum <"$p" 2>/dev/null)"
+            else printf '%s\n' "$p"; fi
+        done)
+}
+# True when a merge job is running in the root: a .pid file naming a live process.
+merge_root_live() {
+    local f pid
+    for f in "$1"/*.pid; do
+        [ -f "$f" ] || continue
+        pid=$(head -c 32 "$f" 2>/dev/null | tr -dc '0-9')
+        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+    done
+    return 1
+}
+REAL_ROOT_COMPARE=()   # 1: compare its contents afterwards; 0: canary check only
+for i in "${!REAL_MERGE_ROOTS[@]}"; do
+    r=${REAL_MERGE_ROOTS[$i]}
+    REAL_ROOT_COMPARE[$i]=0
+    if [ "${REAL_ROOT_STRICT[$i]}" = 1 ] && ! merge_root_live "$r"; then
+        REAL_ROOT_COMPARE[$i]=1
+        merge_root_snapshot "$r" >"$SUITE_SNAPS/$i.before"
+    fi
+    c=""
+    if [ -d "$r" ] && [ -w "$r" ] && [ ! -L "$r" ]; then
+        c=$(mktemp "$r/.run-shell-suite-canary.XXXXXX" 2>/dev/null) && printf '%s\n' "$$" >"$c" || c=""
+    fi
+    REAL_ROOT_CANARIES[$i]=$c
+done
+export AUTOCODER_TMP="$SUITE_TMP"
+
 export HOME="$SUITE_HOME" XDG_STATE_HOME="$SUITE_STATE"
 # #197's random spot-check sampling makes exact-label assertions flaky (#225). Off by
 # default for the suite; tests that exercise spot checks set or unset it themselves.
@@ -178,6 +253,29 @@ if [ -n "$leaked" ]; then
     failed=$((failed + 1))
     failed_names="$failed_names state-isolation"
 fi
+
+# The real merge state root (#520): see REAL_MERGE_ROOTS above.
+for i in "${!REAL_MERGE_ROOTS[@]}"; do
+    r=${REAL_MERGE_ROOTS[$i]}
+    c=${REAL_ROOT_CANARIES[$i]}
+    problem=""
+    if [ -n "$c" ] && [ "$(cat "$c" 2>/dev/null)" != "$$" ]; then
+        problem="the suite's canary file in it was removed or changed: something removed or swept the live merge state"
+    elif [ "${REAL_ROOT_COMPARE[$i]}" = 1 ] && ! merge_root_live "$r"; then
+        merge_root_snapshot "$r" >"$SUITE_SNAPS/$i.after"
+        if ! cmp -s "$SUITE_SNAPS/$i.before" "$SUITE_SNAPS/$i.after"; then
+            problem="its contents changed during the run (- before, + after):"
+            changes=$(diff "$SUITE_SNAPS/$i.before" "$SUITE_SNAPS/$i.after" | grep '^[<>]' | sed 's/^</-/; s/^>/+/' | head -20)
+        fi
+    fi
+    if [ -n "$problem" ]; then
+        echo "FAIL  merge state isolation: $r $problem"
+        [ -n "${changes:-}" ] && sed 's/^/      | /' <<<"$changes"
+        failed=$((failed + 1))
+        failed_names="$failed_names merge-state-isolation"
+        changes=""
+    fi
+done
 
 total=$((passed + failed))
 
