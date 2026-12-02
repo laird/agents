@@ -87,6 +87,7 @@ INFRA_RE_DEFAULT = r"^::error::[A-Za-z0-9_-]+: INFRASTRUCTURE"
 # of them; a gate that prints one and did not push landed nothing, whatever its exit code.
 EMPTY_RE_DEFAULT = (r"^(❌|ℹ️) +Rebasing \S+ \(\w+\) .*(dropped every commit as already upstream|left nothing to land)"
                     r"|^ℹ️ +\S+ \(\w+\) is already on origin/\S+ as patch-equivalent commits .*nothing to land\.$")
+HOOK_NAMED = "named by the project's attribute hook"   # a hook's verdict is believed, never re-tested as a suspect
 NOTHING_LANDED = "landed nothing (regenerate-only or already on the integration branch)"
 RED_BASE_RE = re.compile(r"^merge-to-integration: RED-BASE -- .*$", re.M)
 # The gate re-ran the failing files on the same tree and they passed: the red did not reproduce (nobody's).
@@ -1498,7 +1499,7 @@ class Cycle:
             named = set(r.stdout.split()) if r.returncode == 0 else set()
             hits = [m for m in members if m["issue"] in named]
             if hits:
-                return hits, {m["issue"]: "named by the project's attribute hook" for m in hits}
+                return hits, {m["issue"]: HOOK_NAMED for m in hits}
             # The hook named nobody: fall through rather than bisect at once. A walker test names the
             # offending file in its assertion, never in its own path, so a hook that maps test files to
             # their sources misses it while the text itself names the member.
@@ -1535,6 +1536,12 @@ class Cycle:
         text = Path(red["log"]).read_text(errors="replace")
         base = T.git(self.cfg.repo, "rev-parse", self.cfg.ref).stdout.strip()
         named, why = self.attribute(base, members, text) if len(members) > 1 else ([], {})
+        if len(named) > 1 and not all(why[m["issue"]] == HOOK_NAMED for m in named):
+            # #527: more than one member named by the failure text is a suspect list, not a verdict: a test that
+            # walks a registry or prints a tree names many paths, and one combination defect once returned six of
+            # eight members. Each suspect is gated alone; only the one that reproduces is returned.
+            self.isolate_suspects(named, why, [m for m in members if m not in named])
+            return
         if named:
             for m in named:
                 # #450: a member the path scan alone named is not dropped at its tip the first time: the next train
@@ -1553,6 +1560,41 @@ class Cycle:
                     self.bisect_or_attribute(rest)
             return
         self.bisect(members)
+
+    def isolate_suspects(self, suspects, why, rest):
+        """#527: gate each suspect alone, in plan order (attribute() names members of one evidence rank only).
+        A suspect green alone lands. The first one red alone is the one returned; the suspects not yet gated and the members nobody named are then gated as
+        one set (attributed again if red). A defect only a combination shows resolves the same way: the first
+        member of the pair lands, and the second then fails alone on the integration branch that holds it, so it
+        alone is returned and told which members landed before it. Suspects left when the budget runs out, or the
+        cycle ends (an infrastructure, flaky or abandoned gate), stay in the queue unfaulted."""
+        order = list(suspects)
+        self.log(f"the failure names {len(order)} members, so they are suspects, not culprits; gating each alone, in this order: "
+                 + "; ".join(f"#{m['issue']} ({why[m['issue']]})" for m in order)
+                 + (f"; not named: {' '.join('#' + m['issue'] for m in rest)}" if rest else ""))
+        landed = []
+        for i, m in enumerate(order):
+            if not self.budget():
+                return
+            v = self.gate_set([m])
+            if v == "red":
+                before = f" It failed on `{self.cfg.ref}` after {', '.join('#' + x['issue'] for x in landed)} landed alone ahead of it, so the defect may be the combination with them; the fix belongs on this branch." if landed else ""
+                self._return_to_owner(m, f"the gate failed and the failure named this branch among {len(order)} suspects ({why[m['issue']]}); gated alone, this branch reproduces it: `{self.record['lastRed']['line'][:200]}`.{before}",
+                                      cause="defect", log_path=self.record["lastRed"]["log"])
+                left = order[i + 1:] + rest
+                self.log(f"#{m['issue']} reproduces the red alone and is returned; " + (f"re-gating the remaining {len(left)} as a new set" if left else "nothing left to gate"))
+                if left and self.budget() and self.gate_set(left) == "red":
+                    self.bisect_or_attribute(left)
+                return
+            if v in ("green", "empty"):
+                landed.append(m)
+                continue
+            if v == "conflicted":
+                continue   # returned for a conflict at its assembly (#522); it says nothing about the red
+            return         # infra / flaky / red-base / regen / abandoned: the cycle ends, the rest stay queued
+        self.log(f"no suspect reproduces the red alone ({len(landed)} landed)" + (f"; gating the {len(rest)} member(s) nobody named" if rest else ""))
+        if rest and self.budget() and self.gate_set(rest) == "red":
+            self.bisect_or_attribute(rest)
 
     def budget(self):
         if self.abandoned:

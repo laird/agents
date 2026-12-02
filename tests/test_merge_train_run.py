@@ -102,6 +102,12 @@ if [ -z "$changed" ]; then
   echo "❌ Rebasing $1 (${TIP:0:8}) dropped every commit as already upstream, but origin/master ($(git rev-parse --short=8 origin/master)) does not carry its change. NOT closing."
   exit 1
 fi
+# combo (#527): a contract test that fails only when BOTH paths in combo are in the tree, and prints the whole
+# registry (the paths in registry) on its error line, so the text names many members
+if [ -s "$FX_STATE/combo" ]; then
+  n=0; for f in $(cat "$FX_STATE/combo"); do git cat-file -e "$TIP:$f" 2>/dev/null && n=$((n+1)); done
+  if [ "$n" -ge 2 ]; then echo "::error::registry snapshot differs: $(cat "$FX_STATE/registry")"; exit 1; fi
+fi
 bad=$(git diff --name-only origin/master "$TIP" | grep '^bad/' | head -1)
 if [ -n "$bad" ]; then
   if [ -e "$FX_STATE/name-path" ]; then echo "::error::lint: $bad is wrong"; else echo "::error::tests: 1 failed"; fi
@@ -1058,6 +1064,56 @@ def test_the_return_comment_and_log_name_the_failing_file_and_the_evidence(fx, m
     assert regated == [["100", "101", "103", "104"]]                # the re-gated set is the other four
     line = next(ln for ln in logs if ln.startswith("returned"))
     assert "#102 (direct hit: the failing file" in line and "re-gating the remaining 4" in line
+
+
+# ── several named members are suspects, gated alone before anyone is returned (#527) ──────
+def test_a_combination_red_naming_six_of_eight_returns_only_the_member_that_reproduces(fx):
+    # a registry walk prints six members' paths; the defect is the combination of m1 and m3. Each suspect is gated
+    # alone: m0, m1, m2 land, m3 then fails alone on a master that holds m1 and is the only one returned; the rest land
+    issues = fx.members(8)
+    (fx.state / "combo").write_text("files/m1.txt files/m3.txt\n")
+    (fx.state / "registry").write_text(" ".join(f"files/m{i}.txt" for i in range(6)) + "\n")
+    logs = []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    cyc.run()
+    assert [fx.on_master(i) for i in range(8)] == [True, True, True, False, True, True, True, True]
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 3 + ["OPEN"] + ["CLOSED"] * 4
+    gates = fx.gates()
+    assert len(gates) == 6                                       # the train, m0, m1, m2, m3 alone, then the other four
+    assert sorted(gates[5]) == sorted(f"files/m{i}.txt" for i in (4, 5, 6, 7))
+    note = fx.comments(issues[3])
+    assert "among 6 suspects" in note and "reproduces it" in note and f"#{issues[1]}" in note and "combination" in note
+    for i in (0, 1, 2, 4, 5):
+        assert "the failure names" not in fx.comments(issues[i]) and "suspects" not in fx.comments(issues[i])
+    assert any(ln.startswith("the failure names 6 members, so they are suspects") for ln in logs)
+
+
+def test_suspects_are_gated_alone_and_only_the_reproducing_one_is_returned(fx, monkeypatch, tmp_path):
+    members = _five(fx)
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    red_log = tmp_path / "red.log"
+    red_log.write_text("::error::snapshot: scripts/alpha.ts scripts/beta.ts scripts/gamma.ts differ\n")
+    cyc.record = {"lastRed": {"train": "train/x", "line": "::error::snapshot", "log": str(red_log)}}
+    returned, gated = [], []
+    monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append((m["issue"], drop)))
+    verdicts = {("100",): "green", ("101",): "red", ("103", "102", "104"): "green"}
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False: gated.append(tuple(m["issue"] for m in ms)) or verdicts[gated[-1]])
+    cyc.bisect_or_attribute(members)
+    assert gated == [("100",), ("101",), ("103", "102", "104")]  # #103 (not yet gated) goes with the unnamed two
+    assert returned == [("101", True)]
+
+
+def test_suspects_left_when_a_lone_gate_is_infra_stay_in_the_queue_unreturned(fx, monkeypatch, tmp_path):
+    members = _five(fx)
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    red_log = tmp_path / "red.log"
+    red_log.write_text("::error::snapshot: scripts/alpha.ts scripts/beta.ts differ\n")
+    cyc.record = {"lastRed": {"train": "train/x", "line": "::error::snapshot", "log": str(red_log)}}
+    returned, gated = [], []
+    monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append(m["issue"]))
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False: gated.append(tuple(m["issue"] for m in ms)) or "infra")
+    cyc.bisect_or_attribute(members)
+    assert gated == [("100",)] and returned == []
 
 
 # ── member accounting survives a failed tracker call ────────────────────────────────────
