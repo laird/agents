@@ -353,6 +353,29 @@ def test_a_withdrawn_member_is_left_out_of_the_bisection_after_a_red_first_gate(
     assert R.State(fx.rc()).batch()["history"][-1]["size"] == 3    # the set gated, not the set planned
 
 
+def test_a_member_returned_for_a_conflict_at_the_first_assembly_is_not_bisected_or_returned_again(fx, monkeypatch):
+    """#521: a member the first assembly returned (a conflict the plan's merge check did not see) is out of the cycle:
+    a red first gate's bisection never re-assembles it, so it is returned once, not once per half that held it."""
+    issues = fx.members(4, bad=(0,))
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    tip = T.git(fx.work, "rev-parse", "origin/feature/m1").stdout.strip()
+    real = T.merge_into
+
+    def conflict_at_assembly(cfg, scratch, ref, message=None, phase="plan"):
+        if phase == "assemble" and ref == tip:
+            return "conflict", "files/m1.txt"
+        return real(cfg, scratch, ref, message=message, phase=phase)
+
+    monkeypatch.setattr(T, "merge_into", conflict_at_assembly)
+    code, cyc = fx.run()
+    assert code == 0
+    assert cyc.returned_total.count(str(issues[1])) == 1             # returned at assembly, and only then
+    assert not any("files/m1.txt" in g for g in fx.gates())
+    assert fx.comments(issues[1]).count("returned:") == 1
+    assert fx.on_master(2) and fx.on_master(3) and not fx.on_master(0)
+    assert R.State(fx.rc()).batch()["history"][-1]["size"] == 3      # the set gated
+
+
 def test_a_train_every_member_of_which_was_withdrawn_gates_nothing_and_keeps_the_limit(fx, monkeypatch):
     issues = fx.members(2)
     _withdraw_after_plan(fx, monkeypatch, issues)

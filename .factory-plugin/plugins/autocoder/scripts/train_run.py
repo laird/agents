@@ -777,8 +777,9 @@ class Cycle:
             self.timing("change", "--issue", m["issue"], "--event", "launched")
         self.log(f"planned {len(members)} member(s) (limit {limit}) in {plan_s}s: " + " ".join(f"#{m['issue']}" for m in members))
         first = self.gate_set(members, first=True)
-        # #519: a member withdrawn before the first gate is out of the cycle: never bisected, blamed or counted.
-        members = [m for m in members if m["status"] != "withdrawn"]
+        # #519, #521: a member withdrawn before the first gate, or returned for a conflict at its assembly, is out of
+        # the cycle: never bisected, blamed again or counted. What is left is the set the first gate gated.
+        members = [m for m in members if m["status"] not in ("withdrawn", "returned")]
         if first == "red":
             self.bisect_or_attribute(members)
         elif first == "infra":
