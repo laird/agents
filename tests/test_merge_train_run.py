@@ -1270,7 +1270,7 @@ def test_a_write_that_exits_0_and_posts_nothing_stays_queued_and_is_named(fx, mo
     st = R.State(fx.rc())
     logs = []
     rep = R.Reporter(fx.rc(), st, logs.append)
-    assert rep.say(issue, "returned: the gate failed") is False
+    assert rep.say(issue, "returned: the gate failed") is True     # accepted: the caller does not write it again
     assert rep.flush() == [str(issue)] and len(st.pending()) == 1
     assert any(f"still queued, for #{issue}" in ln for ln in logs)
     # a write whose call once succeeded is read again on each flush, never posted again (a tracker that rewrites
@@ -1281,6 +1281,27 @@ def test_a_write_that_exits_0_and_posts_nothing_stays_queued_and_is_named(fx, mo
     assert sum("returned: the gate failed" in b for b in _comment_bodies(fx, issue)) == 0
 
 
+def test_an_identical_comment_from_an_earlier_cycle_does_not_stand_in_for_a_failed_write(fx, monkeypatch):
+    # #529 review: the same return text reaches one issue in two cycles; the second write fails and must be
+    # posted by the retry, not dropped because the first cycle's comment carries the same text
+    issue = fx.members(1)[0]
+    st = R.State(fx.rc())
+    rep = R.Reporter(fx.rc(), st, lambda m: None)
+    assert rep.say(issue, "returned: the gate failed") is True
+    real = T.tracker
+
+    def down(cfg, *args, **kw):
+        if args[0] == "issue_comment":
+            raise RuntimeError("tracker is down")
+        return real(cfg, *args, **kw)
+
+    monkeypatch.setattr(T, "tracker", down)
+    assert rep.say(issue, "returned: the gate failed") is False
+    monkeypatch.setattr(T, "tracker", real)
+    assert rep.flush() == [] and st.pending() == []
+    assert sum("returned: the gate failed" in b for b in _comment_bodies(fx, issue)) == 2
+
+
 def test_a_queued_write_that_already_landed_is_dropped_without_posting_again(fx):
     # the write landed although its call reported a failure (a timeout after the server acted): a retry would
     # post it twice, so the flush reads the issue first
@@ -1288,7 +1309,7 @@ def test_a_queued_write_that_already_landed_is_dropped_without_posting_again(fx)
     st = R.State(fx.rc())
     rep = R.Reporter(fx.rc(), st, lambda m: None)
     assert rep.say(issue, "returned: once only") is True
-    st.save_pending([{"issue": str(issue), "body": "returned: once only", "close": False}])
+    st.save_pending([{"issue": str(issue), "body": "returned: once only", "close": False, "before": 0}])
     assert rep.flush() == [] and st.pending() == []
     assert sum("returned: once only" in b for b in _comment_bodies(fx, issue)) == 1
 

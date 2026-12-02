@@ -548,9 +548,11 @@ class Lease:
 class Reporter:
     """Comments and closes on the tracker. A write is read back after it is made; one that failed, or that the
     tracker does not show (a call that exited 0 and posted nothing), is queued in pending.json and retried by
-    `flush()`, which runs at the start and end of every cycle and on every daemon tick (#529). A retry first
-    reads the issue, so a write that did land is dropped rather than posted twice, and a write whose call once
-    succeeded is only read again, never re-posted. It never raises and never touches membership."""
+    `flush()`, which runs at the start and end of every cycle and on every daemon tick (#529). A write counts as
+    shown only when the issue holds more comments carrying its text than it did just before the first attempt,
+    so an identical comment from an earlier cycle never stands in for it. A retry reads the issue first, so a
+    write that did land is dropped rather than posted twice, and a write whose call once succeeded is only read
+    again, never re-posted. It never raises and never touches membership."""
 
     def __init__(self, rc: RunConfig, state: State, log):
         self.rc, self.state, self.log = rc, state, log
@@ -563,9 +565,8 @@ class Reporter:
         else:
             T.tracker(c, "issue_comment", str(row["issue"]), "--body", body)
 
-    def shown(self, row):
-        """True when the tracker shows the write (a comment carrying its text; for a close, the issue closed too),
-        False when it does not, None when the issue cannot be read."""
+    def _read(self, row):
+        """(comments carrying the row's text, closed) as the tracker shows them now, or None when unreadable."""
         r = T.tracker(self.rc.cfg, "issue_get", str(row["issue"]), check=False)
         if r.returncode != 0:
             return None
@@ -575,13 +576,26 @@ class Reporter:
             return None
         if not isinstance(data, dict):
             return None
-        if row.get("close") and str(data.get("state", "OPEN")).upper() == "OPEN":
-            return False
         want = " ".join(f"{self.rc.swarm}: {row['body']}".split())[:300]
-        return any(want in " ".join(c["body"].split()) for c in T.ready_comments(data))
+        count = sum(want in " ".join(c["body"].split()) for c in T.ready_comments(data))
+        return count, str(data.get("state", "OPEN")).upper() != "OPEN"
+
+    def shown(self, row):
+        """True when the tracker shows the write, False when it does not, None when the issue cannot be read."""
+        now = self._read(row)
+        if now is None:
+            return None
+        count, closed = now
+        if row.get("close") and not closed:
+            return False
+        return count > (row.get("before") or 0)
 
     def say(self, issue, body, close=False):
+        """True when the tracker accepted the write (a caller may treat it as done); a write it accepted but does
+        not show is still queued, to be read again."""
         row = {"issue": str(issue), "body": body, "close": bool(close)}
+        before = self._read(row)
+        row["before"] = before[0] if before else 0
         try:
             self._do(row)
         except RuntimeError as e:
@@ -589,11 +603,10 @@ class Reporter:
             self.state.save_pending(self.state.pending() + [row])
             return False
         if self.shown(row) is not True:
-            # Posted, but not (yet) shown: queued to be read again, never posted again, so a tracker that rewrites
-            # comment text (markup conversion) costs one log line per tick, not one comment per tick.
-            self.log(f"tracker write to #{issue} reported success but the issue does not show it; queued to be checked again")
+            # Accepted, but not (yet) shown: queued to be read again, never posted again, so a tracker that rewrites
+            # comment text (markup conversion) costs a log line per tick, not a comment per tick.
+            self.log(f"tracker write to #{issue} was accepted but the issue does not show it; queued to be checked again")
             self.state.save_pending(self.state.pending() + [{**row, "posted": True}])
-            return False
         return True
 
     def report(self, body):
@@ -602,17 +615,22 @@ class Reporter:
 
     def flush(self):
         """Retry every queued write; returns the issues whose write is still queued. A row whose write the issue
-        already shows is dropped without posting again; one whose issue cannot be read is kept as it is."""
+        already shows is dropped without posting again; one posted once already is only read again. When the
+        tracker cannot be read, the flush stops there and keeps the rest as they are (each read of an unreachable
+        tracker waits out its transport retries)."""
         rows = self.state.pending()
         if not rows:
             return []
         left = []
-        for row in rows:
+        for i, row in enumerate(rows):
             seen = self.shown(row)
             if seen:
                 continue
-            if seen is None or row.get("posted"):
-                left.append(row)   # unreadable, or posted once already: checked again, never posted twice
+            if seen is None:
+                left.extend(rows[i:])
+                break
+            if row.get("posted"):
+                left.append(row)
                 continue
             try:
                 self._do(row)
@@ -803,8 +821,11 @@ class Cycle:
             return self._run_locked(size, launchable)
         finally:
             # #529: a write this cycle queued (a return comment that failed) is retried before the cycle lets go;
-            # the cycle's log names every issue whose write is still queued.
-            self.say.flush()
+            # the cycle's log names every issue whose write is still queued. Nothing it raises may keep the lease.
+            try:
+                self.say.flush()
+            except Exception as e:   # noqa: BLE001 - the batch end, the lane drain and the release must still run
+                self.log(f"retrying queued tracker writes failed ({e}); they stay queued")
             self.publisher("batch-end", "--force")
             # The fast lane rides behind the batch: an entry enqueued while this cycle was live waited for
             # it, and no other writer is due, so this cycle lands the lane now, under the publisher's
