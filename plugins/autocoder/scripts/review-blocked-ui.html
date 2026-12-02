@@ -90,7 +90,7 @@
 "use strict";
 // Must match BLOCKING_LABELS in review-blocked-server.py.
 const BLOCKING_LABELS = ["needs-approval", "needs-design", "needs-clarification",
-                         "needs-feedback", "too-complex", "future", "proposal"];
+                         "needs-feedback", "too-complex", "blocked-external", "future", "proposal"];
 const TOKEN = new URLSearchParams(location.search).get("token") || "";
 
 const state = { issues: [], current: null, selected: new Set(), decided: new Map(), inflight: false };

@@ -76,8 +76,8 @@
 # claimable queue but NOT surfaced by `list --state blocked` (neither is a
 # human-decision gate). Jira labels cannot contain spaces, which every label
 # here already satisfies.
-JIRA_BLOCKING_LABELS='working needs-design needs-clarification needs-feedback needs-approval too-complex future proposal awaiting-integration merging'
-JIRA_BLOCKED_LABELS='needs-design needs-clarification needs-feedback needs-approval too-complex future proposal'
+JIRA_BLOCKING_LABELS='working needs-design needs-clarification needs-feedback needs-approval too-complex blocked-external future proposal awaiting-integration merging'
+JIRA_BLOCKED_LABELS='needs-design needs-clarification needs-feedback needs-approval too-complex blocked-external future proposal'
 
 # ── config resolution ───────────────────────────────────────────────────────
 _jira_cfg() {

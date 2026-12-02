@@ -15,7 +15,7 @@ issue_list --state open --limit 100 > /tmp/all-issues.json
 PRIORITY_ISSUES=$(cat /tmp/all-issues.json | python3 -c "
 import json, sys
 issues = json.load(sys.stdin)
-blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'future', 'decomposed', 'awaiting-integration', 'merging']
+blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'decomposed', 'awaiting-integration', 'merging']
 priority = [i for i in issues
             if any(l['name'] in ['P0','P1','P2','P3'] for l in i.get('labels',[]))
             and not any(l['name'] == 'proposal' for l in i.get('labels',[]))
@@ -28,7 +28,7 @@ print(len(priority))
 APPROVED_ENHANCEMENTS=$(cat /tmp/all-issues.json | python3 -c "
 import json, sys
 issues = json.load(sys.stdin)
-blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'future', 'awaiting-integration', 'merging']
+blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'awaiting-integration', 'merging']
 approved = [i for i in issues
             if any(l['name'] == 'enhancement' for l in i.get('labels',[]))
             and not any(l['name'] == 'proposal' for l in i.get('labels',[]))
@@ -58,7 +58,7 @@ else
   BLOCKED_ISSUES_COUNT=$(cat /tmp/all-issues.json | python3 -c "
 import json, sys
 issues = json.load(sys.stdin)
-blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'future', 'awaiting-integration', 'merging']
+blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'awaiting-integration', 'merging']
 blocked = [i for i in issues if any(l['name'] in blocking_labels for l in i.get('labels', []))]
 print(len(blocked))
 ")

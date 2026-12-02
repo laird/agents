@@ -12,11 +12,12 @@ Look for these red flags:
 - **Multiple solutions**: Several valid approaches, trade-offs unclear, design needed → `needs-design`
 - **Major decision**: Architectural change, breaking change, security impact → `needs-approval`
 - **Too large**: >100 test failures, affects multiple systems, irreversible → `too-complex`
+- **Waits on something outside the repo**: understood and prioritised, but cannot start until an external prerequisite exists (a credential, a service account, a mailbox, a grant from another team) → `blocked-external`
 
 **Step 2: If blocked, add label and skip**
 
 ```bash
-BLOCKING_LABEL=""  # Will be set to one of: needs-clarification, needs-design, needs-approval, too-complex
+BLOCKING_LABEL=""  # Will be set to one of: needs-clarification, needs-design, needs-approval, too-complex, blocked-external
 BLOCKING_REASON=""  # Human-readable explanation
 
 # Example: Issue has unclear requirements
@@ -74,6 +75,14 @@ fi
 if [>100 test failures or cross-cutting concerns]; then
   BLOCKING_LABEL="too-complex"
   BLOCKING_REASON="Too large for autonomous resolution: [describe complexity]"
+fi
+
+# Example: Issue cannot start until something outside the repository exists.
+# The reason MUST name the prerequisite and who provides it: /review-blocked
+# shows it, and the label comes off once that prerequisite exists.
+if [work needs a credential, service account, mailbox or grant that does not exist yet]; then
+  BLOCKING_LABEL="blocked-external"
+  BLOCKING_REASON="Waits on: [the prerequisite]. Provided by: [team or person]."
 fi
 
 # If a blocking label was identified, use the script to add it and skip

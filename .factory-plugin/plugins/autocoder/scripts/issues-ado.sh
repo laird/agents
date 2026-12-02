@@ -58,8 +58,8 @@ API_VERSION="7.0"
 COMMENTS_API_VERSION="7.0-preview.3"
 
 # Tags that gate claimability; same taxonomy as the other backends.
-ADO_BLOCKING_TAGS='working needs-design needs-clarification needs-feedback needs-approval too-complex future proposal awaiting-integration merging'
-ADO_BLOCKED_TAGS='needs-design needs-clarification needs-feedback needs-approval too-complex future proposal'
+ADO_BLOCKING_TAGS='working needs-design needs-clarification needs-feedback needs-approval too-complex blocked-external future proposal awaiting-integration merging'
+ADO_BLOCKED_TAGS='needs-design needs-clarification needs-feedback needs-approval too-complex blocked-external future proposal'
 # States treated as "done" across the default processes.
 ADO_DONE_STATES="Closed Done Resolved Removed Completed"
 

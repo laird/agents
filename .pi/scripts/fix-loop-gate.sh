@@ -279,7 +279,7 @@ tiers = load_tiers(os.environ["TIERS_CONFIG"])
 PRIORITY_LABELS = ("P0", "P1", "P2", "P3")
 BLOCKING = {
     "needs-approval", "needs-design", "needs-clarification",
-    "too-complex", "future", "decomposed", "blocked", "awaiting-integration",
+    "too-complex", "blocked-external", "future", "decomposed", "blocked", "awaiting-integration",
     "merging",
 }
 WORKING = "working"
@@ -628,7 +628,7 @@ dispatch_take() {
   state="$(printf '%s' "$json" | jq -r '(.state // "") | ascii_upcase' 2>/dev/null)"
   ls="$(printf '%s' "$json" | jq -r '[.labels[]?.name] | join(" ")' 2>/dev/null)"
   local blocked="" l
-  for l in $ls; do case " needs-approval needs-design needs-clarification too-complex future decomposed blocked awaiting-integration merging proposal " in *" $l "*) blocked="$l" ;; esac; done
+  for l in $ls; do case " needs-approval needs-design needs-clarification too-complex blocked-external future decomposed blocked awaiting-integration merging proposal " in *" $l "*) blocked="$l" ;; esac; done
   if [ "$state" != OPEN ] || [ -n "$blocked" ]; then
     echo "fix-loop-gate: dispatched #${n} dropped: ${blocked:+carries $blocked}${blocked:-is $state, not open}" >&2
     dispatch_remove "$DISPATCH_DIR" "$DISPATCH_OWN"

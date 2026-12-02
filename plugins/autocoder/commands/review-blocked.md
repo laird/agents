@@ -13,6 +13,7 @@ Interactive planning session to review and unblock issues that fix-loop has labe
 /review-blocked --label needs-approval
 /review-blocked --label needs-clarification
 /review-blocked --label too-complex
+/review-blocked --label blocked-external
 /review-blocked --label future
 /review-blocked --label proposal
 
@@ -30,7 +31,7 @@ Interactive planning session to review and unblock issues that fix-loop has labe
 
 ## What This Does
 
-1. **Fetches blocked issues** - Finds all open issues with blocking labels (`needs-approval`, `needs-design`, `needs-clarification`, `too-complex`, `future`, `proposal`)
+1. **Fetches blocked issues** - Finds all open issues with blocking labels (`needs-approval`, `needs-design`, `needs-clarification`, `too-complex`, `blocked-external`, `future`, `proposal`)
 2. **Shows overview** - Groups by blocking type and priority, shows counts
 3. **Proposes highest priority** - Starts with P0, then P1, then P2, then P3
 4. **Analyzes the issue** - Reads full context, explains why it's blocked
@@ -114,6 +115,7 @@ These labels indicate why fix-loop cannot autonomously work on an issue:
 | `needs-design` | Requirements unclear, multiple valid approaches, needs design phase | "Add user dashboard" (what features? layout?) |
 | `needs-clarification` | Incomplete information, missing context, questions needed | "Fix the bug in checkout" (which bug? what's failing?) |
 | `too-complex` | Beyond autonomous capability, requires deep expertise/judgment | "Refactor entire auth system for multi-tenancy" |
+| `blocked-external` | Understood and prioritised, but cannot start until a named prerequisite outside the repository exists. The triage or escalation comment names the prerequisite and who provides it | "Send invoices from billing@" (the mailbox does not exist yet) |
 | `future` | Idea for future consideration, not ready for implementation | "Expose data via MCP server", research spikes |
 | `proposal` | Proposed feature or change awaiting review | "Add dark mode support" (needs design review and approval) |
 
@@ -129,7 +131,10 @@ For each blocked issue, the command:
    - Brief summary of what the issue is asking for
 
 2. **Presents Analysis**
-   - Why it's blocked (specific reason)
+   - Why it's blocked (specific reason). For `blocked-external`, name the
+     prerequisite and who provides it, quoted from the blocking comment, and ask
+     whether it exists yet: if it does, approving removes the label and a worker
+     can claim the issue; if not, skip it
    - 2-3 recommended approaches with:
      - Description of what it involves
      - Pros (2-3 benefits)
@@ -270,7 +275,7 @@ ISSUE_BODY=$(echo "$CURRENT_ISSUE" | python3 -c "import json,sys; print(json.loa
 BLOCKING_LABEL=$(echo "$CURRENT_ISSUE" | python3 -c "
 import json, sys
 issue = json.load(sys.stdin)
-blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'future', 'proposal']
+blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'proposal']
 labels = [l['name'] for l in issue.get('labels', [])]
 for bl in blocking_labels:
     if bl in labels:
@@ -311,7 +316,7 @@ comments = issue.get('comments', [])
 for comment in comments:
     body = comment.get('body', '')
     # Look for comments from automated systems or containing blocking keywords
-    if any(keyword in body.lower() for keyword in ['blocked', 'cannot', 'requires human', 'needs approval', 'unclear']):
+    if any(keyword in body.lower() for keyword in ['blocked', 'cannot', 'requires human', 'needs approval', 'unclear', 'prerequisite']):
         print(body[:300])  # First 300 chars
         break
 ")

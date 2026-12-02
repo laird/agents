@@ -161,7 +161,7 @@ _issue_events_after_update() {
   for l in "${add[@]+"${add[@]}"}"; do
     case "$l" in
       merging|awaiting-integration) handoff=1 ;;
-      needs-clarification|needs-design|needs-approval|too-complex|future)
+      needs-clarification|needs-design|needs-approval|too-complex|blocked-external|future)
         issue_event escalated "$issue" label="$l" reason="${AUTOCODER_EVENT_REASON:-}" ;;
       decomposed)
         issue_event decomposed "$issue" children="${AUTOCODER_EVENT_CHILDREN:-}" ;;

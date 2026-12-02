@@ -53,8 +53,8 @@ REQUIRED_LABEL="$(required_issue_label)"
 # waiting for a green tip or a human merge) are excluded from the claimable queue but
 # deliberately absent from BLOCKED_LABELS_JSON: neither is a human-decision gate, so
 # /review-blocked must not surface them.
-BLOCKING_LABELS_JSON='["working","needs-design","needs-clarification","needs-feedback","needs-approval","too-complex","future","proposal","awaiting-integration","merging"]'
-BLOCKED_LABELS_JSON='["needs-design","needs-clarification","needs-feedback","needs-approval","too-complex","future","proposal"]'
+BLOCKING_LABELS_JSON='["working","needs-design","needs-clarification","needs-feedback","needs-approval","too-complex","blocked-external","future","proposal","awaiting-integration","merging"]'
+BLOCKED_LABELS_JSON='["needs-design","needs-clarification","needs-feedback","needs-approval","too-complex","blocked-external","future","proposal"]'
 
 # `open`/`working`/`blocked` used to be `gh issue list --search '...'`, which hits
 # GitHub's index-backed /search/issues endpoint. That index lags real-time label

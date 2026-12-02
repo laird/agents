@@ -115,7 +115,7 @@ run list --state open
 JQL=$(last_jql)
 assert_contains "open JQL includes labels-is-EMPTY guard" 'labels is EMPTY' "$JQL"
 assert_contains "open JQL excludes blocking labels via not in" 'labels not in' "$JQL"
-for l in working needs-design needs-clarification needs-feedback needs-approval too-complex future proposal awaiting-integration merging; do
+for l in working needs-design needs-clarification needs-feedback needs-approval too-complex blocked-external future proposal awaiting-integration merging; do
   assert_contains "open JQL lists blocking label $l" "\"$l\"" "$JQL"
 done
 assert_contains "open JQL scopes to project" 'project = "ENG"' "$JQL"
@@ -149,6 +149,7 @@ assert_eq "list maps null description to empty string" "''" "$BODY8"
 run list --state blocked
 JQL=$(last_jql)
 assert_contains "blocked JQL selects needs-design" 'needs-design' "$JQL"
+assert_contains "blocked JQL selects blocked-external (#518)" 'blocked-external' "$JQL"
 assert_not_contains "blocked JQL excludes awaiting-integration" 'awaiting-integration' "$JQL"
 assert_not_contains "blocked JQL excludes working" 'labels = "working"' "$JQL"
 

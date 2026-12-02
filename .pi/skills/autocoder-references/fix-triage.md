@@ -45,16 +45,44 @@ apply_label <ISSUE_NUMBER> "needs-clarification"   # then each blocking label se
 Applying the priority first and separately matters: if a later label fails, the
 issue is still correctly prioritized rather than left bare.
 
-4. **Add a triage comment** explaining the priority decision:
+4. **Block it if it waits on something outside the repository** (#518). When your
+   verdict is that the work cannot start until something outside the repo exists
+   (a credential, a service account, a mailbox, a grant from another team), apply
+   `blocked-external` in this same step, right after the priority label, through
+   `add-blocking-label.sh`. It posts the reason and releases any `working` lock.
+   The reason names the prerequisite and who provides it:
 
 ```bash
-issue_comment <ISSUE_NUMBER> --body "🏷️ **Triage Complete**
+bash "${SCRIPT_DIR:?SCRIPT_DIR unset — re-run the /fix setup block}/add-blocking-label.sh" <ISSUE_NUMBER> "blocked-external" \
+  "Waits on: [the prerequisite]. Provided by: [team or person]."
+```
+
+   Without the label the issue stays claimable, and a worker claims it minutes
+   later. A triage comment that says "wait" with no blocking label is the failure,
+   not an outcome: never write "waits on", "blocked on" or "before a builder
+   claims it" unless the issue now carries a blocking label (`blocked-external`
+   for an outside prerequisite, `needs-clarification` for a question).
+   Replace both bracketed placeholders (for example "Waits on: a service account
+   for the billing API. Provided by: the platform team."); the script rejects a
+   reason that still holds `[lowercase…]` text as unfilled.
+
+5. **Add a triage comment** explaining the priority decision:
+
+```bash
+TRIAGE_COMMENT="🏷️ **Triage Complete**
 
 **Priority Assigned**: P2 (Medium)
 
 **Rationale**: [Brief explanation of why this priority was chosen]
 
 🤖 Triaged by autonomous fix workflow"
+# A verdict that says the work waits must leave a blocking label behind (#518).
+if printf '%s' "$TRIAGE_COMMENT" | grep -qiE 'waits? on|blocked on|before a builder claims' \
+   && ! issue_get <ISSUE_NUMBER> | jq -e '[.labels[]?.name] | any(. == "blocked-external" or . == "needs-clarification" or . == "needs-design" or . == "needs-approval" or . == "too-complex" or . == "future")' >/dev/null; then
+  echo "⚠️  Triage of #<ISSUE_NUMBER> says the work waits, but the issue has no blocking label: apply one (step 4) before finishing." >&2
+else
+  issue_comment <ISSUE_NUMBER> --body "$TRIAGE_COMMENT"
+fi
 ```
 
 ### Triage Decision Matrix
@@ -74,7 +102,7 @@ When `UNPRIORITIZED_ISSUES_FOUND=true` is detected:
 
 1. Parse the `UNPRIORITIZED_DATA` to get issue numbers, titles, and descriptions
 2. For each issue, use the decision matrix to determine priority
-3. Assign the label and post a triage comment
+3. Assign the label, apply `blocked-external` when the work waits on an outside prerequisite, and post a triage comment
 4. Continue to the main fix workflow after all issues are triaged
 
 **Model Selection for Triage**: Use **Haiku** for straightforward triage decisions, escalate to **Sonnet** if the issue description is ambiguous or requires deeper analysis.

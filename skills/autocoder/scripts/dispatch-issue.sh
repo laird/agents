@@ -100,7 +100,7 @@ if [ "$FORCE" != 1 ]; then
 import json, os, sys
 d = json.load(sys.stdin)
 labels = {(l.get("name") if isinstance(l, dict) else l) for l in d.get("labels") or []}
-blocking = {"needs-approval", "needs-design", "needs-clarification", "too-complex", "future", "decomposed", "blocked",
+blocking = {"needs-approval", "needs-design", "needs-clarification", "too-complex", "blocked-external", "future", "decomposed", "blocked",
             "awaiting-integration", "merging", "proposal"}
 n, branch = os.environ["ISSUE"], os.environ["BRANCH"]
 if str(d.get("state", "")).lower() != "open":

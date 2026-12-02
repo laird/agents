@@ -53,7 +53,7 @@ if total:
         if priority_counts.get(key):
             print(f"  {key}: {priority_counts[key]}")
 
-blocking_order = ["needs-approval", "needs-design", "needs-clarification", "too-complex", "future", "proposal"]
+blocking_order = ["needs-approval", "needs-design", "needs-clarification", "too-complex", "blocked-external", "future", "proposal"]
 print("By blocking label:")
 for label in blocking_order:
     bucket = summary.get(label, {})

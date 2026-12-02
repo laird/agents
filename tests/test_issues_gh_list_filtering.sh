@@ -67,7 +67,8 @@ cat > "$TMP/issues.json" <<'EOF'
   {"number": 9,  "title": "needs-approval",       "body": "", "labels": [{"name":"needs-approval"}], "state": "OPEN"},
   {"number": 10, "title": "too-complex",          "body": "", "labels": [{"name":"too-complex"}], "state": "OPEN"},
   {"number": 11, "title": "future",               "body": "", "labels": [{"name":"future"}], "state": "OPEN"},
-  {"number": 12, "title": "proposal",             "body": "", "labels": [{"name":"proposal"}], "state": "OPEN"}
+  {"number": 12, "title": "proposal",             "body": "", "labels": [{"name":"proposal"}], "state": "OPEN"},
+  {"number": 13, "title": "blocked-external",     "body": "", "labels": [{"name":"P1"},{"name":"blocked-external"}], "state": "OPEN"}
 ]
 EOF
 # Only lock labels, nothing a worker may claim.
@@ -129,11 +130,18 @@ assert_numbers "list --state working selects only #2" "[2]" "$OUT"
 # claimable queue without being blocked on a human, so /review-blocked must
 # not surface them.
 OUT=$(run_backend list --state blocked)
-assert_numbers "list --state blocked selects the human-decision labels, not #4/#6" "[3,7,8,9,10,11,12]" "$OUT"
+assert_numbers "list --state blocked selects the human-decision labels, not #4/#6" "[3,7,8,9,10,11,12,13]" "$OUT"
 
 # ── any-claimable: true when an unblocked issue exists, false otherwise ───
 assert_exit "any-claimable is true (0) when #1/#5 are unblocked" 0 run_backend any-claimable
 GH_FIXTURE="$TMP/issues_locked.json" assert_exit "any-claimable is false (1) when only working/merging issues remain" 1 run_backend any-claimable
+# #518: a prioritised issue waiting on an outside prerequisite is not claimable.
+cat > "$TMP/issues_external.json" <<'EOF'
+[
+  {"number": 13, "title": "blocked-external", "body": "", "labels": [{"name":"P1"},{"name":"blocked-external"}], "state": "OPEN"}
+]
+EOF
+GH_FIXTURE="$TMP/issues_external.json" assert_exit "any-claimable is false (1) when the only issue carries blocked-external" 1 run_backend any-claimable
 
 # ── --limit applies AFTER filtering, not to the raw fetch ──────────────────
 OUT=$(run_backend list --state open --limit 1)

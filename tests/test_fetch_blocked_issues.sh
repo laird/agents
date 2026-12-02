@@ -36,7 +36,8 @@ cat > "$TMP/issues.json" <<'EOF'
   {"number": 9,  "title": "needs-approval",       "body": "", "labels": [{"name":"needs-approval"},{"name":"P1"}], "state": "OPEN"},
   {"number": 10, "title": "too-complex",          "body": "", "labels": [{"name":"too-complex"}], "state": "OPEN"},
   {"number": 11, "title": "future",               "body": "", "labels": [{"name":"future"}], "state": "OPEN"},
-  {"number": 12, "title": "proposal",             "body": "", "labels": [{"name":"proposal"}], "state": "OPEN"}
+  {"number": 12, "title": "proposal",             "body": "", "labels": [{"name":"proposal"}], "state": "OPEN"},
+  {"number": 13, "title": "blocked-external P1",  "body": "", "labels": [{"name":"blocked-external"},{"name":"P1"}], "state": "OPEN"}
 ]
 EOF
 
@@ -65,13 +66,16 @@ numbers() { jq -c '[.issues[].number] | sort'; }
 OUT=$(run); RC=$?
 check "exits 0" 0 "$RC"
 check "lists every human-decision blocked issue, not claimable/working/merge locks" \
-  "[3,7,8,9,10,11,12]" "$(echo "$OUT" | numbers)"
-check "total matches" 7 "$(echo "$OUT" | jq .total)"
+  "[3,7,8,9,10,11,12,13]" "$(echo "$OUT" | numbers)"
+check "total matches" 8 "$(echo "$OUT" | jq .total)"
 
 check "--label filters" "[3]" "$(run --label needs-design | numbers)"
-check "--priority filters" "[3,9]" "$(run --priority P1 | numbers)"
+check "--priority filters" "[3,9,13]" "$(run --priority P1 | numbers)"
 check "--label + --priority filters" "[9]" "$(run --label needs-approval --priority P1 | numbers)"
 check "issue number filters" "[7]" "$(run 7 | numbers)"
+# #518: an issue waiting on an outside prerequisite is listed and counted.
+check "--label blocked-external filters" "[13]" "$(run --label blocked-external | numbers)"
+check "the summary counts blocked-external by priority" '{"P1":1}' "$(echo "$OUT" | jq -c '.summary["blocked-external"]')"
 
 check "leaves no temp file behind" "" "$(ls "$TMP" | grep fetch-blocked-issues)"
 

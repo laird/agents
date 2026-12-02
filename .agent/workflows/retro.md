@@ -297,7 +297,7 @@ python3 << 'PYTHON'
 import json
 
 open_issues = json.load(open('/tmp/retro-open.json'))
-blocking_labels = ['needs-design', 'too-complex', 'needs-clarification', 'needs-approval', 'future']
+blocking_labels = ['needs-design', 'too-complex', 'needs-clarification', 'needs-approval', 'blocked-external', 'future']
 
 by_label = {}
 for issue in open_issues:
@@ -417,7 +417,7 @@ the autocoder agent analyzed its history to identify process improvements.
 
 **Key Metrics**:
 - Autonomous fix rate: [N / (N+N+N)] = [X]%
-- Block rate: needs-design=[N], too-complex=[N], needs-clarification=[N]
+- Block rate: needs-design=[N], too-complex=[N], needs-clarification=[N], blocked-external=[N]
 - Issues requiring multiple attempts: [N]
 
 ---

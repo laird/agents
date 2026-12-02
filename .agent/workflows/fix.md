@@ -391,7 +391,7 @@ still yours re-exposes it to the pool and invites a peer to duplicate your work.
 | Issue closed (merged / resolved) | ✅ yes | — |
 | PR opened (`pr` merge mode) | ✅ yes — as a hand-off | swap `working` for `awaiting-integration` in the same step, so the issue stays out of the claimable pool until the merge closes it |
 | Merge launched (`merge` merge mode) | ✅ yes — as a hand-off | the detached job (`merge-launch.sh --own-issue`) swaps `working` for `merging` itself as its first act; this worker writes NO label after the launch returns. The job retires `merging` when it closes the issue, parks it under `awaiting-integration` (landed but not provably green, or not yet shipped), or escalates it to `needs-clarification`; the sentinel re-queues it if the job dies |
-| Blocked (`needs-design`, `needs-clarification`, `needs-approval`, `too-complex`, `future`) | ✅ yes | post a release comment in the same step |
+| Blocked (`needs-design`, `needs-clarification`, `needs-approval`, `too-complex`, `blocked-external`, `future`) | ✅ yes | post a release comment in the same step |
 | Deliberately skipped or abandoned | ✅ yes | post a release comment in the same step |
 | Could not switch to the feature branch (claim never started) | ✅ yes | — |
 
@@ -439,7 +439,7 @@ issue_update "$ISSUE_NUM" --remove-label "working" 2>/dev/null || true
 
 **Never add a blocking label without also releasing the lock.** `add-blocking-label.sh`
 does both for you; if you add `needs-design`, `too-complex`, `needs-clarification`,
-`needs-approval`, or `future` directly via `issue_update` or `/update-issue`, you
+`needs-approval`, `blocked-external`, or `future` directly via `issue_update` or `/update-issue`, you
 must remove `working` and post the release comment in the same step.
 
 ### Holding the lock across a pause
@@ -991,6 +991,7 @@ Before attempting to work on an issue, assess whether it can be handled autonomo
 | `needs-design` | Multiple valid approaches without clear winner, requires design phase | "Add user dashboard", "Implement notifications", architectural uncertainty |
 | `needs-approval` | Architectural decisions, major changes, security implications, breaking changes | "Migrate to microservices", "Change auth system", "Remove deprecated API" |
 | `too-complex` | Beyond autonomous capability (when decomposition fails or superpowers unavailable) | Manual decomposition needed, requires deep expertise |
+| `blocked-external` | Understood and prioritised, but cannot start until a named prerequisite outside the repository exists. The triage or escalation comment names the prerequisite and who provides it. Apply it with `add-blocking-label.sh` (which also releases any lock); remove it once the prerequisite exists. | Needs a credential, service account, mailbox, or a grant from another team that does not exist yet |
 | `future` | Idea for future consideration, not ready for implementation | "Expose data via MCP server", research spikes, long-term ideas |
 | `decomposed` | Complex issue broken into sub-tasks (automatically applied, not blocking) | Parent issue tracking sub-task completion |
 | `subtask` | Part of a larger decomposed issue (informational, not blocking) | Individual actionable task from decomposition |
@@ -1030,7 +1031,7 @@ issue_list --state open --label "enhancement" --limit 50 > /tmp/all-enhancements
 APPROVED_ENHANCEMENTS=$(cat /tmp/all-enhancements.json | python3 -c "
 import json, sys
 issues = json.load(sys.stdin)
-blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'future', 'awaiting-integration']
+blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'awaiting-integration']
 approved = [i for i in issues
             if not any(l['name'] == 'proposal' for l in i.get('labels', []))
             and not any(l['name'] == 'working' for l in i.get('labels', []))
@@ -1067,7 +1068,7 @@ print(len(proposals))
   BLOCKED_COUNT=$(cat /tmp/all-enhancements.json | python3 -c "
 import json, sys
 issues = json.load(sys.stdin)
-blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'future', 'awaiting-integration']
+blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'awaiting-integration']
 blocked = [i for i in issues if any(l['name'] in blocking_labels for l in i.get('labels', []))]
 print(len(blocked))
 ")

@@ -77,6 +77,7 @@ BLOCKING_LABELS = frozenset({
     "needs-feedback",
     "needs-approval",
     "too-complex",
+    "blocked-external",
     "future",
     "proposal",
 })

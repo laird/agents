@@ -191,6 +191,7 @@ Unlabeled issues are triaged automatically on first `/fix`.
 | `needs-design` | Requirements unclear |
 | `needs-clarification` | Missing context |
 | `too-complex` | Beyond autonomous capability |
+| `blocked-external` | Waits on a named prerequisite outside the repository |
 
 ## See Also
 

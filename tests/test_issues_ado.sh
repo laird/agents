@@ -79,7 +79,7 @@ data_for_method() { awk -F'\t' -v m="$1" '$1==m {print $3}' "$CURL_CAPTURE" | ta
 run list --state open
 WIQL=$(awk -F'\t' '$2 ~ /\/wiql/ {print $3}' "$CURL_CAPTURE" | tail -1 | wiql_of)
 assert_contains "open WIQL excludes done states"        "System.State] NOT IN ('Closed', 'Done', 'Resolved', 'Removed', 'Completed')" "$WIQL"
-for t in working needs-design needs-approval awaiting-integration merging; do
+for t in working needs-design needs-approval blocked-external awaiting-integration merging; do
   assert_contains "open WIQL excludes blocking tag $t" "[System.Tags] NOT CONTAINS '$t'" "$WIQL"
 done
 assert_not_contains "open WIQL does not restrict to non-empty tags (no CONTAINS-only gate)" "[System.Tags] CONTAINS ''" "$WIQL"
@@ -98,6 +98,7 @@ assert_eq "list maps tags → labels [{name}]" "P1" "$LABEL7"
 run list --state blocked
 WIQL=$(awk -F'\t' '$2 ~ /\/wiql/ {print $3}' "$CURL_CAPTURE" | tail -1 | wiql_of)
 assert_contains "blocked WIQL selects needs-design"          "[System.Tags] CONTAINS 'needs-design'" "$WIQL"
+assert_contains "blocked WIQL selects blocked-external (#518)" "[System.Tags] CONTAINS 'blocked-external'" "$WIQL"
 assert_not_contains "blocked WIQL excludes awaiting-integration" "awaiting-integration" "$WIQL"
 assert_not_contains "blocked WIQL excludes working"          "CONTAINS 'working'" "$WIQL"
 

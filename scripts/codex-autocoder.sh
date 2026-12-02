@@ -68,7 +68,7 @@ build_fix_prompt() {
     "" \
     "Execution requirements:" \
     "- Respect the workflow order: triage -> bugs -> regression failures -> approved enhancements -> proposals." \
-    "- Respect blocking labels: needs-approval, needs-design, needs-clarification, too-complex." \
+    "- Respect blocking labels: needs-approval, needs-design, needs-clarification, too-complex, blocked-external." \
     "- Before editing files for any issue N, run: bash '$START_ISSUE_WORK' N" \
     "- The issue-start helper is mandatory: it claims the issue, switches to feature/issue-N, and posts the Implementation Started marker peers use to validate the lock." \
     "- If the helper exits nonzero, do not work that issue; choose another claimable issue or stop with IDLE_NO_WORK_AVAILABLE if none exists." \

@@ -61,7 +61,7 @@ from urllib.parse import parse_qs, urlsplit
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 HOST = "127.0.0.1"  # never configurable: the API acts on the tracker as the user
 BLOCKING_LABELS = ["needs-approval", "needs-design", "needs-clarification",
-                   "needs-feedback", "too-complex", "future", "proposal"]
+                   "needs-feedback", "too-complex", "blocked-external", "future", "proposal"]
 ACTIONS = ("approve", "reject", "ask", "skip")
 MAX_BODY = 1 << 20
 SCRIPT_TIMEOUT = 300

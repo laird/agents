@@ -123,6 +123,7 @@ These labels indicate why fix-loop cannot autonomously work on an issue:
 | `needs-design` | `fbca04` (yellow) | Requirements unclear, multiple valid approaches, needs design phase | "Add user dashboard" (what features? layout?) |
 | `needs-clarification` | `d4c5f9` (purple) | Incomplete information, missing context, questions needed | "Fix the bug in checkout" (which bug? what's failing?) |
 | `too-complex` | `b60205` (dark red) | Beyond autonomous capability, requires deep expertise/judgment | "Refactor entire auth system for multi-tenancy" |
+| `blocked-external` | `d93f0b` (orange) | Understood and prioritised, but cannot start until a named prerequisite outside the repository exists; the blocking comment names it and who provides it | "Send invoices from billing@" (the mailbox does not exist yet) |
 
 **Note**: Blocking labels are independent from priority labels. An issue can have both `P0` + `needs-design`, meaning it's critical but needs design work before implementation.
 
@@ -300,7 +301,7 @@ nothing else pushes the branch.
 
 ## Blocked Issue Review Workflow
 
-When fix-loop encounters issues it cannot handle autonomously, it adds blocking labels (`needs-approval`, `needs-design`, `needs-clarification`, `too-complex`) and moves on. Use `/review-blocked` in a separate session to review and unblock these issues.
+When fix-loop encounters issues it cannot handle autonomously, it adds blocking labels (`needs-approval`, `needs-design`, `needs-clarification`, `too-complex`, `blocked-external`) and moves on. Use `/review-blocked` in a separate session to review and unblock these issues.
 
 ### Workflow
 

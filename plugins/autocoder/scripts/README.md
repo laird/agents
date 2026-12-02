@@ -127,7 +127,7 @@ with label-based search filters (e.g. `--state blocked` queries
 
 The set of **blocking labels** is fixed across backends:
 `{needs-design, needs-clarification, needs-feedback, needs-approval,
-too-complex, future, proposal}`. Adding any of these to an open issue
+too-complex, blocked-external, future, proposal}`. Adding any of these to an open issue
 moves it to `blocked/`; clearing the last one moves it back to `open/`.
 The `working` label / status is set by `claim` (the *atomic* path) and
 cleared by `release`. `update --add-label working` is also supported as
