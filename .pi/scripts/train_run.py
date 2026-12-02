@@ -545,6 +545,9 @@ class Lease:
 
 
 # ── tracker writes that never change the member set ─────────────────────────────────────
+POSTED_CHECKS = 30   # reads of a write the tracker accepted but does not show, before it is no longer checked (#529)
+
+
 class Reporter:
     """Comments and closes on the tracker. A write is read back after it is made; one that failed, or that the
     tracker does not show (a call that exited 0 and posted nothing), is queued in pending.json and retried by
@@ -588,14 +591,16 @@ class Reporter:
         count, closed = now
         if row.get("close") and not closed:
             return False
-        return count > (row.get("before") or 0)
+        if row.get("before") is None:
+            return False   # the count before the write is unknown: an earlier identical comment proves nothing
+        return count > row["before"]
 
     def say(self, issue, body, close=False):
         """True when the tracker accepted the write (a caller may treat it as done); a write it accepted but does
         not show is still queued, to be read again."""
         row = {"issue": str(issue), "body": body, "close": bool(close)}
         before = self._read(row)
-        row["before"] = before[0] if before else 0
+        row["before"] = before[0] if before else None
         try:
             self._do(row)
         except RuntimeError as e:
@@ -630,8 +635,22 @@ class Reporter:
                 left.extend(rows[i:])
                 break
             if row.get("posted"):
-                left.append(row)
+                checks = row.get("checks", 0) + 1
+                if checks >= POSTED_CHECKS:
+                    self.log(f"tracker write to #{row['issue']} was accepted {checks} reads ago and the issue still does not show it "
+                             f"(a tracker that rewrites comment text?); no longer checked")
+                    continue
+                left.append({**row, "checks": checks})
                 continue
+            if row.get("before") is None:
+                # The count before the first attempt is unknown (the tracker was unreadable then, or the row predates
+                # the count): post it now against today's count. A write that did land unseen may show twice; a
+                # failed one is never dropped unsent because an earlier identical comment matched.
+                now = self._read(row)
+                if now is None:
+                    left.extend(rows[i:])
+                    break
+                row = {**row, "before": now[0]}
             try:
                 self._do(row)
             except RuntimeError:

@@ -1302,6 +1302,44 @@ def test_an_identical_comment_from_an_earlier_cycle_does_not_stand_in_for_a_fail
     assert sum("returned: the gate failed" in b for b in _comment_bodies(fx, issue)) == 2
 
 
+def test_a_write_queued_while_the_tracker_was_unreadable_is_posted_even_with_an_identical_earlier_comment(fx, monkeypatch):
+    # #529 review: the tracker is down for both the pre-read and the write; an identical comment from an earlier
+    # cycle must not make the retry drop the row unsent. A row from before the count (no `before`) is the same.
+    issue = fx.members(1)[0]
+    st = R.State(fx.rc())
+    rep = R.Reporter(fx.rc(), st, lambda m: None)
+    assert rep.say(issue, "returned: the gate failed") is True
+    real = T.tracker
+
+    def down_get(cfg, *args, **kw):
+        if args[0] == "issue_get":
+            return subprocess.CompletedProcess(args, 1, "", "down")
+        if args[0] == "issue_comment":
+            raise RuntimeError("tracker is down")
+        return real(cfg, *args, **kw)
+
+    monkeypatch.setattr(T, "tracker", down_get)
+    assert rep.say(issue, "returned: the gate failed") is False
+    assert st.pending()[0]["before"] is None
+    st.save_pending(st.pending() + [{"issue": str(issue), "body": "returned: legacy row", "close": False}])
+    monkeypatch.setattr(T, "tracker", real)
+    assert rep.flush() == [] and st.pending() == []
+    bodies = _comment_bodies(fx, issue)
+    assert sum("returned: the gate failed" in b for b in bodies) == 2 and sum("returned: legacy row" in b for b in bodies) == 1
+
+
+def test_a_write_accepted_but_never_shown_is_dropped_after_the_check_limit(fx, monkeypatch):
+    issue = fx.members(1)[0]
+    st = R.State(fx.rc())
+    logs = []
+    rep = R.Reporter(fx.rc(), st, logs.append)
+    st.save_pending([{"issue": str(issue), "body": "never shown", "close": False, "before": 0, "posted": True,
+                      "checks": R.POSTED_CHECKS - 2}])
+    assert rep.flush() == [str(issue)]
+    assert rep.flush() == [] and st.pending() == []
+    assert any("no longer checked" in ln for ln in logs)
+
+
 def test_a_queued_write_that_already_landed_is_dropped_without_posting_again(fx):
     # the write landed although its call reported a failure (a timeout after the server acted): a retry would
     # post it twice, so the flush reads the issue first
