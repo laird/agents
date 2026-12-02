@@ -1725,14 +1725,22 @@ class Cycle:
         if not self.budget():
             return
         va = self.gate_set(a)
-        if va in ("green", "empty", "conflicted"):
+        if va in ("green", "empty", "conflicted") and len(self.still_in(a)) < len(a):
+            # #528: a member of `a` conflicted at its assembly and was returned, so `a` was never gated as it stood
+            # in the red set: the red may have been that member's. `b` is gated on its own instead of being red by
+            # inference (a green `b` lands; a red one is bisected).
+            self.log(f"half {' '.join('#' + m['issue'] for m in a)} lost member(s) to a conflict at assembly: gating "
+                     f"{' '.join('#' + m['issue'] for m in b)} on its own rather than inferring it red")
+            if self.budget() and self.gate_set(b) == "red":
+                self.bisect(self.still_in(b))
+        elif va in ("green", "empty"):
             self.bisect(b)          # b is red by inference (an empty half carried none of the set's change)
         elif va == "red":
-            self.bisect(a)
+            self.bisect(self.still_in(a))
             if self.budget():
                 vb = self.gate_set(b)
                 if vb == "red":
-                    self.bisect(b)
+                    self.bisect(self.still_in(b))
         # infra / flaky / regen / abandoned: the cycle ends with everything undecided left in the queue
 
     # ----- publish and close-out -----

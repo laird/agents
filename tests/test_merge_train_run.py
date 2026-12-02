@@ -481,6 +481,65 @@ def test_a_member_returned_for_a_conflict_at_the_first_assembly_is_not_bisected_
     assert R.State(fx.rc()).batch()["history"][-1]["size"] == 3      # the set gated
 
 
+def _bisect_with(fx, monkeypatch, tmp_path, verdict_of):
+    """Bisect five planned members with a fake gate: verdict_of(issues, members) returns the verdict and may mark
+    members returned (a conflict at assembly). Returns (gated sets, returned issues)."""
+    members = [{**m, "status": "planned"} for m in _five(fx)]
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc.record = {"members": members, "lastRed": {"train": "train/x", "line": "::error::tests: 1 failed", "log": str(tmp_path / "red.log")}}
+    (tmp_path / "red.log").write_text("::error::tests: 1 failed\n")
+    gated, returned = [], []
+
+    def ret(m, why, cause, log_path, drop=True):
+        returned.append(m["issue"])
+        m["status"] = "returned"
+
+    monkeypatch.setattr(cyc, "_return_to_owner", ret)
+
+    def fake_gate(ms, first=False, replan=False):
+        ids = tuple(m["issue"] for m in ms)
+        gated.append(ids)
+        return verdict_of(ids, ms)
+
+    monkeypatch.setattr(cyc, "gate_set", fake_gate)
+    cyc.bisect(members)
+    return gated, returned
+
+
+def test_a_half_whose_every_member_conflicts_does_not_convict_the_other_half(fx, monkeypatch, tmp_path):
+    # #528: half a (#100 #101 #102) conflicts at assembly, every member returned; the red may have been theirs, so
+    # half b is gated on its own: green, it lands and nobody in it is returned
+    def verdict(ids, ms):
+        if ids == ("100", "101", "102"):
+            for m in ms:
+                m["status"] = "returned"
+            return "conflicted"
+        return "green"
+
+    gated, returned = _bisect_with(fx, monkeypatch, tmp_path, verdict)
+    assert gated == [("100", "101", "102"), ("103", "104")] and returned == []
+
+
+def test_a_half_that_lost_one_member_to_a_conflict_gates_the_other_half_rather_than_inferring_it(fx, monkeypatch, tmp_path):
+    # the same flaw with a partial loss: #101 conflicts in half a, the rest of a is green; b is gated alone, and
+    # because b is red it is bisected (never including the returned #101)
+    def verdict(ids, ms):
+        if ids == ("100", "101", "102"):
+            ms[1]["status"] = "returned"
+            return "green"
+        return "red" if "104" in ids else "green"
+
+    gated, returned = _bisect_with(fx, monkeypatch, tmp_path, verdict)
+    assert gated[:2] == [("100", "101", "102"), ("103", "104")]
+    assert returned == ["104"] and set().union(*map(set, gated[2:])) <= {"103", "104"}
+
+
+def test_a_fully_gated_green_half_still_convicts_the_other_half_by_inference(fx, monkeypatch, tmp_path):
+    gated, returned = _bisect_with(fx, monkeypatch, tmp_path, lambda ids, ms: "red" if "104" in ids else "green")
+    assert gated[0] == ("100", "101", "102") and ("103", "104") not in gated   # b split without a gate of its own
+    assert returned == ["104"]
+
+
 def test_a_first_set_every_member_of_which_conflicts_at_assembly_gates_nothing_and_keeps_the_limit(fx, monkeypatch):
     """#522: when the first assembly returns every member for a conflict, no gate ran: the batch is not green and the
     limit stays where it was; each member is returned once."""
