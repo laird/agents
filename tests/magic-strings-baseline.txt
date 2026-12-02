@@ -63,7 +63,7 @@ test-neg-in tests/test_fix_working_lock.py 1
 test-neg-in tests/test_landing_timings.py 8
 test-neg-in tests/test_merge_train.py 1
 test-neg-in tests/test_merge_train_depbot.py 1
-test-neg-in tests/test_merge_train_run.py 10
+test-neg-in tests/test_merge_train_run.py 12
 test-neg-in tests/test_stage_runner.py 3
 test-neg-in tests/test_trace_build.py 1
 test-neg-in tests/test_tracker_transport_retry.py 1
