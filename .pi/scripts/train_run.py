@@ -862,9 +862,10 @@ class Cycle:
             self.timing("change", "--issue", m["issue"], "--event", "launched")
         self.log(f"planned {len(members)} member(s) (limit {limit}) in {plan_s}s: " + " ".join(f"#{m['issue']}" for m in members))
         first = self.gate_set(members, first=True)
-        # #519, #521: a member withdrawn before the first gate, or returned for a conflict at its assembly, is out of
-        # the cycle: never bisected, blamed again or counted. What is left is the set the first gate gated.
-        members = [m for m in members if m["status"] not in ("withdrawn", "returned")]
+        # #519, #521, #524: a member withdrawn or held before the first gate, or returned for a conflict at its
+        # assembly, is out of the cycle: never bisected, blamed again or counted. What is left is the set the first
+        # gate gated.
+        members = [m for m in members if m["status"] not in ("withdrawn", "held", "returned")]
         if first == "red":
             self.bisect_or_attribute(members)
         elif first == "infra":
@@ -878,7 +879,7 @@ class Cycle:
         elif first == "conflicted":
             self.log("every planned member conflicted at assembly and was returned: nothing gated")
         elif first == "withdrawn":
-            self.log("every planned member was withdrawn between list and launch: nothing gated")
+            self.log("every planned member was held or withdrawn between list and launch: nothing gated")
         elif first == "abandoned":
             self.log("the gate was abandoned (stopped from outside, or no verdict of its own): the cycle ends, every member stays in the queue unfaulted")
         elif first == "empty":
@@ -1314,20 +1315,21 @@ class Cycle:
             return "abandoned", f"the gate exited {rc_code} with no verdict line"
         return "red", first[:300]
 
-    def gate_set(self, members, first=False):
+    def gate_set(self, members, first=False, replan=False):
         """Assemble and gate one set. Lands it on green. Returns 'green', 'red', 'infra', 'flaky', 'red-base', 'regen',
         'empty' (nothing to land: the members are marked landed nothing and dropped at their tips), 'conflicted'
-        (every member conflicted at assembly and was returned; nothing gated, #522), 'withdrawn' (the first set only:
-        every member was withdrawn before its gate, #519) or 'abandoned' (#523: stopped from outside or no verdict of
-        its own; the cycle ends with every member in the queue)."""
+        (every member conflicted at assembly and was returned; nothing gated, #522), 'withdrawn' (a first or re-planned
+        set only: every member was held or withdrawn before its gate, #519, #524) or 'abandoned' (#523: stopped from
+        outside or no verdict of its own; the cycle ends with every member in the queue)."""
         infra_left = self.rc.infra_regates
         flaky_left = self.rc.flaky_regates
         while True:
-            if first:
-                # #519: the first set is the plan's, listed minutes ago; a member withdrawn since (its READY
-                # label taken off, its issue closed) is not gated. Assembly re-merges whoever is left. A
-                # bisection's sets are not re-read: a member leaving one would break the red-by-inference step.
-                members = self.drop_withdrawn(members)
+            if first or replan:
+                # #519, #524: the first set is the plan's, listed minutes ago, and a re-planned set (the rest after a
+                # return, a suspect gated alone) reuses the plan's members; before each assembly, including an infra
+                # or flaky re-gate, the overrides and each member's labels are read again. A bisection's sets are
+                # not re-read: a member leaving one would break the red-by-inference step.
+                members = self.refresh_members(members)
                 if not members:
                     return "withdrawn"
             t_asm = time.time()
@@ -1414,6 +1416,21 @@ class Cycle:
                 self.say.report(f"{train}: red `{self.cfg.integration}`, not a member's (`{line[:200]}`). The gate re-ran the file(s) that failed on the integrated tree on `{self.cfg.ref}` alone and they fail there too, so no member owns this red: nobody dropped, held out or re-gated (it would fail the same way on the same base); every member stays in the queue as it is. Open or cite the issue for red `{self.cfg.integration}` and fix it forward; the next train takes them.")
                 return "red-base"
             return "red"
+
+    def refresh_members(self, members):
+        """#524: the members still to gate, read again right before an assembly: one `hold` row in the overrides file
+        now names is left out (logged `held during the cycle`, marked `held`, its launched marker cleared, so it
+        waits in the queue at its tip), one withdrawn is left out as drop_withdrawn says, and a `first` row added
+        since the plan moves its member to the front."""
+        ov = T.Overrides.read(self.cfg.overrides)
+        held = [m for m in members if m["issue"] in ov.hold]
+        for m in held:
+            self.log(f"#{m['issue']} {m['branch']}: held during the cycle ({ov.hold[m['issue']] or 'no reason given'}); not gated")
+        if held:
+            self._set_status(held, "held", "held during the cycle")
+            self.state.unlaunch(held)
+        kept = self.drop_withdrawn([m for m in members if m not in held])
+        return sorted(kept, key=lambda m: ov.first_rank(m["issue"]))   # stable: plan order among equals
 
     def drop_withdrawn(self, members):
         """The members still READY, each re-read on its own (#519). A withdrawn one is logged, marked `withdrawn`
@@ -1556,7 +1573,7 @@ class Cycle:
             rest = [m for m in members if m not in named]
             self.log(f"returned {', '.join('#' + m['issue'] + ' (' + why[m['issue']] + ')' for m in named)}; re-gating the remaining {len(rest)} as a new set")
             if rest and self.budget():
-                if self.gate_set(rest) == "red":
+                if self.gate_set(rest, replan=True) == "red":
                     self.bisect_or_attribute(rest)
             return
         self.bisect(members)
@@ -1576,24 +1593,24 @@ class Cycle:
         for i, m in enumerate(order):
             if not self.budget():
                 return
-            v = self.gate_set([m])
+            v = self.gate_set([m], replan=True)
             if v == "red":
                 before = f" It failed on `{self.cfg.ref}` after {', '.join('#' + x['issue'] for x in landed)} landed alone ahead of it, so the defect may be the combination with them; the fix belongs on this branch." if landed else ""
                 self._return_to_owner(m, f"the gate failed and the failure named this branch among {len(order)} suspects ({why[m['issue']]}); gated alone, this branch reproduces it: `{self.record['lastRed']['line'][:200]}`.{before}",
                                       cause="defect", log_path=self.record["lastRed"]["log"])
                 left = order[i + 1:] + rest
                 self.log(f"#{m['issue']} reproduces the red alone and is returned; " + (f"re-gating the remaining {len(left)} as a new set" if left else "nothing left to gate"))
-                if left and self.budget() and self.gate_set(left) == "red":
+                if left and self.budget() and self.gate_set(left, replan=True) == "red":
                     self.bisect_or_attribute(left)
                 return
             if v in ("green", "empty"):
                 landed.append(m)
                 continue
-            if v == "conflicted":
-                continue   # returned for a conflict at its assembly (#522); it says nothing about the red
+            if v in ("conflicted", "withdrawn"):
+                continue   # returned for a conflict at its assembly (#522), or held or withdrawn since (#524)
             return         # infra / flaky / red-base / regen / abandoned: the cycle ends, the rest stay queued
         self.log(f"no suspect reproduces the red alone ({len(landed)} landed)" + (f"; gating the {len(rest)} member(s) nobody named" if rest else ""))
-        if rest and self.budget() and self.gate_set(rest) == "red":
+        if rest and self.budget() and self.gate_set(rest, replan=True) == "red":
             self.bisect_or_attribute(rest)
 
     def budget(self):

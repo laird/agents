@@ -366,6 +366,70 @@ def test_a_withdrawn_member_is_left_out_of_the_bisection_after_a_red_first_gate(
     assert R.State(fx.rc()).batch()["history"][-1]["size"] == 3    # the set gated, not the set planned
 
 
+def _hold(fx, issue, reason="coordinator hold"):
+    p = fx.rc().cfg.overrides
+    p.parent.mkdir(parents=True, exist_ok=True)
+    with open(p, "a") as f:
+        f.write(f"hold {issue} {reason}\n")
+
+
+def test_a_hold_written_after_a_red_first_gate_keeps_the_member_out_of_the_retrain_of_the_rest(fx, monkeypatch):
+    # #524: the red names m0 and returns it; a hold for m2 lands before the rest is re-trained. The re-train gates
+    # m1 and m3 only, and m2 waits in the queue at its tip: not gated, not dropped, not marked launched
+    issues = fx.members(4, bad={0})
+    (fx.state / "name-path").write_text("")
+    real = R.Cycle._return_to_owner
+
+    def return_then_hold(self, m, *a, **kw):
+        real(self, m, *a, **kw)
+        _hold(fx, issues[2])
+
+    monkeypatch.setattr(R.Cycle, "_return_to_owner", return_then_hold)
+    logs = []
+    code, _ = R.Cycle(fx.rc(), log=logs.append).run()
+    assert code == 0
+    gates = fx.gates()
+    assert len(gates) == 2 and sorted(gates[1]) == ["files/m1.txt", "files/m3.txt"]
+    assert fx.on_master(1) and fx.on_master(3) and not fx.on_master(2)
+    assert any(f"#{issues[2]} feature/m2: held during the cycle (coordinator hold); not gated" in ln for ln in logs)
+    assert str(issues[2]) not in _launched_issues(fx) and all(d[0] != str(issues[2]) for d in fx.dropped())
+    assert {r["issue"]: r["state"] for r in T.plan_queue(fx.rc().cfg)}[issues[2]] == "hold"
+
+
+def test_a_ready_label_removed_before_an_infra_regate_drops_the_member_from_the_regate(fx, monkeypatch):
+    # #524: the first gate is an infrastructure red; m1's READY comes off before the re-gate, which leaves it out
+    issues = fx.members(3)
+    (fx.state / "infra.script").write_text("infra\n")
+    real = R.Cycle.run_gate
+
+    def gate_then_withdraw(self, *a, **kw):
+        out = real(self, *a, **kw)
+        if self.gates == 1:
+            sh(sys.executable, str(ISSUES_FILE), "update", str(issues[1]), "--remove-label", "ready-for-review", cwd=fx.work)
+        return out
+
+    monkeypatch.setattr(R.Cycle, "run_gate", gate_then_withdraw)
+    code, _ = fx.run()
+    assert code == 0
+    gates = fx.gates()
+    assert len(gates) == 2 and "files/m1.txt" in gates[0] and sorted(gates[1]) == ["files/m0.txt", "files/m2.txt"]
+    assert fx.on_master(0) and fx.on_master(2) and not fx.on_master(1)
+
+
+def test_refresh_members_drops_held_and_withdrawn_members_and_puts_a_new_first_row_ahead(fx):
+    issues = fx.members(4)
+    members = [{"issue": str(i), "branch": f"feature/m{k}", "tip": "0" * 40, "status": "planned"} for k, i in enumerate(issues)]
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc.record = {"members": members}
+    _hold(fx, issues[0])
+    with open(fx.rc().cfg.overrides, "a") as f:
+        f.write(f"first {issues[3]}\n")
+    sh(sys.executable, str(ISSUES_FILE), "update", str(issues[1]), "--remove-label", "ready-for-review", cwd=fx.work)
+    kept = cyc.refresh_members(members)
+    assert [m["issue"] for m in kept] == [str(issues[3]), str(issues[2])]
+    assert members[0]["status"] == "held" and members[1]["status"] == "withdrawn"
+
+
 def test_a_member_returned_for_a_conflict_at_the_first_assembly_is_not_bisected_or_returned_again(fx, monkeypatch):
     """#521: a member the first assembly returned (a conflict the plan's merge check did not see) is out of the cycle:
     a red first gate's bisection never re-assembles it, so it is returned once, not once per half that held it."""
@@ -419,7 +483,7 @@ def test_a_train_every_member_of_which_was_withdrawn_gates_nothing_and_keeps_the
     logs = []
     code, _ = R.Cycle(fx.rc(), log=logs.append).run()
     assert code == 0 and fx.gates() == []
-    assert any("every planned member was withdrawn between list and launch" in ln for ln in logs)
+    assert any("every planned member was held or withdrawn between list and launch" in ln for ln in logs)
     assert R.State(fx.rc()).limit() == before and _launched_issues(fx) == set()
 
 
