@@ -1,0 +1,36 @@
+# Ratchet for scripts/magic-strings-lint.py (#526): '<category> <path> <count>'.
+# A count may only go down. After lowering one, regenerate this file with:
+#   python3 scripts/magic-strings-lint.py --update
+script-bare-grep plugins/autocoder/scripts/ctl-swarm.sh 1
+script-bare-grep plugins/autocoder/scripts/fix-config.sh 2
+script-bare-grep plugins/autocoder/scripts/issue-config.sh 2
+script-bare-grep plugins/autocoder/scripts/issue-deps.sh 2
+script-bare-grep plugins/autocoder/scripts/reboot-lib.sh 1
+script-bare-grep plugins/autocoder/scripts/regression-test.sh 4
+script-bare-grep plugins/autocoder/scripts/security-file-findings.sh 1
+test-neg-grep tests/test_ci_watch.sh 3
+test-neg-grep tests/test_dependency_currency.sh 7
+test-neg-grep tests/test_deploy_release.sh 1
+test-neg-grep tests/test_fix_md_rebase_steps.sh 1
+test-neg-grep tests/test_idle_sentinel_systemd.sh 2
+test-neg-grep tests/test_install_alias_names.sh 1
+test-neg-grep tests/test_issue_lifecycle_verbs.sh 1
+test-neg-grep tests/test_magic_strings.sh 2
+test-neg-grep tests/test_main_sentinel.sh 6
+test-neg-grep tests/test_merge_conflict_resolve.sh 1
+test-neg-grep tests/test_modernize_tracked_run.sh 1
+test-neg-grep tests/test_review_corpus.sh 3
+test-neg-grep tests/test_security_scan.sh 2
+test-neg-grep tests/test_start_parallel_help.sh 1
+test-neg-in tests/test_analyze_traces.py 2
+test-neg-in tests/test_eval_decide.py 1
+test-neg-in tests/test_eval_run.py 1
+test-neg-in tests/test_fix_working_lock.py 1
+test-neg-in tests/test_landing_timings.py 8
+test-neg-in tests/test_merge_train.py 1
+test-neg-in tests/test_merge_train_depbot.py 1
+test-neg-in tests/test_merge_train_run.py 10
+test-neg-in tests/test_stage_runner.py 3
+test-neg-in tests/test_trace_build.py 1
+test-neg-in tests/test_tracker_transport_retry.py 1
+test-neg-in tests/test_verify_shipped.py 1

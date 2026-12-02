@@ -61,3 +61,11 @@ here, make it a lint or test check, or put it in a skill.
   file it wrote, a path it created (`mktemp -d` this run), or a lock whose holder is
   its own pid, and does nothing otherwise. A trap that acts on a path or pid read
   from the environment or a shared state file is Important.
+- **Magic strings match only on purpose** (#526). A marker one script writes for
+  another is delimited (`@@name:nonce@@`, `[name]`, a `::name::` header at column 0)
+  and read as a whole, anchored line (`marker-fns.sh`, `marker_lib.py`). A watcher
+  decides on a structured signal it owns (a header, a pidfile, an exit status, a JSON
+  field), never on a bare word found anywhere in free text. The forbidden shape is a
+  negative bare-word assertion on free text (`! grep -q word log`, `"word" not in
+  out`): it passes when the wording drifts and fails when an unrelated line contains
+  the word. `tests/test_magic_strings.sh` ratchets the existing instances down.

@@ -16,7 +16,9 @@ if [ -f "$CACHE_FILE" ]; then
   exit "$(cat "$CACHE_FILE")"
 fi
 
-if codex features list 2>/dev/null | grep -E "^goals\s" | grep -q "true"; then
+# Decide on the goals row's own field (#526): `true` as a whole field after the
+# name, not the word anywhere in the row.
+if codex features list 2>/dev/null | grep -qE '^goals[[:space:]](.*[[:space:]])?true([[:space:]]|$)'; then
   echo -n "0" > "$CACHE_FILE"
   exit 0
 else
