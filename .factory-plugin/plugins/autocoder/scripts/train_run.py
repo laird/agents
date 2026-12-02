@@ -549,8 +549,8 @@ class Reporter:
     """Comments and closes on the tracker. A write is read back after it is made; one that failed, or that the
     tracker does not show (a call that exited 0 and posted nothing), is queued in pending.json and retried by
     `flush()`, which runs at the start and end of every cycle and on every daemon tick (#529). A retry first
-    reads the issue, so a write that did land is dropped rather than posted twice. It never raises and never
-    touches membership."""
+    reads the issue, so a write that did land is dropped rather than posted twice, and a write whose call once
+    succeeded is only read again, never re-posted. It never raises and never touches membership."""
 
     def __init__(self, rc: RunConfig, state: State, log):
         self.rc, self.state, self.log = rc, state, log
@@ -589,8 +589,10 @@ class Reporter:
             self.state.save_pending(self.state.pending() + [row])
             return False
         if self.shown(row) is not True:
-            self.log(f"tracker write to #{issue} reported success but the issue does not show it; queued for retry")
-            self.state.save_pending(self.state.pending() + [row])
+            # Posted, but not (yet) shown: queued to be read again, never posted again, so a tracker that rewrites
+            # comment text (markup conversion) costs one log line per tick, not one comment per tick.
+            self.log(f"tracker write to #{issue} reported success but the issue does not show it; queued to be checked again")
+            self.state.save_pending(self.state.pending() + [{**row, "posted": True}])
             return False
         return True
 
@@ -609,8 +611,8 @@ class Reporter:
             seen = self.shown(row)
             if seen:
                 continue
-            if seen is None:
-                left.append(row)
+            if seen is None or row.get("posted"):
+                left.append(row)   # unreadable, or posted once already: checked again, never posted twice
                 continue
             try:
                 self._do(row)
@@ -618,7 +620,7 @@ class Reporter:
                 left.append(row)
                 continue
             if self.shown(row) is not True:
-                left.append(row)
+                left.append({**row, "posted": True})
         self.state.save_pending(left)
         done = len(rows) - len(left)
         if done:

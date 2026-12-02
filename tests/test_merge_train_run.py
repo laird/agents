@@ -1273,9 +1273,12 @@ def test_a_write_that_exits_0_and_posts_nothing_stays_queued_and_is_named(fx, mo
     assert rep.say(issue, "returned: the gate failed") is False
     assert rep.flush() == [str(issue)] and len(st.pending()) == 1
     assert any(f"still queued, for #{issue}" in ln for ln in logs)
-    monkeypatch.setattr(T, "tracker", real)
-    assert rep.flush() == [] and st.pending() == []
-    assert sum("returned: the gate failed" in b for b in _comment_bodies(fx, issue)) == 1
+    # a write whose call once succeeded is read again on each flush, never posted again (a tracker that rewrites
+    # comment text would otherwise get one copy per tick)
+    calls = []
+    monkeypatch.setattr(T, "tracker", lambda cfg, *args, **kw: calls.append(args[0]) or real(cfg, *args, **kw))
+    assert rep.flush() == [str(issue)] and calls == ["issue_get"]
+    assert sum("returned: the gate failed" in b for b in _comment_bodies(fx, issue)) == 0
 
 
 def test_a_queued_write_that_already_landed_is_dropped_without_posting_again(fx):
