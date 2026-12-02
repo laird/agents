@@ -1400,6 +1400,38 @@ def _still_listed(cfg: Config, number, then):
     return {"number": number, "labels": _mark(data)["labels"], "state": "OPEN", "createdAt": data.get("createdAt")}
 
 
+def withdrawn(cfg: Config, number) -> str:
+    """Why a planned item is no longer READY, read on its own right before its gate (#519): "" while it still is.
+
+    The plan lists items minutes before their gate starts (merge checks, assembly), and a coordinator can withdraw
+    one meanwhile by taking its READY label off. Withdrawn means closed, a `readyLabels` label gone, or none of the
+    `anyLabels` left. An item the tracker says is gone (a non-transport error) is withdrawn too, as in
+    `_still_listed`. One that cannot be read (a transport error, an unreadable answer) is kept: a slow tracker
+    must not empty a train the listing already admitted."""
+    try:
+        r = tracker(cfg, "issue_get", str(number), check=False)
+    except Exception:   # noqa: BLE001 - a tracker that cannot be asked says nothing about the item
+        return ""
+    if r.returncode != 0:
+        err = (r.stderr or r.stdout or "").strip()
+        return "" if TRACKER_TRANSPORT_ERROR.search(err) else f"the tracker no longer has it: {err[:160]}"
+    try:
+        data = json.loads(r.stdout)
+    except ValueError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    mark = _mark(data)
+    if mark["state"] != "OPEN":
+        return f"the issue is {mark['state'].lower()}"
+    gone = [lb for lb in cfg.ready_labels if lb not in mark["labels"]]
+    if gone:
+        return "label " + ", ".join(f"`{lb}`" for lb in gone) + " removed"
+    if cfg.any_labels and not any(lb in mark["labels"] for lb in cfg.any_labels):
+        return "none of " + ", ".join(f"`{lb}`" for lb in cfg.any_labels) + " left"
+    return ""
+
+
 def complete_listing(cfg: Config, state, log=None, sleep=None):
     """One state's listing, checked for completeness: ({number: item}, record).
 

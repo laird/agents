@@ -787,6 +787,8 @@ class Cycle:
             self.log(f"red {self.cfg.integration}: the cycle ends, every member stays in the queue unfaulted")
         elif first == "regen":
             self.log("the assembled tree could not be regenerated: the cycle ends, nobody blamed")
+        elif first == "withdrawn":
+            self.log("every planned member was withdrawn between list and launch: nothing gated")
         elif first == "empty":
             self.log("nothing to land: the gate's rebase dropped every commit as already upstream; every member is marked landed nothing, no bisection")
         verdict = {"green": "green", "red": "red"}.get(first, first)
@@ -1174,11 +1176,19 @@ class Cycle:
         return "red", first[:300] or f"gate exited {rc_code} with no ::error:: line"
 
     def gate_set(self, members, first=False):
-        """Assemble and gate one set. Lands it on green. Returns 'green', 'red', 'infra', 'flaky', 'red-base', 'regen' or 'empty'
-        (nothing to land: the members are marked landed nothing and dropped at their tips)."""
+        """Assemble and gate one set. Lands it on green. Returns 'green', 'red', 'infra', 'flaky', 'red-base', 'regen',
+        'empty' (nothing to land: the members are marked landed nothing and dropped at their tips) or 'withdrawn'
+        (the first set only: every member was withdrawn before its gate, #519)."""
         infra_left = self.rc.infra_regates
         flaky_left = self.rc.flaky_regates
         while True:
+            if first:
+                # #519: the first set is the plan's, listed minutes ago; a member withdrawn since (its READY
+                # label taken off, its issue closed) is not gated. Assembly re-merges whoever is left. A
+                # bisection's sets are not re-read: a member leaving one would break the red-by-inference step.
+                members = self.drop_withdrawn(members)
+                if not members:
+                    return "withdrawn"
             t_asm = time.time()
             try:
                 train, sha, assembled, _ = self.assemble(members)
@@ -1256,6 +1266,23 @@ class Cycle:
                 self.say.report(f"{train}: red `{self.cfg.integration}`, not a member's (`{line[:200]}`). The gate re-ran the file(s) that failed on the integrated tree on `{self.cfg.ref}` alone and they fail there too, so no member owns this red: nobody dropped, held out or re-gated (it would fail the same way on the same base); every member stays in the queue as it is. Open or cite the issue for red `{self.cfg.integration}` and fix it forward; the next train takes them.")
                 return "red-base"
             return "red"
+
+    def drop_withdrawn(self, members):
+        """The members still READY, each re-read on its own (#519). A withdrawn one is logged, marked `withdrawn`
+        in the cycle record and left with no `launched` marker, so a later READY at the same tip is taken as new;
+        it is neither dropped nor told anything: whoever withdrew it already knows."""
+        kept, gone = [], []
+        for m in members:
+            why = T.withdrawn(self.cfg, m["issue"])
+            if why:
+                gone.append(m)
+                self.log(f"#{m['issue']} {m['branch']}: withdrawn between list and launch ({why}); not gated")
+            else:
+                kept.append(m)
+        if gone:
+            self._set_status(gone, "withdrawn", "withdrawn between list and launch")
+            self.state.unlaunch(gone)
+        return kept
 
     def land_nothing(self, train, members, line, log_path):
         """The gate's rebase dropped every commit as already upstream: the set's net change against the

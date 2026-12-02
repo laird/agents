@@ -303,6 +303,67 @@ def test_two_infrastructure_rereds_end_the_cycle_with_everyone_back_in_the_queue
     assert [q[i] for i in issues] == ["queue"] * 4
 
 
+def _withdraw_after_plan(fx, monkeypatch, issues):
+    """The plan lists every member, then the READY label comes off `issues` before the gate starts (#519)."""
+    real = T.plan_train
+
+    def plan_then_withdraw(cfg, rows, limit, **kw):
+        out = real(cfg, rows, limit, **kw)
+        for i in issues:
+            sh(sys.executable, str(ISSUES_FILE), "update", str(i), "--remove-label", "ready-for-review", cwd=fx.work)
+        return out
+
+    monkeypatch.setattr(T, "plan_train", plan_then_withdraw)
+    return real
+
+
+def _launched_issues(fx):
+    p = fx.rc().cfg.launched
+    return {ln.split()[0] for ln in p.read_text().splitlines() if ln.strip()} if p.exists() else set()
+
+
+def test_a_ready_withdrawn_between_list_and_launch_is_not_gated_and_its_tip_is_taken_again(fx, monkeypatch):
+    issues = fx.members(3)
+    real = _withdraw_after_plan(fx, monkeypatch, [issues[1]])
+    logs = []
+    code, _ = R.Cycle(fx.rc(), log=logs.append).run()
+    assert code == 0 and len(fx.gates()) == 1
+    assert fx.on_master(0) and fx.on_master(2) and not fx.on_master(1)   # the others still gate and land
+    assert any(f"#{issues[1]} feature/m1: withdrawn between list and launch (label `ready-for-review` removed)" in ln for ln in logs)
+    assert str(issues[1]) not in _launched_issues(fx)                    # no "launched at this tip" marker
+    assert all(d[0] != str(issues[1]) for d in fx.dropped())             # nor a drop at this tip
+    # re-banked at the same tip, it is planned again, not refused as launched or dropped
+    monkeypatch.setattr(T, "plan_train", real)
+    sh(sys.executable, str(ISSUES_FILE), "update", str(issues[1]), "--add-label", "ready-for-review", cwd=fx.work)
+    q = {r["issue"]: r["state"] for r in T.plan_queue(fx.rc().cfg)}
+    assert q[issues[1]] == "queue"
+    code, _ = fx.run()
+    assert code == 0 and fx.on_master(1)
+
+
+def test_a_train_every_member_of_which_was_withdrawn_gates_nothing_and_keeps_the_limit(fx, monkeypatch):
+    issues = fx.members(2)
+    _withdraw_after_plan(fx, monkeypatch, issues)
+    before = R.State(fx.rc()).limit()
+    logs = []
+    code, _ = R.Cycle(fx.rc(), log=logs.append).run()
+    assert code == 0 and fx.gates() == []
+    assert any("every planned member was withdrawn between list and launch" in ln for ln in logs)
+    assert R.State(fx.rc()).limit() == before and _launched_issues(fx) == set()
+
+
+def test_a_closed_item_is_withdrawn_and_a_tracker_that_cannot_answer_keeps_it(fx, monkeypatch):
+    issue = fx.member(0)
+    cfg = fx.rc().cfg
+    assert T.withdrawn(cfg, issue) == ""
+    real = T.tracker
+    monkeypatch.setattr(T, "tracker", lambda c, *a, **kw: (_ for _ in ()).throw(RuntimeError("down")))
+    assert T.withdrawn(cfg, issue) == ""
+    monkeypatch.setattr(T, "tracker", real)
+    sh(sys.executable, str(ISSUES_FILE), "close", str(issue), cwd=fx.work)
+    assert T.withdrawn(cfg, issue) == "the issue is closed"
+
+
 def test_a_regate_at_the_same_tip_keeps_one_launched_row(fx):
     state = R.State(fx.rc())
     for _ in range(3):
