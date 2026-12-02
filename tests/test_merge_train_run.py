@@ -1392,10 +1392,6 @@ def test_a_gate_ended_by_a_signal_is_abandoned_and_the_train_records_the_gate_en
     ends = [e for e in events if e["event"] == "gate-end"]
     assert len(ends) == 1 and ends[0]["issue"] == 0 and ends[0]["detail"]["outcome"] == "aborted"
     assert ends[0]["branch"].startswith("train/") and "signal" in ends[0]["detail"]["reason"] and ends[0]["detail"]["duration_s"] >= 0
-    events = [json.loads(ln) for ln in Path(os.environ["AUTOCODER_ISSUE_EVENTS"]).read_text().splitlines()]
-    ends = [e for e in events if e["event"] == "gate-end"]
-    assert len(ends) == 1 and ends[0]["issue"] == 0 and ends[0]["detail"]["outcome"] == "aborted"
-    assert ends[0]["branch"].startswith("train/") and "signal" in ends[0]["detail"]["reason"] and ends[0]["detail"]["duration_s"] >= 0
 
 
 def _signalled_members(fx, n=2):
@@ -1485,20 +1481,44 @@ def test_stop_gate_marks_the_running_gate_abandoned_and_ends_its_process_group(f
         deadline = _t.time() + 60
         while _t.time() < deadline and not ((fx.state / "hanging").exists() and (state.dir / R.GATE_PID).exists()):
             _t.sleep(0.1)
-        out["pid"] = int((state.dir / R.GATE_PID).read_text())
+        if not (state.dir / R.GATE_PID).exists():
+            out["res"] = (99, "the gate never started within 60s")
+            return
+        out["pid"] = int((state.dir / R.GATE_PID).read_text().split()[0])
         out["res"] = R.stop_gate(state, "plan was wrong", grace=5)
 
     th = threading.Thread(target=stopper)
     th.start()
     fx.run()
     th.join(70)
-    assert out["res"][0] == 0
+    assert out["res"][0] == 0, out["res"]
     _abandoned_cleanly(fx, issues, limit)
     with pytest.raises(ProcessLookupError):
         os.killpg(out["pid"], 0)                                      # the gate's whole group is gone (its sleep too)
     assert not (state.dir / R.GATE_STOP).exists() and not (state.dir / R.GATE_PID).exists()
     assert R.stop_gate(state, "again")[0] == 1                        # no gate running: refused, no marker left
     assert not (state.dir / R.GATE_STOP).exists()
+
+
+def test_stop_gate_refuses_a_pidfile_whose_process_is_not_the_gate_it_recorded(fx):
+    # #523 review: a daemon killed mid-gate leaves gate.pid behind; a later process reusing the pid (here: a live
+    # group leader with a different start time) must never be signalled, and no marker is left
+    state = R.State(fx.rc())
+    state.dir.mkdir(parents=True, exist_ok=True)
+    p = subprocess.Popen(["sleep", "30"], start_new_session=True)
+    try:
+        (state.dir / R.GATE_PID).write_text(f"{p.pid} not-its-start-time\n")
+        code, msg = R.stop_gate(state, "x", grace=1)
+        assert code == 1 and "not the gate" in msg and p.poll() is None
+        assert not (state.dir / R.GATE_STOP).exists()
+        (state.dir / R.GATE_PID).write_text(f"{p.pid}\n")          # no start time recorded: refused too
+        assert R.stop_gate(state, "x", grace=1)[0] == 1 and p.poll() is None
+        (state.dir / R.GATE_PID).write_text(f"{p.pid} {R._proc_start(p.pid)}\n")
+        assert R.stop_gate(state, "x", grace=5)[0] == 0
+        assert p.wait(10) is not None and (state.dir / R.GATE_STOP).exists()
+    finally:
+        if p.poll() is None:
+            p.kill()
 
 
 def test_a_stop_marker_from_an_earlier_gate_is_never_read(fx, tmp_path):

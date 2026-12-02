@@ -444,33 +444,68 @@ def _group_alive(pgid):
         return True
 
 
+def _proc_start(pid):
+    """The process's start time as the kernel reports it (/proc/<pid>/stat field 22, else `ps -o lstart=`), or ''.
+    With the pid it identifies one process: a pid reused later has another start time."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat.rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        pass
+    try:
+        r = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, timeout=10)
+        return "_".join(r.stdout.split()) if r.returncode == 0 else ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _read_gate_pid(pidfile):
+    try:
+        parts = pidfile.read_text().split()
+        return int(parts[0]), (parts[1] if len(parts) > 1 else "")
+    except (OSError, ValueError, IndexError):
+        return None, ""
+
+
 def stop_gate(state, reason="", grace=10.0):
     """#523: stop the running train gate on purpose. Writes the `gate.stop` marker (with the reason) FIRST, so the
     judge reads the stop as `abandoned` (nobody blamed, returned, bisected or re-gated) rather than as a red, then
     sends SIGTERM to the gate's process group (gate.pid) and SIGKILL after `grace` seconds if any of it is left.
-    Returns (0, message) when a gate was stopped, (1, message) when none is running (no marker is left then)."""
+    The pid is signalled only while it is the process gate.pid recorded (same start time), so a pidfile a killed
+    daemon left behind never reaches a process that reused the pid. Returns (0, message) when a gate was stopped,
+    (1, message) otherwise (no marker is left then)."""
     pidfile = state.dir / GATE_PID
-    try:
-        pid = int(pidfile.read_text().split()[0])
-    except (OSError, ValueError, IndexError):
+    marker = state.dir / GATE_STOP
+    pid, start = _read_gate_pid(pidfile)
+    if pid is None:
         return 1, f"no train gate is running ({pidfile} missing or unreadable)"
+    if not start or _proc_start(pid) != start:
+        return 1, f"pid {pid} in {pidfile} is not the gate it recorded (ended, or the pid was reused); nothing stopped"
     try:
         if os.getpgid(pid) != pid:
             return 1, f"pid {pid} in {pidfile} is not a gate's process group leader; nothing stopped"
     except ProcessLookupError:
         return 1, f"the gate in {pidfile} (pid {pid}) has already ended"
-    _write_json(state.dir / GATE_STOP, {"reason": reason.strip(), "ts": now_iso(), "pid": pid})
+    _write_json(marker, {"reason": reason.strip(), "ts": now_iso(), "pid": pid})
+    # the gate may have ended, and the next one started, between the read and the marker: the marker must judge
+    # only the gate it was written for
+    if _read_gate_pid(pidfile) != (pid, start):
+        marker.unlink(missing_ok=True)
+        return 1, f"the gate (pid {pid}) ended while stopping it; nothing stopped"
     try:
         os.killpg(pid, 15)
     except ProcessLookupError:
         return 0, f"marked the gate (pid {pid}) stopped; it had already ended"
+    except OSError as e:
+        marker.unlink(missing_ok=True)
+        return 1, f"cannot signal the gate's process group {pid}: {e}"
     deadline = time.time() + grace
     while time.time() < deadline and _group_alive(pid):
         time.sleep(0.2)
     if _group_alive(pid):
         try:
             os.killpg(pid, 9)
-        except ProcessLookupError:
+        except OSError:
             pass
         return 0, f"stopped the gate (process group {pid}) with SIGKILL after {grace:g}s; the cycle judges it abandoned"
     return 0, f"stopped the gate (process group {pid}); the cycle judges it abandoned"
@@ -1150,7 +1185,9 @@ class Cycle:
             proc = subprocess.Popen(["bash", "-c", self.gate_command(train, sha)], stdout=lf, stderr=subprocess.STDOUT,
                                     cwd=str(self.cfg.repo), env=env, start_new_session=True)
             try:
-                pidfile.write_text(f"{proc.pid}\n")
+                # the start time beside the pid: stop_gate signals only this process, never one reusing a pid left
+                # in a pidfile that a killed daemon could not remove (#523 review)
+                pidfile.write_text(f"{proc.pid} {_proc_start(proc.pid)}\n")
                 code = proc.wait()
             except BaseException:
                 # the daemon itself is going down: take the gate's group with it, as subprocess.run took the gate
