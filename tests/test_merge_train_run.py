@@ -416,6 +416,34 @@ def test_a_ready_label_removed_before_an_infra_regate_drops_the_member_from_the_
     assert fx.on_master(0) and fx.on_master(2) and not fx.on_master(1)
 
 
+def test_a_member_held_during_a_red_retrain_is_not_bisected_or_returned(fx, monkeypatch, tmp_path):
+    # #524 review: the re-train of the rest leaves out a member held since the plan; when that re-train is red, the
+    # bisection that follows must not put the held member back into a gate
+    members = [{**m, "status": "planned"} for m in _five(fx)]
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc.record = {"members": members}
+    red_log = tmp_path / "red.log"
+    red_log.write_text(RED_ONE_FILE)
+    cyc.record["lastRed"] = {"train": "train/x", "line": "::error::vitest: 1 failed", "log": str(red_log)}
+    returned, gated = [], []
+    monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: (returned.append(m["issue"]), m.update(status="returned")))
+
+    def fake_gate(ms, first=False, replan=False):
+        if replan and members[0]["status"] != "held":
+            members[0]["status"] = "held"                            # what refresh_members does to a held member
+            ms = [m for m in ms if m is not members[0]]
+            gated.append([m["issue"] for m in ms])
+            return "red"
+        gated.append([m["issue"] for m in ms])
+        return "green"
+
+    monkeypatch.setattr(cyc, "gate_set", fake_gate)
+    cyc.bisect_or_attribute(members)
+    assert returned[0] == "102"                                    # the direct hit, returned first
+    others = {"101", "102", "103", "104"}                          # every member but the held #100
+    assert set().union(*map(set, gated)) <= others and set(returned) <= others
+
+
 def test_refresh_members_drops_held_and_withdrawn_members_and_puts_a_new_first_row_ahead(fx):
     issues = fx.members(4)
     members = [{"issue": str(i), "branch": f"feature/m{k}", "tip": "0" * 40, "status": "planned"} for k, i in enumerate(issues)]
@@ -1121,7 +1149,7 @@ def test_the_return_comment_and_log_name_the_failing_file_and_the_evidence(fx, m
     cyc.record = {"lastRed": {"train": "train/x", "line": "::error::vitest: 1 failed", "log": str(red_log)}}
     monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append((m["issue"], why)))
     regated = []
-    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False: regated.append([m["issue"] for m in ms]) or "green")
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False: regated.append([m["issue"] for m in ms]) or "green")
     cyc.bisect_or_attribute(members)
     assert [r[0] for r in returned] == ["102"]
     assert "the one the failure names" in returned[0][1] and TEST_FILE in returned[0][1] and "direct hit" in returned[0][1]
@@ -1159,7 +1187,7 @@ def test_suspects_are_gated_alone_and_only_the_reproducing_one_is_returned(fx, m
     returned, gated = [], []
     monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append((m["issue"], drop)))
     verdicts = {("100",): "green", ("101",): "red", ("103", "102", "104"): "green"}
-    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False: gated.append(tuple(m["issue"] for m in ms)) or verdicts[gated[-1]])
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False: gated.append(tuple(m["issue"] for m in ms)) or verdicts[gated[-1]])
     cyc.bisect_or_attribute(members)
     assert gated == [("100",), ("101",), ("103", "102", "104")]  # #103 (not yet gated) goes with the unnamed two
     assert returned == [("101", True)]
@@ -1173,7 +1201,7 @@ def test_suspects_left_when_a_lone_gate_is_infra_stay_in_the_queue_unreturned(fx
     cyc.record = {"lastRed": {"train": "train/x", "line": "::error::snapshot", "log": str(red_log)}}
     returned, gated = [], []
     monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append(m["issue"]))
-    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False: gated.append(tuple(m["issue"] for m in ms)) or "infra")
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False: gated.append(tuple(m["issue"] for m in ms)) or "infra")
     cyc.bisect_or_attribute(members)
     assert gated == [("100",)] and returned == []
 

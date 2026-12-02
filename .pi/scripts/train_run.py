@@ -865,7 +865,7 @@ class Cycle:
         # #519, #521, #524: a member withdrawn or held before the first gate, or returned for a conflict at its
         # assembly, is out of the cycle: never bisected, blamed again or counted. What is left is the set the first
         # gate gated.
-        members = [m for m in members if m["status"] not in ("withdrawn", "held", "returned")]
+        members = self.still_in(members)
         if first == "red":
             self.bisect_or_attribute(members)
         elif first == "infra":
@@ -1417,6 +1417,12 @@ class Cycle:
                 return "red-base"
             return "red"
 
+    @staticmethod
+    def still_in(members):
+        """The members a re-planned gate did not leave out (#524 review): one it held, found withdrawn or returned for
+        a conflict at its assembly is not bisected or attributed afterwards, as the first set's are not."""
+        return [m for m in members if m["status"] not in ("withdrawn", "held", "returned")]
+
     def refresh_members(self, members):
         """#524: the members still to gate, read again right before an assembly: one `hold` row in the overrides file
         now names is left out (logged `held during the cycle`, marked `held`, its launched marker cleared, so it
@@ -1574,7 +1580,7 @@ class Cycle:
             self.log(f"returned {', '.join('#' + m['issue'] + ' (' + why[m['issue']] + ')' for m in named)}; re-gating the remaining {len(rest)} as a new set")
             if rest and self.budget():
                 if self.gate_set(rest, replan=True) == "red":
-                    self.bisect_or_attribute(rest)
+                    self.bisect_or_attribute(self.still_in(rest))
             return
         self.bisect(members)
 
@@ -1601,7 +1607,7 @@ class Cycle:
                 left = order[i + 1:] + rest
                 self.log(f"#{m['issue']} reproduces the red alone and is returned; " + (f"re-gating the remaining {len(left)} as a new set" if left else "nothing left to gate"))
                 if left and self.budget() and self.gate_set(left, replan=True) == "red":
-                    self.bisect_or_attribute(left)
+                    self.bisect_or_attribute(self.still_in(left))
                 return
             if v in ("green", "empty"):
                 landed.append(m)
@@ -1611,7 +1617,7 @@ class Cycle:
             return         # infra / flaky / red-base / regen / abandoned: the cycle ends, the rest stay queued
         self.log(f"no suspect reproduces the red alone ({len(landed)} landed)" + (f"; gating the {len(rest)} member(s) nobody named" if rest else ""))
         if rest and self.budget() and self.gate_set(rest, replan=True) == "red":
-            self.bisect_or_attribute(rest)
+            self.bisect_or_attribute(self.still_in(rest))
 
     def budget(self):
         if self.abandoned:
