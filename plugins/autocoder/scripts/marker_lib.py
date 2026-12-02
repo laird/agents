@@ -28,6 +28,6 @@ def marker(name: str, nonce: str | None = None) -> str:
 
 
 def has_marker(text: str, name: str, nonce: str | None = None) -> bool:
-    """True when TEXT holds the marker as a whole line (trailing whitespace ignored)."""
-    want = marker(name, nonce)
-    return any(line.rstrip() == want for line in text.splitlines())
+    """True when TEXT holds the marker as a whole line, exactly as marker_grep reads it."""
+    # split("\n"), not splitlines(): grep -x keeps a trailing \r, so a CRLF line misses here too.
+    return marker(name, nonce) in text.split("\n")

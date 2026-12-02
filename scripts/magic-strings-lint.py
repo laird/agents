@@ -8,7 +8,8 @@ tests/magic-strings-baseline.txt:
   script-bare-grep  plugins/autocoder/scripts/*.sh: a `grep -q` whose pattern is a
                     bare word (letters, digits, spaces, `_ . - |`) with no anchor.
                     A script deciding on a word found anywhere in free text.
-  test-neg-grep     tests/test_*.sh: a negative grep (`! grep -q`, `grep -qv`) whose
+  test-neg-grep     tests/test_*.sh: a negative grep (`! grep -q`, `grep -qv`,
+                    `! cmd | grep -q`, `grep -q word f && bad`) whose
                     pattern has no anchor (`-x`, `^`, `$`) and no delimiters.
   test-neg-in       tests/test_*.py: `"literal" not in <free text>` (stdout, a log, a
                     body, a rendered report) where the literal is neither anchored
@@ -40,10 +41,16 @@ DEFAULT_BASELINE = "tests/magic-strings-baseline.txt"
 
 QUOTED = r"""'[^']*'|"(?:[^"\\]|\\.)*\""""
 GREP = re.compile(
-    r"(?P<neg>!\s*)?(?<![\w-])grep(?P<flags>(?:\s+-[A-Za-z]+)*)\s+(?:--\s+)?"
+    r"(?P<neg>!\s*)?(?<![\w-])[ef]?grep(?P<flags>(?:\s+-[A-Za-z]+|\s+--[a-z-]+)*)\s+(?:--\s+)?"
     r"(?P<pat>" + QUOTED + r"|[^\s'\"|;&()<>]+)"
 )
-BARE_WORD = re.compile(r"[A-Za-z0-9 _.|-]*[A-Za-z][A-Za-z0-9 _.|-]*")
+LONG_FLAGS = {"--quiet": "q", "--silent": "q", "--line-regexp": "x", "--invert-match": "v",
+              "--fixed-strings": "F", "--extended-regexp": "E", "--ignore-case": "i"}
+# `! cmd | grep`: the `!` negates the pipeline that ends in this grep.
+NEG_PIPELINE = re.compile(r"!\s+[^;&|!]*\|\s*$")
+# `grep -q word f && bad "..."`: a match is the failure.
+FAIL_AFTER = re.compile(r"^[^;&|]*&&\s*(?:bad|fail|die|error)\b")
+BARE_WORD = re.compile(r"(?:[A-Za-z0-9 _.|-]|\\\|)*[A-Za-z](?:[A-Za-z0-9 _.|-]|\\\|)*")
 REGEX_ANCHOR = re.compile(r"(?:^|[(|])\^|(?<!\\)\$(?:$|[)|])")
 
 # Names on the right of `not in` that hold free text rather than a parsed value.
@@ -79,7 +86,8 @@ def code_lines(path: Path):
 
 def greps(line: str):
     for m in GREP.finditer(line):
-        flags = "".join(f.strip().lstrip("-") for f in m.group("flags").split())
+        flags = "".join(LONG_FLAGS.get(f, "") if f.startswith("--") else f.lstrip("-")
+                        for f in m.group("flags").split())
         yield m, flags, unquote(m.group("pat"))
 
 
@@ -93,7 +101,9 @@ def script_bare_grep(path: Path):
 def test_neg_grep(path: Path):
     for n, line in code_lines(path):
         for m, flags, pat in greps(line):
-            negative = m.group("neg") is not None or ("q" in flags and "v" in flags)
+            negative = (m.group("neg") is not None or ("q" in flags and "v" in flags)
+                        or NEG_PIPELINE.search(line[:m.start()]) is not None
+                        or ("q" in flags and FAIL_AFTER.match(line[m.end():]) is not None))
             if not negative or "x" in flags or delimited(pat):
                 continue
             if "F" not in flags and REGEX_ANCHOR.search(pat):
@@ -109,7 +119,9 @@ def _literal(toks: list, i: int):
             return ast.literal_eval(t.string), i + 1
         except (ValueError, SyntaxError):
             return None, i + 1
-    end = {tokenize.FSTRING_START: tokenize.FSTRING_END}
+    end = {}
+    if hasattr(tokenize, "FSTRING_START"):
+        end[tokenize.FSTRING_START] = tokenize.FSTRING_END
     if hasattr(tokenize, "TSTRING_START"):
         end[tokenize.TSTRING_START] = tokenize.TSTRING_END
     closer, depth, j = end[t.type], 0, i
@@ -169,7 +181,8 @@ def test_neg_in(path: Path):
                 if t.type not in (tokenize.NL, tokenize.INDENT, tokenize.DEDENT)]
     except (tokenize.TokenError, SyntaxError) as e:
         sys.exit(f"magic-strings-lint: cannot tokenize {path}: {e}")
-    starts = {tokenize.STRING, tokenize.FSTRING_START} | (
+    starts = {tokenize.STRING} | (
+        {tokenize.FSTRING_START} if hasattr(tokenize, "FSTRING_START") else set()) | (
         {tokenize.TSTRING_START} if hasattr(tokenize, "TSTRING_START") else set())
     i = 0
     while i < len(toks):

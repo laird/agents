@@ -44,6 +44,12 @@ printf '%s\n' "$OUT" | "$G" -qF 'plugins/autocoder/scripts/x.sh:1:' \
   && ok "script: the failure names the file and line" || bad "script: no file:line in: $OUT"
 fresh; printf 'tool | %s -qiE "ready|done" && :\n' "$G" > "$S"
 expect 1 "script: a bare-word alternation with -iE fails"
+for badform in '--quiet "ready"' '-q "ready\|done"'; do
+  fresh; printf 'tool | %s %s && :\n' "$G" "$badform" > "$S"
+  expect 1 "script: grep $badform fails"
+done
+fresh; printf 'tool | e%s -q ready && :\n' "$G" > "$S"
+expect 1 "script: egrep -q on a bare word fails"
 for good in '-qx "ready"' '-q "^ready$"' '-qE "^(ready|done)"' '-qF "@@ready@@"' '-q "\[ready\]"'; do
   fresh; printf 'tool | %s %s && :\n' "$G" "$good" > "$S"
   expect 0 "script: grep $good passes"
@@ -57,13 +63,17 @@ T="$TMP/r/tests/test_x.sh"
 fresh; printf 'check "x" %s\n' "'! $G -q \"word\" \"\$F\"'" > "$T"
 expect 1 "shell test: an unanchored negative grep fails"
 fresh; printf '%s -qv "word" "$F" && echo y\n' "$G" > "$T"
-expect 1 "shell test: grep -qv on a bare word fails"
+expect 1 "shell test: -qv on a bare word fails"
 for good in '-q "^word"' '-qx "word"' '-qE "word$"' '-qF "@@word@@"'; do
   fresh; printf '! %s %s "$F" && echo y\n' "$G" "$good" > "$T"
-  expect 0 "shell test: ! grep $good passes"
+  expect 0 "shell test: negated $good passes"
 done
 fresh; printf '! %s -qF "^word" "$F" && echo y\n' "$G" > "$T"
 expect 1 "shell test: ^ under -F is a literal, not an anchor"
+fresh; printf '%s -q "word" "$F" && bad "word leaked"\n' "$G" > "$T"
+expect 1 "shell test: a match followed by && bad fails"
+fresh; printf '! printf x | %s -q word && echo y\n' "$G" > "$T"
+expect 1 "shell test: a negated pipeline into grep -q fails"
 fresh; printf '%s -q "word" "$F" && echo y\n' "$G" > "$T"
 expect 0 "shell test: a positive grep is not counted"
 
@@ -128,7 +138,8 @@ PYOUT=$(PYTHONPATH="$ROOT/plugins/autocoder/scripts" python3 - <<'PY' 2>&1
 from marker_lib import marker, has_marker
 assert marker("DONE") == "@@DONE@@" and marker("DONE", "r1") == "@@DONE:r1@@"
 assert not has_marker("job DONE\nsee @@DONE@@ here\n", "DONE")
-assert has_marker("x\n@@DONE@@  \ny\n", "DONE")
+assert has_marker("x\n@@DONE@@\ny\n", "DONE")
+assert not has_marker("@@DONE@@  \n", "DONE") and not has_marker("@@DONE@@\r\n", "DONE")
 assert not has_marker("@@DONE:r1@@\n", "DONE", "r2")
 for bad_args in (("a b",), ("a.*",), ("x", "n n")):
     try:
