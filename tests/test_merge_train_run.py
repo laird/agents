@@ -383,6 +383,29 @@ def test_a_member_returned_for_a_conflict_at_the_first_assembly_is_not_bisected_
     assert R.State(fx.rc()).batch()["history"][-1]["size"] == 3      # the set gated
 
 
+def test_a_first_set_every_member_of_which_conflicts_at_assembly_gates_nothing_and_keeps_the_limit(fx, monkeypatch):
+    """#522: when the first assembly returns every member for a conflict, no gate ran: the batch is not green and the
+    limit stays where it was; each member is returned once."""
+    issues = fx.members(2)
+    real = T.merge_into
+
+    def conflict_at_assembly(cfg, scratch, ref, message=None, phase="plan"):
+        if phase == "assemble":
+            return "conflict", "files/x.txt"
+        return real(cfg, scratch, ref, message=message, phase=phase)
+
+    monkeypatch.setattr(T, "merge_into", conflict_at_assembly)
+    before = R.State(fx.rc()).limit()
+    logs = []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    code, _ = cyc.run()
+    assert code == 0 and fx.gates() == []
+    assert sorted(cyc.returned_total) == sorted(str(i) for i in issues)
+    assert any("every planned member conflicted at assembly" in ln for ln in logs)
+    assert R.State(fx.rc()).limit() == before
+    assert R.State(fx.rc()).batch()["history"][-1]["verdict"] == "conflicted"
+
+
 def test_a_train_every_member_of_which_was_withdrawn_gates_nothing_and_keeps_the_limit(fx, monkeypatch):
     issues = fx.members(2)
     _withdraw_after_plan(fx, monkeypatch, issues)

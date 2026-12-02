@@ -874,6 +874,8 @@ class Cycle:
             self.log(f"red {self.cfg.integration}: the cycle ends, every member stays in the queue unfaulted")
         elif first == "regen":
             self.log("the assembled tree could not be regenerated: the cycle ends, nobody blamed")
+        elif first == "conflicted":
+            self.log("every planned member conflicted at assembly and was returned: nothing gated")
         elif first == "withdrawn":
             self.log("every planned member was withdrawn between list and launch: nothing gated")
         elif first == "abandoned":
@@ -1313,9 +1315,10 @@ class Cycle:
 
     def gate_set(self, members, first=False):
         """Assemble and gate one set. Lands it on green. Returns 'green', 'red', 'infra', 'flaky', 'red-base', 'regen',
-        'empty' (nothing to land: the members are marked landed nothing and dropped at their tips), 'withdrawn'
-        (the first set only: every member was withdrawn before its gate, #519) or 'abandoned' (#523: stopped from
-        outside or no verdict of its own; the cycle ends with every member in the queue)."""
+        'empty' (nothing to land: the members are marked landed nothing and dropped at their tips), 'conflicted'
+        (every member conflicted at assembly and was returned; nothing gated, #522), 'withdrawn' (the first set only:
+        every member was withdrawn before its gate, #519) or 'abandoned' (#523: stopped from outside or no verdict of
+        its own; the cycle ends with every member in the queue)."""
         infra_left = self.rc.infra_regates
         flaky_left = self.rc.flaky_regates
         while True:
@@ -1334,7 +1337,7 @@ class Cycle:
                 self.say.report(f"train not gated: {e}")
                 return "regen"
             if not assembled:
-                return "green"   # everything conflicted and was returned; nothing to gate
+                return "conflicted"   # everything conflicted and was returned; nothing gated (#522: not a green batch)
             members = assembled
             self._set_status(members, "gating")
             for m in members:
@@ -1571,7 +1574,7 @@ class Cycle:
         if not self.budget():
             return
         va = self.gate_set(a)
-        if va in ("green", "empty"):
+        if va in ("green", "empty", "conflicted"):
             self.bisect(b)          # b is red by inference (an empty half carried none of the set's change)
         elif va == "red":
             self.bisect(a)
@@ -2161,7 +2164,7 @@ class Daemon:
         code, _ = cyc.run(launchable=[int(r["issue"]) for r in launchable])
         # #450: a cycle whose first gate said nothing about its members (infra, flaky, red base, regen) requeues them
         # unlaunched; following it at once would re-gate the same set back to back, so it sleeps like any other tick.
-        planned = bool(getattr(cyc, "record", None)) and getattr(cyc, "first_verdict", "green") in ("green", "red", "empty")
+        planned = bool(getattr(cyc, "record", None)) and getattr(cyc, "first_verdict", "green") in ("green", "red", "empty", "conflicted")
         self._record(f"cycle:{code}", [int(r["issue"]) for r in launchable], "planned" if planned else "nothing planned")
         return f"cycle:{code}" + (":planned" if planned else "")
 
