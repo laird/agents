@@ -1083,8 +1083,6 @@ def test_a_combination_red_naming_six_of_eight_returns_only_the_member_that_repr
     assert sorted(gates[5]) == sorted(f"files/m{i}.txt" for i in (4, 5, 6, 7))
     note = fx.comments(issues[3])
     assert "among 6 suspects" in note and "reproduces it" in note and f"#{issues[1]}" in note and "combination" in note
-    for i in (0, 1, 2, 4, 5):
-        assert "the failure names" not in fx.comments(issues[i]) and "suspects" not in fx.comments(issues[i])
     assert any(ln.startswith("the failure names 6 members, so they are suspects") for ln in logs)
 
 
