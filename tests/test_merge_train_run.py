@@ -1224,9 +1224,70 @@ def test_a_failed_tracker_call_does_not_change_the_member_set(fx, monkeypatch):
     st = R.State(fx.rc())
     assert len(st.pending()) >= 4                                   # the closes wait in the retry list
     monkeypatch.setattr(T, "tracker", real)
-    assert R.Reporter(fx.rc(), st, lambda m: None).flush() == 0
+    assert R.Reporter(fx.rc(), st, lambda m: None).flush() == []
     assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 4
     assert st.pending() == []
+
+
+def _comment_bodies(fx, issue):
+    return [c["body"] for c in T.ready_comments(json.loads(T.tracker(fx.rc().cfg, "issue_get", str(issue)).stdout))]
+
+
+def test_a_failed_comment_is_posted_by_the_next_daemon_tick_and_leaves_the_queue(fx, monkeypatch):
+    # #529: the write fails once and is queued; no cycle runs after it, yet the next tick delivers it
+    issue = fx.members(1)[0]
+    real = T.tracker
+    fails = {"left": 1}
+
+    def once_down(cfg, *args, **kw):
+        if args[0] == "issue_comment" and fails["left"]:
+            fails["left"] -= 1
+            raise RuntimeError("tracker is down")
+        return real(cfg, *args, **kw)
+
+    monkeypatch.setattr(T, "tracker", once_down)
+    st = R.State(fx.rc())
+    assert R.Reporter(fx.rc(), st, lambda m: None).say(issue, "returned: the gate failed") is False
+    assert [r["issue"] for r in st.pending()] == [str(issue)]
+    monkeypatch.setattr(T, "plan_queue", lambda cfg, log=None: [])   # nothing launchable: the tick runs no cycle
+    logs = []
+    R.Daemon(fx.rc(), log=logs.append, once=True, sleep=lambda s: None).tick()
+    assert st.pending() == []
+    assert sum("returned: the gate failed" in b for b in _comment_bodies(fx, issue)) == 1
+    assert any("1 queued tracker write(s) now on the tracker" in ln for ln in logs)
+
+
+def test_a_write_that_exits_0_and_posts_nothing_stays_queued_and_is_named(fx, monkeypatch):
+    issue = fx.members(1)[0]
+    real = T.tracker
+
+    def swallow(cfg, *args, **kw):
+        if args[0] == "issue_comment":
+            return subprocess.CompletedProcess(args, 0, "", "")      # a 200 to a request that did nothing
+        return real(cfg, *args, **kw)
+
+    monkeypatch.setattr(T, "tracker", swallow)
+    st = R.State(fx.rc())
+    logs = []
+    rep = R.Reporter(fx.rc(), st, logs.append)
+    assert rep.say(issue, "returned: the gate failed") is False
+    assert rep.flush() == [str(issue)] and len(st.pending()) == 1
+    assert any(f"still queued, for #{issue}" in ln for ln in logs)
+    monkeypatch.setattr(T, "tracker", real)
+    assert rep.flush() == [] and st.pending() == []
+    assert sum("returned: the gate failed" in b for b in _comment_bodies(fx, issue)) == 1
+
+
+def test_a_queued_write_that_already_landed_is_dropped_without_posting_again(fx):
+    # the write landed although its call reported a failure (a timeout after the server acted): a retry would
+    # post it twice, so the flush reads the issue first
+    issue = fx.members(1)[0]
+    st = R.State(fx.rc())
+    rep = R.Reporter(fx.rc(), st, lambda m: None)
+    assert rep.say(issue, "returned: once only") is True
+    st.save_pending([{"issue": str(issue), "body": "returned: once only", "close": False}])
+    assert rep.flush() == [] and st.pending() == []
+    assert sum("returned: once only" in b for b in _comment_bodies(fx, issue)) == 1
 
 
 def test_a_cycle_left_by_a_dead_process_is_reconciled_against_git(fx):

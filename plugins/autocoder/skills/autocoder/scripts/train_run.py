@@ -546,8 +546,11 @@ class Lease:
 
 # ── tracker writes that never change the member set ─────────────────────────────────────
 class Reporter:
-    """Comments and closes on the tracker. A failed call is queued in pending.json and retried by
-    `flush()`; it never raises and never touches membership."""
+    """Comments and closes on the tracker. A write is read back after it is made; one that failed, or that the
+    tracker does not show (a call that exited 0 and posted nothing), is queued in pending.json and retried by
+    `flush()`, which runs at the start and end of every cycle and on every daemon tick (#529). A retry first
+    reads the issue, so a write that did land is dropped rather than posted twice. It never raises and never
+    touches membership."""
 
     def __init__(self, rc: RunConfig, state: State, log):
         self.rc, self.state, self.log = rc, state, log
@@ -560,29 +563,69 @@ class Reporter:
         else:
             T.tracker(c, "issue_comment", str(row["issue"]), "--body", body)
 
+    def shown(self, row):
+        """True when the tracker shows the write (a comment carrying its text; for a close, the issue closed too),
+        False when it does not, None when the issue cannot be read."""
+        r = T.tracker(self.rc.cfg, "issue_get", str(row["issue"]), check=False)
+        if r.returncode != 0:
+            return None
+        try:
+            data = json.loads(r.stdout)
+        except ValueError:
+            return None
+        if not isinstance(data, dict):
+            return None
+        if row.get("close") and str(data.get("state", "OPEN")).upper() == "OPEN":
+            return False
+        want = " ".join(f"{self.rc.swarm}: {row['body']}".split())[:300]
+        return any(want in " ".join(c["body"].split()) for c in T.ready_comments(data))
+
     def say(self, issue, body, close=False):
         row = {"issue": str(issue), "body": body, "close": bool(close)}
         try:
             self._do(row)
-            return True
         except RuntimeError as e:
             self.log(f"tracker write to #{issue} failed ({e}); queued for retry, the member set is unchanged")
             self.state.save_pending(self.state.pending() + [row])
             return False
+        if self.shown(row) is not True:
+            self.log(f"tracker write to #{issue} reported success but the issue does not show it; queued for retry")
+            self.state.save_pending(self.state.pending() + [row])
+            return False
+        return True
 
     def report(self, body):
         if self.rc.report_issue:
             self.say(self.rc.report_issue, body)
 
     def flush(self):
+        """Retry every queued write; returns the issues whose write is still queued. A row whose write the issue
+        already shows is dropped without posting again; one whose issue cannot be read is kept as it is."""
+        rows = self.state.pending()
+        if not rows:
+            return []
         left = []
-        for row in self.state.pending():
+        for row in rows:
+            seen = self.shown(row)
+            if seen:
+                continue
+            if seen is None:
+                left.append(row)
+                continue
             try:
                 self._do(row)
             except RuntimeError:
                 left.append(row)
+                continue
+            if self.shown(row) is not True:
+                left.append(row)
         self.state.save_pending(left)
-        return len(left)
+        done = len(rows) - len(left)
+        if done:
+            self.log(f"{done} queued tracker write(s) now on the tracker")
+        if left:
+            self.log(f"{len(left)} tracker write(s) still queued, for " + " ".join(sorted({'#' + r['issue'] for r in left})))
+        return [r["issue"] for r in left]
 
 
 # ── git helpers ─────────────────────────────────────────────────────────────────────────
@@ -757,6 +800,9 @@ class Cycle:
         try:
             return self._run_locked(size, launchable)
         finally:
+            # #529: a write this cycle queued (a return comment that failed) is retried before the cycle lets go;
+            # the cycle's log names every issue whose write is still queued.
+            self.say.flush()
             self.publisher("batch-end", "--force")
             # The fast lane rides behind the batch: an entry enqueued while this cycle was live waited for
             # it, and no other writer is due, so this cycle lands the lane now, under the publisher's
@@ -774,9 +820,7 @@ class Cycle:
         late = self.close_late_landings()
         if late and launchable is not None:
             launchable = [x for x in launchable if str(x) not in late]
-        pending = self.say.flush()
-        if pending:
-            self.log(f"{pending} tracker write(s) still queued from earlier cycles")
+        self.say.flush()
         pre = self.preflight()
         if pre:
             self.log(f"ABORT: the launch preflight failed; nothing was cut or planned:\n{pre}")
@@ -2182,6 +2226,9 @@ class Daemon:
         if not lease_free(self.state):
             self._record("train-live", [])
             return "train-live"
+        # #529: queued tracker writes are retried on every tick, not only when a cycle runs; no train holds the
+        # lease here, so nothing else writes pending.json meanwhile.
+        Reporter(self.rc, self.state, self.log).flush()
         c = self.cfg
         f = T.git(c.repo, "fetch", c.remote, "-q")
         if f.returncode != 0:
