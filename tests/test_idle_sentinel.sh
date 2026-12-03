@@ -543,8 +543,12 @@ kill -0 "$MPID" 2>/dev/null \
 if ! command -v tmux >/dev/null 2>&1; then
   echo "SKIP: tmux not available for the wedge-kill pane-evidence checks"
 else
+  # A login shell's prompt can arrive during the sentinel's 8s capture pair
+  # and look like activity, so CI skips the kill. sleep paints nothing.
   env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
-    tmux new-session -d -s "$SESSION" -n mgr -x 80 -y 24
+    tmux new-session -d -s "$SESSION" -n mgr -x 80 -y 24 "exec sleep 600"
+  env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
+    tmux set-option -t "$SESSION" status off
   TT=$(env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
     tmux list-panes -t "$SESSION" -F '#{pane_id}' | head -1)
   MF=$(write_manager_manifest "$P" "$SESSION" "$MPID" "$MSTART" "$TT")
