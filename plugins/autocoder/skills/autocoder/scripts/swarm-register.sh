@@ -15,7 +15,10 @@
 #               (<session>:<N>) or AUTOCODER_MANAGER (<session>), else the
 #               manifest that already lists this worktree, else the only one
 #   --pid       the agent's pid; default: the nearest ancestor that is an
-#               agent CLI (claude, codex, gemini, droid, pi, grok, node), else $PPID
+#               agent CLI (claude, codex, gemini, droid, pi, grok, node), else
+#               (--manager only) the process carrying the AUTOCODER_MANAGER
+#               marker, else $PPID. The caller's own agent comes first: a daemon
+#               that inherited the marker from the manager pane must not win (#534).
 #   --state     worker state to record (default: started for a new entry;
 #               an existing entry keeps its state unless this is given)
 #
@@ -32,8 +35,9 @@
 # /monitor-loop run by hand in another pane): --manager leaves the entry alone
 # unless the recorded pid is dead, recycled, this process, or one of its
 # ancestors (the pane shell that launched this agent), or no agent CLI runs at
-# or under it any more (the pane shell outlived its agent) (#217). An entry
-# with no pid_start_time cannot be proven live and is replaced.
+# or under it any more (the pane shell outlived its agent) (#217), or it is an
+# agent daemon (Codex app-server, --managed-daemon) that inherited the manager's
+# marker (#534). An entry with no pid_start_time cannot be proven live and is replaced.
 #
 # No manifest (not a swarm), or no way to tell which manifest: prints a note
 # on stderr and exits 0. Exits 1 only on bad arguments or a failed write.
@@ -128,7 +132,8 @@ PY
 fi
 
 # The agent's own pid: the shell running this script is a short-lived child of
-# the agent's tool runner, so walk up to the first agent CLI.
+# the agent's tool runner, so walk up to the first agent CLI. Prints nothing and
+# returns 1 when no ancestor is one.
 agent_ancestor_pid() {
   local pid=$PPID comm i
   for i in 1 2 3 4 5 6 7 8 9 10; do
@@ -139,12 +144,15 @@ agent_ancestor_pid() {
     esac
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
   done
-  echo "$PPID"
+  return 1
 }
+# The caller's own agent first (#534): the marker scan picks the topmost, oldest
+# carrier of AUTOCODER_MANAGER, which can be a process that merely inherited it.
+[ -n "$PID" ] || PID=$(agent_ancestor_pid) || PID=""
 if [ -z "$PID" ] && [ "$ROLE" = manager ] && [ -n "$SESSION" ]; then
   PID=$(manager_pid_by_marker "$SESSION" 2>/dev/null || true)
 fi
-[ -n "$PID" ] || PID=$(agent_ancestor_pid)
+[ -n "$PID" ] || PID=$PPID
 PID_START=$(process_start_time "$PID" 2>/dev/null || true)
 NOW=$(now_utc_iso)
 
@@ -183,7 +191,7 @@ LOCK="${MANIFEST%.json}.lock"
     _mpid=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])).get("manager") or {}; print(m.get("pid") or "")' "$MANIFEST" 2>/dev/null)
     case "$_mpid" in
       ''|*[!0-9]*) ;;
-      *) if agent_at_or_under "$_mpid"; then
+      *) if agent_at_or_under "$_mpid" && ! pid_is_agent_daemon "$_mpid"; then
            LIVE_MGR_START=$(process_start_time "$_mpid" 2>/dev/null || true)
          fi ;;
     esac

@@ -62,6 +62,23 @@ process_start_time() {
 # tiebreak, so a scan mid-build never records a transient child pid as the
 # manager identity. (darwin keeps first-match: ps -E only shows our own
 # processes and the ordering caveat is documented best-effort there.)
+# pid_is_agent_daemon <pid> — true when the process is a long-running agent daemon
+# (the Codex app-server, `--managed-daemon`) rather than an agent in a pane (#534).
+# A daemon started from the manager pane inherits AUTOCODER_MANAGER and outlives the
+# manager, so it must never be taken for one.
+pid_is_agent_daemon() {
+  local args=""
+  if [ -r "/proc/$1/cmdline" ]; then
+    args=$(tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline")
+  else
+    args=$(ps -o args= -p "$1" 2>/dev/null)
+  fi
+  case " $args " in
+    *" app-server "*|*" --managed-daemon "*|*" --managed-daemon="*) return 0 ;;
+  esac
+  return 1
+}
+
 manager_pid_by_marker() {
   local session="$1"
   local marker="AUTOCODER_MANAGER=$session"
@@ -75,6 +92,7 @@ manager_pid_by_marker() {
       # redirection so a process vanishing mid-scan stays silent.
       [ -r "$dir/environ" ] || continue
       if tr '\0' '\n' 2>/dev/null < "$dir/environ" | grep -Fxq "$marker"; then
+        pid_is_agent_daemon "$pid" && continue   # inherited the marker; never the manager (#534)
         candidates="$candidates $pid"
       fi
     done

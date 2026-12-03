@@ -165,6 +165,30 @@ eq "recorded live ancestor pid is replaced" "$OTHER" "$(J "$M" 'm["manager"]["pi
 stop_tree $OTHER; stop_tree $UNDER
 TMUX_PANE=%1 MREG --pid $$ >/dev/null
 
+# ── an agent daemon that inherited the manager marker (#534) ────────────────
+# A Codex app-server started from the manager pane carries AUTOCODER_MANAGER and
+# outlives the manager. Stand-ins: copies of bash named codex/claude, blocked in read.
+cp "$(command -v bash)" "$TMP/bin/codex"
+LIB="$ROOT/plugins/autocoder/scripts/swarm-manifest-lib.sh"
+AUTOCODER_MANAGER=claude-proj "$TMP/bin/codex" -c 'read -t 300 <&3' app-server --managed-daemon 3<>"$TMP/hold" >/dev/null 2>&1 & DAEMON=$!
+sleep 0.3
+AUTOCODER_MANAGER=claude-proj "$TMP/bin/claude" -c 'read -t 300 <&3' 3<>"$TMP/hold" >/dev/null 2>&1 & REAL=$!
+sleep 0.3
+eq "the daemon stand-in reads as a daemon" "yes" "$(bash -c 'source "$1"; pid_is_agent_daemon "$2" && echo yes || echo no' _ "$LIB" "$DAEMON")"
+eq "the agent stand-in does not" "no" "$(bash -c 'source "$1"; pid_is_agent_daemon "$2" && echo yes || echo no' _ "$LIB" "$REAL")"
+eq "the marker scan skips the older daemon and finds the manager" "$REAL" "$(bash -c 'source "$1"; manager_pid_by_marker claude-proj' _ "$LIB")"
+# Registering from inside the manager agent records that agent, not any marker holder.
+OUT=$(cd "$P" && AUTOCODER_MANAGER=claude-proj TMUX_PANE=%3 "$TMP/bin/claude" -c 'echo "$$" > "$1"; bash "$2" --manager; true' _ "$TMP/caller.pid" "$REG" 2>&1)
+eq "--manager inside an agent records the caller's own agent" "$(cat "$TMP/caller.pid")" "$(J "$M" 'm["manager"]["pid"]')"
+# A daemon recorded as the manager is not a live manager: the real one replaces it.
+MREG --pid $DAEMON >/dev/null
+eq "setup: the daemon is recorded" "$DAEMON" "$(J "$M" 'm["manager"]["pid"]')"
+OUT=$(TMUX_PANE=%3 MREG --pid $REAL); RC=$?
+eq "a recorded daemon is replaced: exit 0" "0" "$RC"
+eq "a recorded daemon is replaced by the real manager" "$REAL" "$(J "$M" 'm["manager"]["pid"]')"
+stop_tree $DAEMON; stop_tree $REAL
+TMUX_PANE=%1 MREG --pid $$ >/dev/null
+
 # ── session selection ───────────────────────────────────────────────────────
 cp "$M" "$P/.autocoder/swarm/other.json"
 python3 - "$P/.autocoder/swarm/other.json" <<'PY'
