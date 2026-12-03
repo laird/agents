@@ -710,18 +710,53 @@ def ready_comments(issue: dict) -> list:
     return out
 
 
+def _names_a_tip(body: str, end: int) -> bool:
+    """True when the rest of the line after <end> starts with the sha a READY names for a branch (NAMED_SHA_RE:
+    `` `b` @ sha ``): the token before it sits in the READY line's branch position."""
+    nl = body.find("\n", end)
+    return bool(NAMED_SHA_RE.match(body[end: nl if nl >= 0 else len(body)]))
+
+
+def _bare_name(name: str) -> bool:
+    """A slash-less backticked token that could be a branch name: not a file, not a hex word (a sha)."""
+    return "/" not in name and not FILE_EXT_RE.search(name) and not re.fullmatch(r"[0-9a-f]{7,40}", name)
+
+
 def branch_candidates(body: str, extra_exclude=()) -> list:
-    """Backticked branch-shaped names in order of appearance; `origin/` stripped, environment branches dropped."""
+    """Backticked branch-shaped names in order of appearance; `origin/` stripped, environment branches dropped.
+    A name needs a `/` (BRANCH_SHAPE_RE: a stray backticked word is no branch), except in the branch position,
+    right before the sha a READY names for it (`` `issue-12-x` @ sha ``, #531): a bare name there is a branch."""
+    body = body or ""
     seen, out = set(), []
-    for tok in BRANCH_TOKEN_RE.findall(body or ""):
-        name = re.sub(r"^origin/", "", tok)
-        if not BRANCH_SHAPE_RE.match(name) or FILE_EXT_RE.search(name):
+    for m in BRANCH_TOKEN_RE.finditer(body):
+        name = re.sub(r"^origin/", "", m.group(1))
+        shaped = BRANCH_SHAPE_RE.match(name) or (_bare_name(name) and _names_a_tip(body, m.end()))
+        if not shaped or FILE_EXT_RE.search(name):
             continue
         if name in ENV_BRANCHES or name in extra_exclude or name in seen:
             continue
         seen.add(name)
         out.append(name)
     return out
+
+
+def no_branch_note(body: str, candidates) -> str:
+    """The note of a `no-branch` item: the names it tried; with none, the backticked names on the READY's first
+    line that the branch pattern refused for want of a `/` (#531), so the owner can fix the name; else that the
+    READY names no backticked branch."""
+    if candidates:
+        return ",".join(candidates)
+    first = next((ln for ln in (body or "").splitlines() if ln.strip()), "")
+    bare = []
+    for tok in BRANCH_TOKEN_RE.findall(first):
+        name = re.sub(r"^origin/", "", tok)
+        if _bare_name(name) and name not in ENV_BRANCHES and name not in bare:
+            bare.append(name)
+    if bare:
+        names = ", ".join(f"`{b}`" for b in bare)
+        return (f"{names} did not match the branch pattern (no `/`); name the branch as `<prefix>/<name>`, or put the "
+                f"sha right after it (`` `{bare[0]}` @ <sha> ``), and post READY again")
+    return "the READY names no backticked branch"
 
 
 def ready_basis(cfg: Config, body: str) -> str:
@@ -898,7 +933,7 @@ def ready_pick(cfg: Config, comments, issue, rc=0, err=""):
     if picked.get("foreign"):
         return 1, {"reason": "foreign-branch", "note": foreign_branch_note(picked["foreign"], issue)}
     if not picked["branch"]:
-        return 1, {"reason": "no-branch", "note": ",".join(picked["candidates"]) or "the READY names no backticked branch"}
+        return 1, {"reason": "no-branch", "note": no_branch_note(picked.get("body"), picked["candidates"])}
     tip = git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{cfg.remote_ref(picked['branch'])}^{{commit}}").stdout.strip()
     return 0, {"branch": picked["branch"], "sha": picked["named"], "tip": tip or None, "comment_id": picked.get("id"),
                "created_at": picked.get("createdAt"), "flags": ["preflight"] if picked["basis"] == "preflight" else []}
@@ -1836,7 +1871,8 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     the sha the READY named (("", "") when there is nothing to say); plan_queue appends the text to the note. States:
 
     no-ready    (plan_queue) the label is set and a comment mentions READY, but none says READY first
-    no-branch   the READY names nothing on the remote (note: the names it tried)
+    no-branch   the READY names nothing on the remote (note: the names it tried, or the bare names the branch
+                pattern refused, #531; a cycle tells the issue once per READY)
     foreign-branch  the READY names a branch that exists but does not belong to the issue (`branchOwnership:
                 issue`: no `issue-<n>` or `<n>-` in its name, no `stack:` line naming it with #<n>); never planned
                 (a cycle tells the issue once per tip)
@@ -1875,7 +1911,7 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     if picked and picked.get("foreign"):
         return ("foreign-branch", short_tip(cfg, picked["foreign"]), foreign_branch_note(picked["foreign"], issue), ("", ""))
     if not branch:
-        tried = ",".join(picked["candidates"]) if picked else ""
+        tried = no_branch_note(picked.get("body"), picked["candidates"]) if picked else ""
         return ("no-branch", "-", tried, ("", ""))
     tip = short_tip(cfg, branch)
     if str(issue) in ov.hold:

@@ -2329,3 +2329,44 @@ def test_one_dependency_check_per_plan_however_many_readys(fx, monkeypatch):
     rows = fx.queue()
     assert calls.count("_ideps_filter") == 1
     assert sorted(r["state"] for r in rows.values()) == ["dep-held", "queue", "queue"]
+
+
+# ── #531: a READY naming a bare branch (no `/`) ──────────────────────────────────────────
+def test_branch_candidates_take_a_bare_name_only_in_the_branch_position():
+    assert T.branch_candidates("READY `issue-1234-stacked` @ 4e990480b6 (prebank 5s)") == ["issue-1234-stacked"]
+    assert T.branch_candidates("READY `issue-1234-stacked` at `4e990480b6`") == ["issue-1234-stacked"]
+    # a stray backticked word, a file and a sha are no branch, wherever they sit
+    assert T.branch_candidates("READY: label `working` kept; see `notes.md` @ 4e990480b6") == []
+    assert T.branch_candidates("READY `4e990480b6` @ 1234567abc") == []
+    # the sha must be on the same line as the name
+    assert T.branch_candidates("READY `issue-12-x`\n@ 4e990480b6") == []
+    assert T.branch_candidates("READY `master` @ 4e990480b6") == []
+    # a slashed name is still taken anywhere
+    assert T.branch_candidates("READY `issue-1-x` then `feature/y`") == ["feature/y"]
+
+
+def test_no_branch_note_names_a_bare_name_the_pattern_refused():
+    note = T.no_branch_note("READY `issue-1234-stacked` (prebank green)", [])
+    assert "`issue-1234-stacked` did not match the branch pattern (no `/`)" in note
+    assert T.no_branch_note("READY on `feature/gone`", ["feature/gone"]) == "feature/gone"
+    assert T.no_branch_note("READY, nothing named", []) == "the READY names no backticked branch"
+    assert T.no_branch_note("READY `master`", []) == "the READY names no backticked branch"
+
+
+def test_a_ready_naming_a_bare_branch_and_its_tip_is_planned(fx):
+    fx.branch("issue-7-stacked", {"s.txt": "1\n"})
+    n = ready_at(fx, "bare", "issue-7-stacked")
+    row = fx.queue()[n]
+    assert (row["state"], row["branch"]) == ("queue", "issue-7-stacked")
+    rc, out = pick_cli(fx, str(n))
+    assert rc == 0 and out["branch"] == "issue-7-stacked"
+
+
+def test_a_ready_naming_a_bare_branch_without_a_tip_says_why_it_is_skipped(fx):
+    fx.branch("issue-8-stacked", {"t.txt": "1\n"})
+    n = fx.issue("bare, no sha")
+    fx.comment(n, "READY `issue-8-stacked`")
+    row = fx.queue()[n]
+    assert row["state"] == "no-branch" and "`issue-8-stacked` did not match the branch pattern (no `/`)" in row["note"]
+    rc, out = pick_cli(fx, str(n))
+    assert rc == 1 and out["reason"] == "no-branch" and "no `/`" in out["note"]

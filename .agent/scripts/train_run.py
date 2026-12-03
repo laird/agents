@@ -1069,7 +1069,7 @@ class Cycle:
         return full if full.startswith(tip) else (full or tip)
 
     def tell_queue_verdicts(self, rows):
-        """Five queue verdicts are told to the issue ONCE per tip (a `<kind>.tsv` record in the state dir), so
+        """Six queue verdicts are told to the issue ONCE per tip (a `<kind>.tsv` record in the state dir), so
         the owner learns them without a train slot and never twice:
           regenerate-only  which files it changes and why no train takes it; never planned at that tip
           tip-moved        the tip carries work the READY did not name; not READY until one names it
@@ -1077,6 +1077,7 @@ class Cycle:
           conflict         the tip conflicts with the integration branch before any train (the merge-tree
                            prefilter); never planned at that tip; a rebased tip is judged, and told, afresh
           followed         a rebased or fast-forwarded tip was taken in the named sha's place (same patches)
+          no-branch        the READY names no branch on the remote (#531); it has no tip, so once per READY
         `held` (a red master) and `dep-held` (an open dependency, #458) are told once per tip and red or
         dependency set.
         The queue state keeps the first four out of the plan; the record only stops a second comment."""
@@ -1086,6 +1087,11 @@ class Cycle:
                 self.say.say(issue, f"not trained, `foreign-branch`: {r['note']}.")
                 self.state.tell("foreign-branch", issue, tip)
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is foreign-branch: told once, never planned at this tip")
+            elif r["state"] == "no-branch" and not self.state.told("no-branch", issue, r.get("readyAt") or "-"):
+                # #531: no tip to key on, so once per READY (its time): a new READY that still names nothing is told again.
+                self.say.say(issue, f"not trained, `no-branch`: the READY names no branch on the remote: {r['note']}.")
+                self.state.tell("no-branch", issue, r.get("readyAt") or "-")
+                self.log(f"#{issue} is no-branch: told once for this READY, not planned until a READY names a branch on the remote")
             elif r["state"] == "regenerate-only" and not self.state.told("regenerate-only", issue, tip):
                 self.say.say(issue, f"not trained, `regenerate-only`: `{r['branch']}` @ `{tip}` {r['note']} "
                              f"No train takes this tip; a tip that also changes a source rejoins the queue with a new READY.")

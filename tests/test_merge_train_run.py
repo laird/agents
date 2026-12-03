@@ -2233,6 +2233,28 @@ def test_a_cycle_tells_a_foreign_branch_once_per_tip_and_plans_a_declared_stack(
     assert fx.comments(foreign).count("`foreign-branch`") == 1 and len(fx.gates()) == 1 and fx.dropped() == []
 
 
+def test_a_cycle_tells_a_no_branch_ready_once_per_ready(fx):
+    """#531: a READY naming no branch on the remote was skipped with no word on the issue. The cycle tells it
+    once per READY, naming a bare name the branch pattern refused; a new READY is told again."""
+    fx.member(0)
+    r = sh(sys.executable, str(ISSUES_FILE), "create", "--title", "bare", "--body", "", "--label", "ready-for-review", cwd=fx.work)
+    bare = json.loads(r.stdout)["number"]
+    sh(sys.executable, str(ISSUES_FILE), "comment", str(bare), "--body", "READY `issue-9-stacked`", cwd=fx.work)
+    code, _ = fx.run()
+    assert code == 0 and fx.on_master(0)
+    told = fx.comments(bare)
+    assert told.count("`no-branch`") == 1 and "`issue-9-stacked` did not match the branch pattern (no `/`)" in told
+    fx.run()   # a second cycle, same READY: no second comment
+    assert fx.comments(bare).count("`no-branch`") == 1
+    # the record is keyed by the READY's time: one told for an earlier READY does not silence this one
+    rec = fx.rc().cfg.state_dir / "no-branch.tsv"
+    row = rec.read_text().split("\t")
+    assert row[0] == str(bare) and row[1].endswith("Z")
+    rec.write_text(f"{bare}\t2000-01-01T00:00:00Z\t{row[2]}")
+    fx.run()
+    assert fx.comments(bare).count("`no-branch`") == 2
+
+
 def test_a_resumed_close_out_names_no_commit_in_its_landed_row(fx):
     # The process died after member 0 landed; another landing moved the integration branch before the resume, so the
     # branch's tip is not the commit member 0 landed in. The ledger row names no commit rather than the wrong one.
