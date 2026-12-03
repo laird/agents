@@ -271,17 +271,20 @@ def _keep_open_labels(value, path) -> list:
     return list(value)
 
 
-def kept_open_by(cfg: Config, issue) -> list:
+def kept_open_by(cfg: Config, issue):
     """The `keepOpenOnLandLabels` that <issue> carries (#532): a landing posts its comment and parks the issue
-    instead of closing it. No list configured costs no tracker read; an unreadable issue keeps none."""
+    instead of closing it. No list configured costs no tracker read. None when a list is configured but the
+    issue cannot be read: the caller keeps it open rather than close it on a guess."""
     if not cfg.keep_open_labels:
         return []
     r = tracker(cfg, "issue_get", str(issue), check=False)
     try:
-        data = json.loads(r.stdout) if r.returncode == 0 else {}
+        data = json.loads(r.stdout) if r.returncode == 0 else None
     except ValueError:
-        data = {}
-    names = {l.get("name") if isinstance(l, dict) else l for l in (data.get("labels") or [])} if isinstance(data, dict) else set()
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("labels") or [], list):
+        return None
+    names = {l.get("name") if isinstance(l, dict) else l for l in (data.get("labels") or [])}
     return [lb for lb in cfg.keep_open_labels if lb in names]
 
 
@@ -2544,6 +2547,8 @@ def reopen_if_newer_ready(cfg: Config, issue, member_branch, landed, launched=No
         return False
     if not kept_open:
         tracker(cfg, "issue_update", str(issue), "--status", "open")
+    else:
+        tracker(cfg, "issue_update", str(issue), "--remove-label", "awaiting-integration")   # parked issues are not listed
     for lb in cfg.ready_labels:
         tracker(cfg, "issue_update", str(issue), "--add-label", lb)
     was = "stayed open" if kept_open else "closed"

@@ -874,17 +874,23 @@ ${summary}${basis_note}
     return 0
   fi
   # A pending second half (#532): post the landing and park; a person closes it.
-  local keep
-  if keep=$(keep_open_labels_on "$ISSUE_NUM" "${CALLER_DIR:-.}"); then
+  local keep keep_rc=0 keep_line basis_note=""
+  keep=$(keep_open_labels_on "$ISSUE_NUM" "${CALLER_DIR:-.}") || keep_rc=$?
+  if [ "$keep_rc" -ne 1 ]; then
     MERGE_OUTCOME=parked
-    _park "⏳ **Landed on \`${INTEGRATION_BRANCH}\` as \`${landed}\`, not closed.** $(keep_open_note "$keep")
+    if [ "$keep_rc" -eq 0 ]; then keep_line=$(keep_open_note "$keep"); else keep_line="$KEEP_OPEN_UNREAD"; keep="labels unreadable"; fi
+    case "$PUBLISH_BASIS" in
+      tested|docs-only|docs-resync|scoped|already-landed) ;;
+      *) basis_note=" ${PARK_NOTE}" ;;
+    esac
+    _park "⏳ **Landed on \`${INTEGRATION_BRANCH}\` as \`${landed}\`, not closed.** ${keep_line}${basis_note}
 
 ${summary}
 
 Labelled \`awaiting-integration\` so no worker claims landed work; the sentinels leave it open.
 
 🤖 Auto-merge (publish basis: ${PUBLISH_BASIS})"
-    echo "⏳ Issue #${ISSUE_NUM} landed and kept open (${keep}); parked under awaiting-integration."
+    echo "⏳ Issue #${ISSUE_NUM} landed and kept open (${keep//$'\n'/, }); parked under awaiting-integration."
     return 0
   fi
   case "$PUBLISH_BASIS" in

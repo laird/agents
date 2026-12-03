@@ -1834,13 +1834,16 @@ class Cycle:
         # landing comment is posted, the issue is parked under `awaiting-integration` (out of the queue; the
         # sentinels leave it alone) and a person closes it when that half is done.
         hold = T.kept_open_by(c, m["issue"])
+        note = (f" Kept open: {', '.join(f'`{lb}`' for lb in hold)}; close it when that half is done." if hold
+                else " Kept open: its labels could not be read to check `keepOpenOnLandLabels`; close it by hand if no second half is pending." if hold is None else "")
+        hold = hold is None or bool(hold)
         self.say.say(m["issue"], f"landed on `{c.integration}` as `{landed[:10]}` in **{train}** (the tested tree is the published tree; landing proof: {proof}). Branch `{m['branch']}` @ `{m['tip'][:10]}` merged"
                      + (f"; origin/{m['branch']} kept at `{cur[:10]}` (moved after the plan, not in the train: re-bank it if it adds work)." if kept else " and deleted.")
-                     + (f" Kept open: {', '.join(f'`{lb}`' for lb in hold)}; close it when that half is done." if hold else ""), close=not hold)
+                     + note, close=not hold)
         if hold:
             self._park_kept_open(m["issue"])
         try:
-            T.reopen_if_newer_ready(c, m["issue"], m["branch"], landed, who=self.rc.swarm, kept_open=bool(hold))   # the train's prefix, so the queue never reads it as a READY
+            T.reopen_if_newer_ready(c, m["issue"], m["branch"], landed, who=self.rc.swarm, kept_open=hold)   # the train's prefix, so the queue never reads it as a READY
         except RuntimeError as e:
             self.log(f"could not check #{m['issue']} for a newer READY ({e}); reopen it by hand if its newest READY names another branch")
         # A dependency-bot tracking issue (train_depbot): its PR is closed naming the landed sha BEFORE the branch goes, so

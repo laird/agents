@@ -507,7 +507,11 @@ close_or_park() {
   if [ -n "$green" ] && push_was_reverted "$sha" "$green"; then
     return 0
   fi
-  keep=$(keep_open_labels_on "$num") || keep=""
+  local keep_rc=0
+  keep=$(keep_open_labels_on "$num") || keep_rc=$?
+  # Unreadable labels with a list configured: never close on a guess; the next tick reads again.
+  [ "$keep_rc" -eq 2 ] && { echo "⚠️  issue #${num}: labels unreadable; not closing this tick (keepOpenOnLandLabels)"; return 0; }
+  [ "$keep_rc" -eq 0 ] || keep=""
   if [ -z "$keep" ] && [ -n "$green" ] && is_ancestor "$sha" "$green" && "${_MS_DIR}/verify-shipped.sh" "$sha" >/dev/null 2>&1; then
     if issue_close "$num" --comment "✅ **Issue Resolved**
 
@@ -534,7 +538,7 @@ Landed as \`${sha}\`; \`${INTEGRATION}\` green at \`${green}\`.
 Labelled \`awaiting-integration\` so no worker claims landed work; the sentinel leaves it open.
 
 🤖 main-sentinel.sh" >/dev/null 2>&1 || true
-    echo "⏳ issue #${num}: landed as ${sha:0:7}, kept open (${keep})"
+    echo "⏳ issue #${num}: landed as ${sha:0:7}, kept open (${keep//$'\n'/, })"
     return 0
   fi
   issue_comment "$num" --body "⏳ **Fix complete, not yet shipped — leaving this issue OPEN**

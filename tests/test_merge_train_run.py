@@ -1651,6 +1651,31 @@ def test_a_member_with_a_keep_open_label_is_landed_and_parked_not_closed(fx):
     assert all(str(it["issue"]) != str(kept) for it in T.plan_queue(fx.rc().cfg))
 
 
+def test_a_kept_open_issue_with_a_newer_unlanded_ready_rejoins_the_queue(fx):
+    """#532 review: a kept-open member is parked under awaiting-integration, which the planner's list leaves
+    out, so a newer READY on a branch the landing did not carry must take the park label off as well."""
+    kept = fx.member(0, labels=("needs-azure",))
+    cfg = json.loads((fx.work / ".autocoder.json").read_text())
+    (fx.work / ".autocoder.json").write_text(json.dumps({**cfg, "keepOpenOnLandLabels": ["needs-azure"]}))
+    fx.run()
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    landed = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    sh("git", "checkout", "-q", "-B", "feature/m0-upper", "origin/master", cwd=fx.work)
+    (fx.work / "files").mkdir(exist_ok=True)
+    (fx.work / "files/upper.txt").write_text("u\n")
+    sh("git", "add", "-A", cwd=fx.work)
+    sh("git", "commit", "-q", "-m", "upper", cwd=fx.work)
+    sh("git", "push", "-q", "origin", "feature/m0-upper", cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    sh(sys.executable, str(ISSUES_FILE), "comment", str(kept), "--body", "READY on `feature/m0-upper`", cwd=fx.work)
+    assert T.reopen_if_newer_ready(fx.rc().cfg, kept, "feature/m0", landed, kept_open=True)
+    labels = _labels_of(fx, kept)
+    assert "ready-for-review" in labels and "awaiting-integration" not in labels and fx.state_of(kept) == "OPEN"
+    assert "re-queued. This issue stayed open" in fx.comments(kept)
+    assert any(str(it["issue"]) == str(kept) for it in T.plan_queue(fx.rc().cfg))
+
+
 def test_keep_open_on_land_labels_default_to_none_and_must_be_a_list(fx, tmp_path):
     assert fx.rc().cfg.keep_open_labels == []
     cfg = json.loads((fx.work / ".autocoder.json").read_text())
