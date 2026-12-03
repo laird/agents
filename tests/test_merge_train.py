@@ -2341,6 +2341,9 @@ def test_branch_candidates_take_a_bare_name_only_in_the_branch_position():
     # the sha must be on the same line as the name
     assert T.branch_candidates("READY `issue-12-x`\n@ 4e990480b6") == []
     assert T.branch_candidates("READY `master` @ 4e990480b6") == []
+    # a run number after a word is no tip: the separator is required
+    assert T.branch_candidates("READY `prebank` 12345678 green") == []
+    assert T.branch_candidates("READY `origin/` @ 4e990480b6") == []
     # a slashed name is still taken anywhere
     assert T.branch_candidates("READY `issue-1-x` then `feature/y`") == ["feature/y"]
 

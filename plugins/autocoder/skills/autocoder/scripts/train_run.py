@@ -1089,7 +1089,7 @@ class Cycle:
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is foreign-branch: told once, never planned at this tip")
             elif r["state"] == "no-branch" and not self.state.told("no-branch", issue, r.get("readyAt") or "-"):
                 # #531: no tip to key on, so once per READY (its time): a new READY that still names nothing is told again.
-                self.say.say(issue, f"not trained, `no-branch`: the READY names no branch on the remote: {r['note']}.")
+                self.say.say(issue, f"not trained, `no-branch`: no branch the READY names exists on the remote ({r['note']}).")
                 self.state.tell("no-branch", issue, r.get("readyAt") or "-")
                 self.log(f"#{issue} is no-branch: told once for this READY, not planned until a READY names a branch on the remote")
             elif r["state"] == "regenerate-only" and not self.state.told("regenerate-only", issue, tip):

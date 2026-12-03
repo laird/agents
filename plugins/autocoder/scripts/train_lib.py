@@ -710,16 +710,21 @@ def ready_comments(issue: dict) -> list:
     return out
 
 
+# The branch position of a READY line: `@`, `at` or `:` and then a sha. NAMED_SHA_RE's separator is optional, which
+# would let a backticked word followed by a run number count; a bare name needs the explicit separator (#531).
+BRANCH_POSITION_RE = re.compile(r"^\s*(?:@|at\b|:)\s*`?[0-9a-f]{7,40}`?(?![0-9A-Za-z])")
+
+
 def _names_a_tip(body: str, end: int) -> bool:
-    """True when the rest of the line after <end> starts with the sha a READY names for a branch (NAMED_SHA_RE:
-    `` `b` @ sha ``): the token before it sits in the READY line's branch position."""
+    """True when the rest of the line after <end> starts with `@`, `at` or `:` and a sha (`` `b` @ sha ``): the
+    token before it sits in the READY line's branch position."""
     nl = body.find("\n", end)
-    return bool(NAMED_SHA_RE.match(body[end: nl if nl >= 0 else len(body)]))
+    return bool(BRANCH_POSITION_RE.match(body[end: nl if nl >= 0 else len(body)]))
 
 
 def _bare_name(name: str) -> bool:
-    """A slash-less backticked token that could be a branch name: not a file, not a hex word (a sha)."""
-    return "/" not in name and not FILE_EXT_RE.search(name) and not re.fullmatch(r"[0-9a-f]{7,40}", name)
+    """A slash-less backticked token that could be a branch name: not empty, not a file, not a hex word (a sha)."""
+    return bool(name) and "/" not in name and not FILE_EXT_RE.search(name) and not re.fullmatch(r"[0-9a-f]{7,40}", name)
 
 
 def branch_candidates(body: str, extra_exclude=()) -> list:
