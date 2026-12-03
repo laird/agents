@@ -187,6 +187,17 @@ OUT=$(TMUX_PANE=%3 MREG --pid $REAL); RC=$?
 eq "a recorded daemon is replaced: exit 0" "0" "$RC"
 eq "a recorded daemon is replaced by the real manager" "$REAL" "$(J "$M" 'm["manager"]["pid"]')"
 stop_tree $DAEMON; stop_tree $REAL
+# With no manager left, the daemon's children (marker inherited, parent a marker
+# holder) must not stand in for one through the degrade fallback.
+AUTOCODER_MANAGER=claude-proj "$TMP/bin/codex" -c 'sleep 300 & sleep 300 & read -t 300 <&3; kill %1 %2' app-server --managed-daemon 3<>"$TMP/hold" >/dev/null 2>&1 & DAEMON=$!
+sleep 0.5
+eq "a daemon and its children alone: no manager found" "none" "$(bash -c 'source "$1"; manager_pid_by_marker claude-proj || echo none' _ "$LIB")"
+stop_tree $DAEMON
+# A prompt argument that mentions app-server is not a daemon.
+"$TMP/bin/claude" -c 'read -t 300 <&3' "fix the app-server crash" 3<>"$TMP/hold" >/dev/null 2>&1 & PROMPTED=$!
+sleep 0.3
+eq "an agent whose prompt mentions app-server is not a daemon" "no" "$(bash -c 'source "$1"; pid_is_agent_daemon "$2" && echo yes || echo no' _ "$LIB" "$PROMPTED")"
+stop_tree $PROMPTED
 TMUX_PANE=%1 MREG --pid $$ >/dev/null
 
 # ── session selection ───────────────────────────────────────────────────────

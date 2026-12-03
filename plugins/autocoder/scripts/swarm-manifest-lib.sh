@@ -44,6 +44,35 @@ process_start_time() {
   printf '%s\n' "$token"
 }
 
+# pid_is_agent_daemon <pid> — true when the process is a long-running agent daemon
+# (the Codex app-server, `--managed-daemon`) rather than an agent in a pane (#534).
+# A daemon started from the manager pane inherits AUTOCODER_MANAGER and outlives the
+# manager, so it must never be taken for one. Matched per argv element, so a prompt
+# argument that merely mentions "app-server" is not a daemon: `app-server` must be
+# the subcommand (argv[1]), or `--managed-daemon` an argument of its own.
+pid_is_agent_daemon() {
+  local argv=""
+  if [ -r "/proc/$1/cmdline" ]; then
+    argv=$(tr '\0' '\n' 2>/dev/null < "/proc/$1/cmdline")
+  else
+    argv=$(ps -o args= -p "$1" 2>/dev/null | tr ' ' '\n')   # no argv boundaries off Linux: best effort
+  fi
+  [ -n "$argv" ] || return 1
+  [ "$(sed -n 2p <<< "$argv")" = app-server ] && return 0
+  grep -Eqx -- '--managed-daemon(=.*)?' <<< "$argv"
+}
+
+# _pid_under <pid> <space-separated pids> — true when <pid> descends from one of them.
+_pid_under() {
+  local p="$1" set=" $2 " i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16; do
+    p=$(awk '/^PPid:/ { print $2 }' "/proc/$p/status" 2>/dev/null)
+    [ -n "$p" ] && [ "$p" -gt 1 ] 2>/dev/null || return 1
+    case "$set" in *" $p "*) return 0 ;; esac
+  done
+  return 1
+}
+
 # Locate a live process whose ENVIRONMENT carries the manager identity marker
 # (AUTOCODER_MANAGER=<session>). The marker lives in the environment, not
 # argv, so agent TUIs rewriting their titles/command lines cannot shed it and
@@ -62,28 +91,11 @@ process_start_time() {
 # tiebreak, so a scan mid-build never records a transient child pid as the
 # manager identity. (darwin keeps first-match: ps -E only shows our own
 # processes and the ordering caveat is documented best-effort there.)
-# pid_is_agent_daemon <pid> — true when the process is a long-running agent daemon
-# (the Codex app-server, `--managed-daemon`) rather than an agent in a pane (#534).
-# A daemon started from the manager pane inherits AUTOCODER_MANAGER and outlives the
-# manager, so it must never be taken for one.
-pid_is_agent_daemon() {
-  local args=""
-  if [ -r "/proc/$1/cmdline" ]; then
-    args=$(tr '\0' ' ' 2>/dev/null < "/proc/$1/cmdline")
-  else
-    args=$(ps -o args= -p "$1" 2>/dev/null)
-  fi
-  case " $args " in
-    *" app-server "*|*" --managed-daemon "*|*" --managed-daemon="*) return 0 ;;
-  esac
-  return 1
-}
-
 manager_pid_by_marker() {
   local session="$1"
   local marker="AUTOCODER_MANAGER=$session"
   if [ -d /proc/self ]; then
-    local dir pid candidates=""
+    local dir pid candidates="" daemons=""
     for dir in /proc/[0-9]*; do
       pid="${dir#/proc/}"
       [ "$pid" = "$$" ] && continue
@@ -92,10 +104,17 @@ manager_pid_by_marker() {
       # redirection so a process vanishing mid-scan stays silent.
       [ -r "$dir/environ" ] || continue
       if tr '\0' '\n' 2>/dev/null < "$dir/environ" | grep -Fxq "$marker"; then
-        pid_is_agent_daemon "$pid" && continue   # inherited the marker; never the manager (#534)
+        # An agent daemon inherited the marker (#534): neither it nor anything it
+        # runs is the manager, even when no real manager is left to outrank them.
+        if pid_is_agent_daemon "$pid"; then daemons="$daemons $pid"; continue; fi
         candidates="$candidates $pid"
       fi
     done
+    if [ -n "$daemons" ]; then
+      local kept=""
+      for pid in $candidates; do _pid_under "$pid" "$daemons" || kept="$kept $pid"; done
+      candidates="$kept"
+    fi
     candidates="${candidates# }"
     [ -n "$candidates" ] || return 1
     local best="" best_start="" ppid start
@@ -119,15 +138,19 @@ manager_pid_by_marker() {
   fi
   local snapshot pid
   snapshot=$(ps -axwwE -o pid= -o command= 2>/dev/null) || return 1
-  pid=$(printf '%s\n' "$snapshot" | awk -v marker="$marker" '
+  local cand
+  for cand in $(printf '%s\n' "$snapshot" | awk -v marker="$marker" '
     {
       i = index($0, marker)
       if (i) {
         c = substr($0, i + length(marker), 1)
-        if (c == "" || c == " ") { print $1; exit }
+        if (c == "" || c == " ") print $1
       }
-    }')
-  [ -n "$pid" ] || return 1
+    }'); do
+    pid_is_agent_daemon "$cand" && continue   # #534
+    pid="$cand"; break
+  done
+  [ -n "${pid:-}" ] || return 1
   printf '%s\n' "$pid"
 }
 

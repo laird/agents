@@ -140,7 +140,8 @@ agent_ancestor_pid() {
     [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || break
     comm=$(ps -o comm= -p "$pid" 2>/dev/null | sed 's/^ *//; s/ *$//')
     case "${comm##*/}" in
-      claude|codex|gemini|droid|pi|grok|node|claude-*) echo "$pid"; return 0 ;;
+      claude|codex|gemini|droid|pi|grok|node|claude-*)
+        pid_is_agent_daemon "$pid" || { echo "$pid"; return 0; } ;;   # a shared daemon is nobody's agent (#534)
     esac
     pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
   done
