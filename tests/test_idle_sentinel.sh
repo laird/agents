@@ -905,6 +905,20 @@ grep -q "STANDING drop #42" "$P/.autocoder/sentinel.log" \
   && ok "the freed issue re-armed the banked wake predicate" \
   || bad "after drop: last_tick_result=$(state_get_t "$P" last_tick_result), wanted wake-failed:banked"
 
+# 8k. A landing kept open by keepOpenOnLandLabels (#532) waits on a person: it is
+#     not banked work, so it does not wake the swarm.
+P=$(new_project keep github)
+printf '{"issueSource":"github","keepOpenOnLandLabels":["needs-azure"]}\n' > "$P/.autocoder.json"
+GH_FIXTURES="$TMP/ghfix-$(basename "$P")"
+mkdir -p "$GH_FIXTURES"
+echo '[{"number":43,"title":"t","body":"b","state":"OPEN","labels":[{"name":"awaiting-integration"},{"name":"needs-azure"}],"comments":[]}]' \
+  > "$GH_FIXTURES/awaiting.json"
+seed_state "$P" "{\"version\":1,\"last_duty_wake_at\":\"$NOW_ISO\"}"
+run_sentinel "$GHFIX_BIN:$BASEPATH" GH_FIXTURES="$GH_FIXTURES" -- --once --project "$P" >/dev/null 2>&1
+[ "$(state_get_t "$P" last_tick_result)" = "quiescent" ] \
+  && ok "a kept-open landing is not banked work" \
+  || bad "kept-open landing woke the swarm: last_tick_result=$(state_get_t "$P" last_tick_result), wanted quiescent"
+
 # ═════════════════════════════════════════════════════════════════════════════
 # 10. Contended-lock escalation (#17/#30): while the tick lock is HELD, skips
 #     self-escalate (notify + stalled:lock-held) instead of reading green; a

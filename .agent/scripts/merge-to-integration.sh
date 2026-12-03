@@ -317,6 +317,8 @@ source "${_MTI_DIR}/worktree-deps-fns.sh"
 source "${_MTI_DIR}/merge-worktree-fns.sh"   # #144: prune worktrees left by dead jobs
 # shellcheck source=test-cmd-fns.sh
 source "${_MTI_DIR}/test-cmd-fns.sh"
+# shellcheck source=keep-open-fns.sh
+source "${_MTI_DIR}/keep-open-fns.sh"        # #532: keepOpenOnLandLabels
 # shellcheck source=gate-cache-fns.sh
 source "${_MTI_DIR}/gate-cache-fns.sh"
 # Merge-attempt events (#184). Optional: a partial script tree loses the record, not the merge.
@@ -869,6 +871,20 @@ ${summary}${basis_note}
           fi ;;
       esac
     fi
+    return 0
+  fi
+  # A pending second half (#532): post the landing and park; a person closes it.
+  local keep
+  if keep=$(keep_open_labels_on "$ISSUE_NUM" "${CALLER_DIR:-.}"); then
+    MERGE_OUTCOME=parked
+    _park "⏳ **Landed on \`${INTEGRATION_BRANCH}\` as \`${landed}\`, not closed.** $(keep_open_note "$keep")
+
+${summary}
+
+Labelled \`awaiting-integration\` so no worker claims landed work; the sentinels leave it open.
+
+🤖 Auto-merge (publish basis: ${PUBLISH_BASIS})"
+    echo "⏳ Issue #${ISSUE_NUM} landed and kept open (${keep}); parked under awaiting-integration."
     return 0
   fi
   case "$PUBLISH_BASIS" in

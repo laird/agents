@@ -1830,10 +1830,17 @@ class Cycle:
         self._set_status([m], "landed", landed[:10])
         self.landed_total.append(m["issue"])
         self.timing("change", "--issue", m["issue"], "--event", "landed", "--batch", train.replace("/", "-"), *(["--sha", landed] if landed_is_this else []))
+        # A member labelled with a `keepOpenOnLandLabels` entry has a second half after the landing (#532): the
+        # landing comment is posted, the issue is parked under `awaiting-integration` (out of the queue; the
+        # sentinels leave it alone) and a person closes it when that half is done.
+        hold = T.kept_open_by(c, m["issue"])
         self.say.say(m["issue"], f"landed on `{c.integration}` as `{landed[:10]}` in **{train}** (the tested tree is the published tree; landing proof: {proof}). Branch `{m['branch']}` @ `{m['tip'][:10]}` merged"
-                     + (f"; origin/{m['branch']} kept at `{cur[:10]}` (moved after the plan, not in the train: re-bank it if it adds work)." if kept else " and deleted."), close=True)
+                     + (f"; origin/{m['branch']} kept at `{cur[:10]}` (moved after the plan, not in the train: re-bank it if it adds work)." if kept else " and deleted.")
+                     + (f" Kept open: {', '.join(f'`{lb}`' for lb in hold)}; close it when that half is done." if hold else ""), close=not hold)
+        if hold:
+            self._park_kept_open(m["issue"])
         try:
-            T.reopen_if_newer_ready(c, m["issue"], m["branch"], landed, who=self.rc.swarm)   # the train's prefix, so the queue never reads it as a READY
+            T.reopen_if_newer_ready(c, m["issue"], m["branch"], landed, who=self.rc.swarm, kept_open=bool(hold))   # the train's prefix, so the queue never reads it as a READY
         except RuntimeError as e:
             self.log(f"could not check #{m['issue']} for a newer READY ({e}); reopen it by hand if its newest READY names another branch")
         # A dependency-bot tracking issue (train_depbot): its PR is closed naming the landed sha BEFORE the branch goes, so
@@ -1843,6 +1850,14 @@ class Cycle:
             D.close_landed_pr(c, self.depbot, m["issue"], landed, m["branch"], train=train, log=self.log)
         if cur and not kept:
             T.git(c.repo, "push", "-q", c.remote, "--delete", m["branch"], f"--force-with-lease=refs/heads/{m['branch']}:{cur}")
+
+    def _park_kept_open(self, issue):
+        """Landed but kept open (#532): out of the queue (no ready labels, no claim label) and parked under
+        `awaiting-integration`, so no worker claims landed work. A refused label write is logged, never fatal."""
+        for args in [("--add-label", "awaiting-integration")] + [("--remove-label", lb) for lb in [*self.cfg.ready_labels, "working", "merging"]]:
+            r = T.tracker(self.cfg, "issue_update", str(issue), *args, check=False)
+            if r.returncode != 0 and args[0] == "--add-label":
+                self.log(f"could not park kept-open #{issue} under awaiting-integration; label it by hand so no worker claims it")
 
     def _return_to_owner(self, m, why, cause, log_path, drop=True):
         self._set_status([m], "returned", why[:200])

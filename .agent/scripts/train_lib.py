@@ -129,6 +129,9 @@ class Config:
     regenerated_advice: str = ""    # appended to a regenerate-only item's note and comment (the project's remedy)
     gate_dirs: list = field(default_factory=list)   # where live gates leave `autocoder-merge-*.pid` (default: the launcher's tmp root and the temp dir)
     depbot: dict = None                             # the dependency-bot pass (train_depbot.py reads it): None = no object = off
+    # `.autocoder.json` top-level `keepOpenOnLandLabels` (#532): a member carrying any of these labels is landed but not
+    # closed, because a second half (an environment apply, an approval) happens after the landing. Empty = always close.
+    keep_open_labels: list = field(default_factory=list)
 
     @property
     def ref(self):
@@ -259,6 +262,29 @@ def _gate_dirs(env_value, raw, env) -> list:
     return default_gate_dirs(env)
 
 
+def _keep_open_labels(value, path) -> list:
+    """`keepOpenOnLandLabels` (#532, top level of `.autocoder.json`): absent is an empty list."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or not all(isinstance(x, str) and x for x in value):
+        raise SystemExit(f"merge-train: keepOpenOnLandLabels in {path} must be a list of label names, got {value!r}")
+    return list(value)
+
+
+def kept_open_by(cfg: Config, issue) -> list:
+    """The `keepOpenOnLandLabels` that <issue> carries (#532): a landing posts its comment and parks the issue
+    instead of closing it. No list configured costs no tracker read; an unreadable issue keeps none."""
+    if not cfg.keep_open_labels:
+        return []
+    r = tracker(cfg, "issue_get", str(issue), check=False)
+    try:
+        data = json.loads(r.stdout) if r.returncode == 0 else {}
+    except ValueError:
+        data = {}
+    names = {l.get("name") if isinstance(l, dict) else l for l in (data.get("labels") or [])} if isinstance(data, dict) else set()
+    return [lb for lb in cfg.keep_open_labels if lb in names]
+
+
 def load_config(repo, config_file=None, env=None) -> Config:
     """`.autocoder.json` of the main worktree, key `train`; environment overrides win.
 
@@ -266,15 +292,16 @@ def load_config(repo, config_file=None, env=None) -> Config:
     staleDays, classifyLimit, integration, remote, stateDir, overridesFile, launchedFile, scratch,
     seedDirs, seedMarker, regeneratedMergeDrivers, regeneratedAdvice, gateDirs, hooks{preflight, prepareScratch, mergeFault, regenerate, attribute, landed, redBase},
     depbot{enabled, authors, labels, priority, everySeconds, titlePrefix, limit} (train_depbot.py);
-    `enqueue` is enqueue.sh's (see there).
+    `enqueue` is enqueue.sh's (see there). One top-level key is read too: keepOpenOnLandLabels (#532).
     """
     env = os.environ if env is None else env
     repo = Path(repo).resolve()
     path = Path(config_file) if config_file else _main_worktree(repo) / ".autocoder.json"
-    raw = {}
+    raw, top = {}, {}
     if path.is_file():
         try:
-            raw = (json.loads(path.read_text()) or {}).get("train") or {}
+            top = json.loads(path.read_text()) or {}
+            raw = top.get("train") or {}
         except (OSError, ValueError) as e:
             raise SystemExit(f"merge-train: cannot read the train config in {path}: {e}")
     remote = env.get("AUTOCODER_TRAIN_REMOTE") or raw.get("remote") or "origin"
@@ -314,6 +341,7 @@ def load_config(repo, config_file=None, env=None) -> Config:
         regenerated_advice=str(raw.get("regeneratedAdvice") or ""),
         gate_dirs=_gate_dirs(env.get("AUTOCODER_TRAIN_GATE_DIRS"), raw.get("gateDirs"), env),
         depbot=dict(raw["depbot"]) if isinstance(raw.get("depbot"), dict) else None,
+        keep_open_labels=_keep_open_labels(top.get("keepOpenOnLandLabels") if isinstance(top, dict) else None, path),
     )
     if cfg.size < 1:
         raise SystemExit(f"merge-train: train size must be a positive integer, got {cfg.size}")
@@ -2508,15 +2536,18 @@ def newer_ready(cfg: Config, issue, member_branch, landed, launched=None):
     return {"branch": branch, "tip": tip, "createdAt": picked["createdAt"] or ""}
 
 
-def reopen_if_newer_ready(cfg: Config, issue, member_branch, landed, launched=None, who="merge-train"):
-    """Mechanically reopen <issue> (state open, ready labels back) when newer_ready() finds one; True when reopened."""
+def reopen_if_newer_ready(cfg: Config, issue, member_branch, landed, launched=None, who="merge-train", kept_open=False):
+    """Mechanically reopen <issue> (state open, ready labels back) when newer_ready() finds one; True when reopened.
+    A kept-open issue (#532) is still open: only its ready labels come back, so the unlanded READY is queued."""
     n = newer_ready(cfg, issue, member_branch, landed, launched)
     if not n:
         return False
-    tracker(cfg, "issue_update", str(issue), "--status", "open")
+    if not kept_open:
+        tracker(cfg, "issue_update", str(issue), "--status", "open")
     for lb in cfg.ready_labels:
         tracker(cfg, "issue_update", str(issue), "--add-label", lb)
+    was = "stayed open" if kept_open else "closed"
     tracker(cfg, "issue_comment", str(issue), "--body",
-            f"{who}: reopened. This issue closed when `{member_branch}` landed as `{landed[:10]}`, but its newest READY "
+            f"{who}: {'re-queued' if kept_open else 'reopened'}. This issue {was} when `{member_branch}` landed as `{landed[:10]}`, but its newest READY "
             f"names `{n['branch']}` @ `{n['tip'][:10]}`, which that landing does not carry; it rejoins the queue at that tip.")
     return True

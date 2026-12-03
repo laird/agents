@@ -146,6 +146,8 @@ source "$SCRIPT_DIR/mux-send-lib.sh"
 # registry, shared with reboot-recover.sh (#275).
 # shellcheck source=reboot-lib.sh
 source "$SCRIPT_DIR/reboot-lib.sh"
+# shellcheck source=keep-open-fns.sh
+source "$SCRIPT_DIR/keep-open-fns.sh"   # #532: a kept-open landing is not banked work
 # Host line and the linger hint. The sentinel's own units stay in this file:
 # they run the version-independent shim, which scheduler-ensure.sh's fixed argv
 # does not.
@@ -427,8 +429,10 @@ json_issue_numbers() {
   # stdin: backend list JSON → space-separated OPEN issue numbers. An issue
   # labelled `merging` is owned by a detached merge job that is still running:
   # not banked work, not a stale claim, not claimable, so no probe counts it.
+  # $1 (optional, newline-separated): labels that also exclude an issue.
   python3 -c '
 import json, sys
+skip = {"merging"} | {x for x in sys.argv[1].splitlines() if x}
 try:
     issues = json.load(sys.stdin)
 except Exception:
@@ -437,9 +441,9 @@ def labels(i):
     return {l.get("name") for l in (i.get("labels") or []) if isinstance(l, dict)}
 nums = [str(i["number"]) for i in issues
         if str(i.get("state", "OPEN")).upper() != "CLOSED"
-        and "merging" not in labels(i)]
+        and not (skip & labels(i))]
 print(" ".join(nums))
-' 2>/dev/null
+' "${1:-}" 2>/dev/null
 }
 
 # Each probe prints its payload and returns 0 (clean) or 1 (probe error).
@@ -452,7 +456,8 @@ probe_claimable() {
 probe_awaiting() {
   local out
   out=$(probe_backend issue_list --state all --label awaiting-integration --limit 100 2>/dev/null) || return 1
-  printf '%s' "$out" | json_issue_numbers || return 1
+  # A landing kept open by `keepOpenOnLandLabels` (#532) waits on a person, not a worker.
+  printf '%s' "$out" | json_issue_numbers "$(keep_open_config_labels "$PROJECT_ROOT")" || return 1
 }
 
 probe_working() {

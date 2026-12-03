@@ -1628,6 +1628,37 @@ def test_a_squash_landing_that_lacks_a_members_work_leaves_that_member_open_and_
     assert str(first["issue"]) == str(issues[1]) and first["state"] in ("queue", "launched")
 
 
+def _labels_of(fx, issue):
+    data = json.loads(T.tracker(fx.rc().cfg, "issue_get", str(issue)).stdout)
+    return {lb["name"] if isinstance(lb, dict) else lb for lb in data.get("labels") or []}
+
+
+def test_a_member_with_a_keep_open_label_is_landed_and_parked_not_closed(fx):
+    """#532: `keepOpenOnLandLabels` names labels whose second half happens after the landing (an environment
+    apply, an approval). Such a member gets the landing comment, leaves the queue (ready label off) and is
+    parked under awaiting-integration; a member without one closes as before."""
+    kept = fx.member(0, labels=("needs-azure",))
+    plain = fx.member(1)
+    cfg = json.loads((fx.work / ".autocoder.json").read_text())
+    (fx.work / ".autocoder.json").write_text(json.dumps({**cfg, "keepOpenOnLandLabels": ["needs-azure", "needs-approval"]}))
+    code, _ = fx.run()
+    assert code == 0 and fx.on_master(0) and fx.on_master(1)
+    assert [fx.state_of(kept), fx.state_of(plain)] == ["OPEN", "CLOSED"]
+    assert "landed on `master`" in fx.comments(kept) and "Kept open: `needs-azure`; close it when that half is done." in fx.comments(kept)
+    labels = _labels_of(fx, kept)
+    assert "awaiting-integration" in labels and "ready-for-review" not in labels and "needs-azure" in labels
+    # its newest READY was landed: the planner does not queue it again
+    assert all(str(it["issue"]) != str(kept) for it in T.plan_queue(fx.rc().cfg))
+
+
+def test_keep_open_on_land_labels_default_to_none_and_must_be_a_list(fx, tmp_path):
+    assert fx.rc().cfg.keep_open_labels == []
+    cfg = json.loads((fx.work / ".autocoder.json").read_text())
+    (fx.work / ".autocoder.json").write_text(json.dumps({**cfg, "keepOpenOnLandLabels": "needs-azure"}))
+    with pytest.raises(SystemExit, match="keepOpenOnLandLabels"):
+        fx.rc()
+
+
 def test_the_landed_hook_runs_once_after_a_landing_with_the_landing_in_its_environment(fx):
     issues = fx.members(2)
     base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()

@@ -221,6 +221,18 @@ python3 "$ISSUES_PY" update "$ISSUE" --add-label merging
 OUT=$(run_own true)
 [ "$(issue_body | grep -c "already closed, probably by a closing keyword")" -eq 1 ] && [ "$(issue_labels)" = "bug" ] && ok "closed mid-run: rerun posts no second summary" || bad "rerun after mid-run close: $(issue_labels) $(issue_body)"
 
+# ── 8k. keepOpenOnLandLabels (#532): a pending second half parks the issue, never closes it ──
+setup
+printf '{"issueSource":"file","issueDir":"%s","keepOpenOnLandLabels":["needs-azure","needs-approval"]}\n' "$TMP/issues" > "$TMP/worker/.autocoder.json"
+echo .autocoder.json >> "$TMP/worker/.git/info/exclude"
+python3 "$ISSUES_PY" update "$ISSUE" --add-label needs-azure
+OUT=$(run_own true); RC=$?
+[ "$RC" -eq 0 ] && ok "kept open: merge exits 0" || bad "kept open rc=$RC: $OUT"
+git --git-dir="$TMP/origin.git" cat-file -e master:src/app.sh && ok "kept open: the work landed" || bad "kept open: nothing landed"
+[ "$(issue_state)" = OPEN ] && [ "$(issue_labels)" = "awaiting-integration bug needs-azure" ] && ok "kept open: open, parked under awaiting-integration, merging gone" || bad "kept open state: $(issue_state) $(issue_bucket) $(issue_labels)"
+issue_body | grep -q 'Kept open: `needs-azure` (`keepOpenOnLandLabels`); close it when that half is done.' && issue_body | grep -q "SUMMARY-MARKER-${ISSUE}" && ok "kept open: the landing comment names the label and carries the summary" || bad "kept open comment: $(issue_body)"
+issue_body | grep -q "Issue Resolved" && bad "kept open: a resolution comment was posted" || ok "kept open: no resolution comment"
+
 # ── 9. conflict: bounced under --own-issue (#207), untouched without ────────
 setup
 (cd "$TMP/sibling" && mkdir -p src && echo sibling > src/app.sh && git add -A && git commit -q -m clash && git push -q origin master)

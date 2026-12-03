@@ -101,6 +101,8 @@ cd "$REPO" || exit 1
 source "${_MS_DIR}/issue-fns.sh"
 # shellcheck source=test-cmd-fns.sh
 source "${_MS_DIR}/test-cmd-fns.sh"
+# shellcheck source=keep-open-fns.sh
+source "${_MS_DIR}/keep-open-fns.sh"   # #532: keepOpenOnLandLabels
 
 [ -z "$TEST_CMD" ] && TEST_CMD=$(resolve_test_cmd "$REPO")
 if [ -z "$TEST_CMD" ]; then
@@ -498,13 +500,15 @@ $(cat "$BISECT_LOG")
 # Close issue $1 whose push $2 is on origin/<integration>, when the sentinel has green proof
 # that contains it and verify-shipped.sh agrees; otherwise park it under
 # `awaiting-integration` (a later green tick closes it). A push this sentinel reverted is
-# left alone: its issue was told how to re-land.
+# left alone: its issue was told how to re-land. An issue carrying a `keepOpenOnLandLabels`
+# entry (#532) is only ever parked: its second half is still pending, and a person closes it.
 close_or_park() {
-  local num="$1" sha="$2" green="${3:-$last_green}" ship_branch
+  local num="$1" sha="$2" green="${3:-$last_green}" ship_branch keep=""
   if [ -n "$green" ] && push_was_reverted "$sha" "$green"; then
     return 0
   fi
-  if [ -n "$green" ] && is_ancestor "$sha" "$green" && "${_MS_DIR}/verify-shipped.sh" "$sha" >/dev/null 2>&1; then
+  keep=$(keep_open_labels_on "$num") || keep=""
+  if [ -z "$keep" ] && [ -n "$green" ] && is_ancestor "$sha" "$green" && "${_MS_DIR}/verify-shipped.sh" "$sha" >/dev/null 2>&1; then
     if issue_close "$num" --comment "✅ **Issue Resolved**
 
 Landed as \`${sha}\`; \`${INTEGRATION}\` green at \`${green}\`.
@@ -524,6 +528,15 @@ Landed as \`${sha}\`; \`${INTEGRATION}\` green at \`${green}\`.
   # Parking landed work is not a release (#190): no `released` event.
   AUTOCODER_EVENT_NO_RELEASE=1 issue_update "$num" --remove-label working >/dev/null 2>&1 || true
   issue_update "$num" --add-label awaiting-integration >/dev/null 2>&1 || true
+  if [ -n "$keep" ]; then
+    issue_comment "$num" --body "⏳ **Landed on \`${INTEGRATION}\` as \`${sha}\`, not closed.** $(keep_open_note "$keep")
+
+Labelled \`awaiting-integration\` so no worker claims landed work; the sentinel leaves it open.
+
+🤖 main-sentinel.sh" >/dev/null 2>&1 || true
+    echo "⏳ issue #${num}: landed as ${sha:0:7}, kept open (${keep})"
+    return 0
+  fi
   issue_comment "$num" --body "⏳ **Fix complete, not yet shipped — leaving this issue OPEN**
 
 The work is merged to \`${INTEGRATION}\` as \`${sha}\`. It has **not** reached \`${ship_branch}\` with a green \`${INTEGRATION}\` behind it, so closing would assert something false.

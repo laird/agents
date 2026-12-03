@@ -240,6 +240,21 @@ human_push f54 "unrelated" >/dev/null
 CLAUDE_CODE_SHIP_BRANCH=release sentinel >/dev/null
 check "#53 closes on the next green tick once the ship branch has it" '[ -f "$ISSUES/closed/053.md" ] && grep -q "Landed as \`$S53\`" "$ISSUES/closed/053.md"'
 
+echo "── 8k. a kept-open landing (keepOpenOnLandLabels, #532) is parked, never closed ──"
+fixture keep
+printf '{"issueSource":"file","issueDir":"%s","keepOpenOnLandLabels":["needs-azure"]}\n' "$ISSUES" > "$REPO/.autocoder.json"
+echo .autocoder.json >> "$REPO/.git/info/exclude"
+sentinel >/dev/null
+make_issue 60 "awaiting-integration, needs-azure"; make_issue 61 "merging, needs-azure"; make_issue 62 awaiting-integration
+S60=$(land 60 f60); S61=$(land 61 f61); S62=$(land 62 f62)
+OUT=$(sentinel 2>&1); RC=$?
+check "setup: the tick is green" '[ "$RC" -eq 0 ] && [ "$(origin_sha main-green)" = "$(origin_sha main)" ]'
+check "#60 (parked, needs-azure): stays open and parked, no resolution comment" '[ -f "$ISSUES/open/060.md" ] && grep -q "awaiting-integration" "$ISSUES/open/060.md" && ! grep -q "Issue Resolved" "$ISSUES/open/060.md"'
+check "#61 (merging with no job, needs-azure): parked with the kept-open note, not closed" '[ -f "$ISSUES/open/061.md" ] && grep -q "awaiting-integration" "$ISSUES/open/061.md" && ! grep -q "merging" "$ISSUES/open/061.md" && grep -q "Kept open: \`needs-azure\`" "$ISSUES/open/061.md"'
+check "#62 (no keep-open label): closed as before" '[ -f "$ISSUES/closed/062.md" ] && grep -q "Landed as \`$S62\`" "$ISSUES/closed/062.md"'
+sentinel >/dev/null
+check "a second green tick leaves #60 and #61 open with one kept-open note each" '[ -f "$ISSUES/open/060.md" ] && [ -f "$ISSUES/open/061.md" ] && [ "$(grep -c "Kept open:" "$ISSUES/open/061.md")" -eq 1 ]'
+
 echo "── 9. hand-offs whose merge job died ──"
 fixture handoff
 sentinel >/dev/null
