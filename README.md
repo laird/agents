@@ -286,7 +286,7 @@ cargo install --git https://github.com/laird/agents-ui agents-tui
 agents-tui --headless        # then open http://127.0.0.1:7878/village
 ```
 
-**2a. An autocoder or modernize swarm needs nothing more.** Swarms under tmux or herdr are found automatically. The manager runs in `<repo>` and worker N in `<repo>-wt-<N>`, each worker's issue comes from its `feature/issue-<N>` branch, and that is how `start-parallel` lays them out already.
+**2a. An autocoder or modernize swarm needs nothing more.** Swarms under tmux or herdr are found automatically. The village takes the agent in `<repo>` as the manager and the one in `<repo>-wt-<N>` as worker N, which is the directory layout `start-parallel` already makes, and reads each worker's issue from the `feature/issue-<N>` branch `/fix` checks out.
 
 **2b. Any other agents or application: write an adapter.** An adapter is any program that prints a JSON report of what is running, in the neutral `agents-village/v1` shape. Only `project` is required:
 
