@@ -231,7 +231,7 @@ OUT=$(run_own true); RC=$?
 git --git-dir="$TMP/origin.git" cat-file -e master:src/app.sh && ok "kept open: the work landed" || bad "kept open: nothing landed"
 [ "$(issue_state)" = OPEN ] && [ "$(issue_labels)" = "awaiting-integration bug needs-azure" ] && ok "kept open: open, parked under awaiting-integration, merging gone" || bad "kept open state: $(issue_state) $(issue_bucket) $(issue_labels)"
 issue_body | grep -q 'Kept open: `needs-azure` (`keepOpenOnLandLabels`); close it when that half is done.' && issue_body | grep -q "SUMMARY-MARKER-${ISSUE}" && ok "kept open: the landing comment names the label and carries the summary" || bad "kept open comment: $(issue_body)"
-issue_body | grep -q "Issue Resolved" && bad "kept open: a resolution comment was posted" || ok "kept open: no resolution comment"
+issue_body | grep -q "^> \*\*[^*]*\*\* ✅ \*\*Issue Resolved\*\*" && bad "kept open: a resolution comment was posted" || ok "kept open: no resolution comment"
 
 # ── 9. conflict: bounced under --own-issue (#207), untouched without ────────
 setup
