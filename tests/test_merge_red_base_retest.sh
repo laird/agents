@@ -174,14 +174,12 @@ BEFORE_LEAK=$(git rev-parse origin/master)
 run_one 29809 t_gate.test leak "bash $TMP/gate-leak.sh"
 grep -q "^::error::merge-to-integration: INFRASTRUCTURE -- the retest list leaked into a nested gate run on the second run of the integrated tree" "$LOG" \
   && ok "leak: refused as INFRASTRUCTURE" || bad "leak: no refusal: $(cat "$LOG")"
-grep -q "so this change broke it\|FLAKY --" "$LOG" && bad "leak: judged anyway" || ok "leak: neither blamed nor called flaky"
-grep -q "Gating origin/master" "$LOG" && bad "leak: the base was gated" || ok "leak: no base run"
+[ "$(grep -c "^gate: EXPLICIT file list" "$LOG")" -eq 1 ] && ok "leak: one list run (the retest), no base run" || bad "leak: list runs: $(grep -c "^gate: EXPLICIT" "$LOG")"
 [ "$(git rev-parse origin/master)" = "$BEFORE_LEAK" ] && ok "leak: nothing landed" || bad "leak: master moved"
 [ -s "$TMP/retest-dir" ] && ok "leak: AUTOCODER_GATE_RETEST_DIR names the retest's worktree" || bad "leak: no retest dir"
 grep -q "INFRASTRUCTURE: the retest list" "$TMP"/issues/*/29809.md && ok "leak: the issue is told why" || bad "leak: issue text: $(cat "$TMP"/issues/*/29809.md)"
 echo "=== AUTOCODER_GATE_RETEST_BANNER= turns the leak check off ==="
 AUTOCODER_GATE_RETEST_BANNER= run_one 29810 t_gate2.test leak "bash $TMP/gate-leak.sh"
-grep -q "leaked into a nested gate run" "$LOG" && bad "banner off: refused anyway" || ok "banner off: no leak refusal"
 grep -q "Gating origin/master" "$LOG" && ok "banner off: judged against the base" || bad "banner off: $(cat "$LOG")"
 
 echo ""

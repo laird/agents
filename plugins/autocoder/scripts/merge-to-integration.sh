@@ -1418,13 +1418,15 @@ _retest_clear() { unset AUTOCODER_GATE_RETEST_FILES AUTOCODER_GATE_RETEST_DIR; }
 # gate command's own banner once, and again where a nested gate run (a test of the gate
 # command) inherited it and quoted it into an assertion. Such a run says nothing about the
 # tree. Prints the count (rc 0), or nothing (rc 1). Plain pass lines are not counted, so a
-# passing test that prints the name is not a leak. AUTOCODER_GATE_RETEST_BANNER (extended
+# passing test that prints the name is not a leak, and by default neither is an assignment
+# (`AUTOCODER_GATE_RETEST_FILES=...`, as a merge log a failing test dumps would quote). AUTOCODER_GATE_RETEST_BANNER (extended
 # regex) is the line the gate prints when it honours the list; empty turns the check off.
 GATE_PASS_LINE='^[[:space:]]*(\|[[:space:]]*)?((PASS|ok)([[:space:]:]|$)|✓|✔)'
 _gate_retest_leak() {  # <offset>
-  local pat="${AUTOCODER_GATE_RETEST_BANNER-AUTOCODER_GATE_RETEST_FILES}" n
+  local pat="${AUTOCODER_GATE_RETEST_BANNER-AUTOCODER_GATE_RETEST_FILES([^=A-Za-z0-9_]|$)}" n rc
   [ -n "$pat" ] || return 1
-  n=$(_gate_slice "$1" | grep -avE "$GATE_PASS_LINE" | grep -acE -- "$pat")
+  n=$(_gate_slice "$1" | grep -avE "$GATE_PASS_LINE" | grep -acE -- "$pat"); rc=$?
+  [ "$rc" -le 1 ] || echo "⚠️  AUTOCODER_GATE_RETEST_BANNER is not a valid extended regex ('${pat}'); the retest leak check (#530) did not run" >&2
   [ "${n:-0}" -gt 1 ] && printf '%s\n' "$n"
 }
 # A run the leak contaminated reached no verdict on <where> (tree <tree>): refused in the shape
@@ -1522,6 +1524,8 @@ _gate_integrated_tree() {
     PUBLISH_BASIS=tested
     SCOPED_DOCS_TREE=""
     if [ -n "$scope" ] && _gate_retest_leak "$at" >/dev/null; then
+      gate_cache_forget "$tree" "$TEST_CMD"   # the list-keyed pass is not a verdict
+      [ "$after" = "$tree" ] || gate_cache_forget "$after" "$TEST_CMD"
       _retest_clear
       echo "🧪 Re-gate: full — the scoped re-gate of tree ${tree:0:8} passed with the retest list leaked into a nested gate run (#530); running the full gate"
       _gate_integrated_tree
