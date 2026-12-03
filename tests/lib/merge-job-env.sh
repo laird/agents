@@ -12,7 +12,7 @@
 # held-lease flag would let a nested publisher skip the lease it should take.
 #
 # A test that needs one of these sets it itself after sourcing the prelude.
-unset AUTOCODER_GATE_RETEST_FILES \
+unset AUTOCODER_GATE_RETEST_FILES AUTOCODER_GATE_RETEST_DIR \
       AUTOCODER_LANDING_REPO AUTOCODER_LANDING_BATCH AUTOCODER_LANDING_MEMBERS \
       AUTOCODER_STAGE_TIMINGS_FILE AUTOCODER_SCRIPTS_DIR AUTOCODER_MERGE_ATTEMPT \
       AUTOCODER_LANDING_LEASE_HELD

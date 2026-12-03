@@ -13,7 +13,9 @@
 # A hermetic gate runs `env -i` with PATH = the declared dirs + /usr/bin:/bin, a fresh
 # temporary HOME (XDG_* under it, removed afterwards), LANG=C.UTF-8, and only the declared
 # variables. PATH, HOME, XDG_* and LANG are always ours: a declared name cannot override them.
-# AUTOCODER_GATE_RETEST_FILES, when set, always crosses (#298).
+# AUTOCODER_GATE_RETEST_FILES and AUTOCODER_GATE_RETEST_DIR, when set, always cross (#298,
+# #530). The gate command honours the list only in that directory and must unset both before
+# it starts tests, or a test that runs the gate command inherits them (#530).
 #
 # The mode is a property of the TREE being gated: the config is read from the
 # .autocoder.json committed in that tree, never from the working directory, so the gate
@@ -92,6 +94,7 @@ gate_env_run() {
     done
     # The files a red-base re-run is told to re-run (#298) always cross.
     [ -n "${AUTOCODER_GATE_RETEST_FILES:-}" ] && args+=(AUTOCODER_GATE_RETEST_FILES="$AUTOCODER_GATE_RETEST_FILES")
+    [ -n "${AUTOCODER_GATE_RETEST_DIR:-}" ] && args+=(AUTOCODER_GATE_RETEST_DIR="$AUTOCODER_GATE_RETEST_DIR")
     args+=(PATH="$path" HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share"
            XDG_CACHE_HOME="$home/.cache" XDG_STATE_HOME="$home/.local/state" LANG=C.UTF-8)
     cd "$dir" && env -i "${args[@]}" "$BASH" -c "$cmd"

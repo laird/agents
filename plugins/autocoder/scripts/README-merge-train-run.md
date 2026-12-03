@@ -70,7 +70,13 @@ failure did not reproduce: merge-to-integration.sh refuses with `merge-to-integr
 (nothing lands, nobody is blamed, the gate cache forgets the tree), and the train re-gates the same set once
 (`flakyRegates`, default 1) instead of bisecting it; a second flaky verdict ends the cycle with every member in
 the queue and the report issue naming the files. A flake is filed and fixed, never landed over.
-`AUTOCODER_GATE_FLAKY_RETEST=0` turns the retest off. Why: a one-test timeout under host load once bisected a
+`AUTOCODER_GATE_FLAKY_RETEST=0` turns the retest off.
+The list travels with `AUTOCODER_GATE_RETEST_DIR`, the worktree it is for (#530). A gate command honours the
+list only in that directory and unsets both variables before it starts any test, because a test of the gate
+command runs it in a fixture directory and would otherwise inherit the list. A retest or base run whose output
+names the list on more than one non-pass line (the gate's banner, then a nested run quoting it) reached no
+verdict: it is refused as INFRASTRUCTURE, so nobody is blamed (`AUTOCODER_GATE_RETEST_BANNER` sets that
+line's regex; empty turns the check off). Why: a one-test timeout under host load once bisected a
 seven-member train for an hour and returned a member that had nothing to do with it.
 
 ## The documents fast lane lands between gate passes
