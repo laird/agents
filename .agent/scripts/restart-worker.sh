@@ -27,7 +27,9 @@
 # (.autocoder/swarm/<NAME>.json) supplies the issue backend and the worker's
 # state (#475). Callers that know the swarm (autocoder-ctl restart, quota
 # failover) pass it, so a swarm started under another session name is found.
-# Without it the name is derived as <agent>-<project>.
+# Without it the name is derived as <agent>-<project>, and every other manifest of
+# the project is searched too. A --session with no manifest exits 1; a worktree no
+# searched manifest lists as a worker exits 2.
 #
 # --prompt replaces the agent's usual loop command. Quota failover passes
 # /fix N or /autocoder:fix N so the new agent resumes that issue. The worktree
@@ -141,10 +143,7 @@ WORKER_INFO=$(manifest_find_worker "$WORKTREE" "${_manifests[@]}") || {
   echo "restart-worker.sh: ${PANE_TARGET:+pane $PANE_TARGET in }$WORKTREE is not a worker in the swarm manifest; nothing restarted." >&2
   exit 2
 }
-MANIFEST_PATH="${WORKER_INFO%%|*}"
-WORKER_INFO="${WORKER_INFO#*|}"
-WORKER_NUM="${WORKER_INFO%%|*}"
-WORKER_STATE="${WORKER_INFO#*|}"
+{ IFS= read -r WORKER_NUM; IFS= read -r WORKER_STATE; IFS= read -r MANIFEST_PATH; } <<< "$WORKER_INFO"
 ISSUE_SOURCE=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
 ISSUE_DIR_PATH=$(manifest_get "$MANIFEST_PATH" 'm.get("issueDir")')
 ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')

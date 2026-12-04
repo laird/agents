@@ -544,7 +544,8 @@ PY
 }
 
 # manifest_find_worker <worktree> <manifest>... — the first of the given manifests
-# that lists <worktree> as a worker, as `<manifest>|<number>|<state>` (#537). Paths are
+# that lists <worktree> as a worker, as three lines: its number, its state, and the
+# manifest's path (last, so a path holding `|` or spaces survives) (#537). Paths are
 # compared after resolving symlinks, so /tmp and /private/tmp, or a symlinked checkout,
 # still match. A missing or unreadable manifest is skipped. Returns 1 when none lists it.
 manifest_find_worker() {
@@ -562,7 +563,7 @@ for path in sys.argv[2:]:
     for w in workers:
         wt = w.get("worktree") if isinstance(w, dict) else None
         if isinstance(wt, str) and wt and os.path.realpath(wt) == want:
-            print(f"{path}|{w.get('number')}|{w.get('state')}")
+            print(w.get("number")); print(w.get("state")); print(path)
             sys.exit(0)
 sys.exit(1)
 PY

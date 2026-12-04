@@ -94,6 +94,15 @@ restart "$T/proj-wt-1" --mux herdr
 grep -q '^herdr workspace create --cwd '"$T/proj-wt-1" "$T/mux.log" \
   && pass "the worker's workspace is reopened in its worktree" || fail "no workspace create: $CALLS"
 
+# The worker's state is read from the manifest: a paused worker gets no loop command.
+printf '{"workers":[{"number":1,"worktree":"%s","state":"paused"}]}\n' "$T/proj-wt-1" > "$SWARM/claude-proj.json"
+restart "$T/proj-wt-1" --mux herdr
+case "$RC|$OUT" in
+  0\|*"Paused worker relaunched; WORKER_CMD was not sent."*) pass "a paused worker's state is read from the manifest" ;;
+  *) fail "paused worker: exit $RC: $OUT" ;;
+esac
+printf '{"workers":[{"number":1,"worktree":"%s","state":"started"}]}\n' "$T/proj-wt-1" > "$SWARM/claude-proj.json"
+
 # Through a symlink to its worktree, the worker is still found.
 restart "$T/link-wt-1" --mux herdr
 [ "$RC" -eq 0 ] && pass "a symlinked path to a worker's worktree matches" || fail "symlinked worker exit $RC: $OUT"

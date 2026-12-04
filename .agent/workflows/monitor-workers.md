@@ -387,6 +387,8 @@ the worker's screen after a few seconds to confirm it came back up.
 Pass `--session <name>` for a swarm started under its own session name (by hand,
 or not as `<agent>-<project>`): the worker's issue backend and paused state come from
 `.autocoder/swarm/<name>.json`. `autocoder-ctl restart` and quota failover pass it.
+A worktree no swarm manifest lists as a worker is refused (exit 2, "not a worker in the
+swarm manifest; nothing restarted") and no pane is touched (#537).
 
 **herdr:** `worker-health` works unchanged (its memory/stall detection is cwd-based,
 no multiplexer calls), and `restart-worker --worktree <path>` auto-detects herdr
