@@ -14,6 +14,11 @@
 #   restart-worker.sh --worktree <path> [--mux tmux|cmux|herdr] [--agent claude|gemini|codex|droid|grok]
 #                     [--session NAME] [--prompt TEXT] [--pane TARGET]
 #
+# Only a worker listed in a swarm manifest is restarted (#537). For any other
+# worktree it prints "<worktree> is not a worker in the swarm manifest; nothing
+# restarted." and exits 2 before touching a pane, so a manager, a monitoring
+# session or a person's checkout never gets a fix loop it did not ask for.
+#
 # --pane (tmux) names the pane to relaunch in, instead of the first pane in any
 # session whose directory is the worktree. autocoder-ctl resume passes a pane of the
 # swarm's own session, so a person's own pane in the worktree is never taken over.
@@ -102,16 +107,55 @@ source "$SCRIPT_DIR/quota-failover-lib.sh"
 AGENT=$(quota_launch_agent "$AGENT" "$(git rev-parse --show-toplevel 2>/dev/null || pwd)") \
   || { echo "❌ No agent framework found" >&2; exit 1; }
 
+# shellcheck source=issue-source-lib.sh
+source "$SCRIPT_DIR/issue-source-lib.sh"
+# shellcheck source=swarm-manifest-lib.sh
+source "$SCRIPT_DIR/swarm-manifest-lib.sh"
+
+# The project is the worktree's own, not the caller's cwd: its manifests are the
+# ones that can list it.
+PROJECT_ROOT=$(cd "$WORKTREE" && resolve_main_worktree)
+PROJECT_NAME=$(basename "$PROJECT_ROOT")
+SESSION_NAME="${SESSION_OVERRIDE:-${AGENT}-${PROJECT_NAME}}"
+CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+MANIFEST_PATH=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")
+# A swarm the caller named must have a manifest: relaunching without it would
+# drop the swarm's issue backend and ignore a paused slot (#475).
+if [ -n "$SESSION_OVERRIDE" ] && [ ! -f "$MANIFEST_PATH" ]; then
+  echo "❌ No swarm manifest for session '$SESSION_OVERRIDE' ($MANIFEST_PATH)" >&2
+  exit 1
+fi
+
+# Only a worker the swarm manifest lists is restarted (#537). Anything else (a
+# manager, a person's checkout, a monitoring session's worktree) would get a fix
+# loop it never asked for, able to claim issues and create crons there. Look it
+# up before any pane is touched: in the named swarm's manifest, else in the
+# derived one, then in every other manifest of this project.
+_manifests=("$MANIFEST_PATH")
+if [ -z "$SESSION_OVERRIDE" ]; then
+  for _m in "$PROJECT_ROOT/$SWARM_STATE_DIR"/*.json; do
+    [ -f "$_m" ] && [ "$_m" != "$MANIFEST_PATH" ] && _manifests+=("$_m")
+  done
+fi
+WORKER_INFO=$(manifest_find_worker "$WORKTREE" "${_manifests[@]}") || {
+  echo "restart-worker.sh: ${PANE_TARGET:+pane $PANE_TARGET in }$WORKTREE is not a worker in the swarm manifest; nothing restarted." >&2
+  exit 2
+}
+MANIFEST_PATH="${WORKER_INFO%%|*}"
+WORKER_INFO="${WORKER_INFO#*|}"
+WORKER_NUM="${WORKER_INFO%%|*}"
+WORKER_STATE="${WORKER_INFO#*|}"
+ISSUE_SOURCE=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
+ISSUE_DIR_PATH=$(manifest_get "$MANIFEST_PATH" 'm.get("issueDir")')
+ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
+export ISSUE_SOURCE ISSUE_DIR_PATH ISSUE_BACKEND
+
 # ── Agent launch config (shared with add-worker.sh) ──────────────────────────
 # shellcheck source=worker-launch-lib.sh
 source "$SCRIPT_DIR/worker-launch-lib.sh"
 
 # Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
 ensure_statusline --quiet
-# shellcheck source=issue-source-lib.sh
-source "$SCRIPT_DIR/issue-source-lib.sh"
-# shellcheck source=swarm-manifest-lib.sh
-source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" || exit 1
 
 # Quota failover passes the resume slash command. A shell-loop agent (pi,
@@ -123,39 +167,6 @@ if [ -n "$PROMPT_OVERRIDE" ]; then
     exit 1
   fi
   WORKER_CMD="$PROMPT_OVERRIDE"
-fi
-
-PROJECT_ROOT=$(resolve_main_worktree)
-PROJECT_NAME=$(basename "$PROJECT_ROOT")
-SESSION_NAME="${SESSION_OVERRIDE:-${AGENT}-${PROJECT_NAME}}"
-CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
-MANIFEST_PATH=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")
-# A swarm the caller named must have a manifest: relaunching without it would
-# drop the swarm's issue backend and ignore a paused slot (#475).
-if [ -n "$SESSION_OVERRIDE" ] && [ ! -f "$MANIFEST_PATH" ]; then
-  echo "❌ No swarm manifest for session '$SESSION_OVERRIDE' ($MANIFEST_PATH)" >&2
-  exit 1
-fi
-WORKER_STATE=""
-WORKER_NUM=""
-if [ -f "$MANIFEST_PATH" ]; then
-  ISSUE_SOURCE=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
-  ISSUE_DIR_PATH=$(manifest_get "$MANIFEST_PATH" 'm.get("issueDir")')
-  ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
-  export ISSUE_SOURCE ISSUE_DIR_PATH ISSUE_BACKEND
-  WORKER_INFO=$(python3 - "$MANIFEST_PATH" "$WORKTREE" <<'PY'
-import json, sys
-path, worktree = sys.argv[1:]
-with open(path, "r", encoding="utf-8") as f:
-    data = json.load(f)
-for worker in data.get("workers", []):
-    if worker.get("worktree") == worktree:
-        print(f"{worker.get('number')}|{worker.get('state')}")
-        break
-PY
-)
-  WORKER_NUM="${WORKER_INFO%%|*}"
-  WORKER_STATE="${WORKER_INFO#*|}"
 fi
 
 echo "♻️  Restarting worker in worktree: $WORKTREE"

@@ -543,6 +543,31 @@ sys.exit(0 if (now - started).total_seconds() > threshold else 1)
 PY
 }
 
+# manifest_find_worker <worktree> <manifest>... — the first of the given manifests
+# that lists <worktree> as a worker, as `<manifest>|<number>|<state>` (#537). Paths are
+# compared after resolving symlinks, so /tmp and /private/tmp, or a symlinked checkout,
+# still match. A missing or unreadable manifest is skipped. Returns 1 when none lists it.
+manifest_find_worker() {
+  local worktree="$1"; shift
+  [ $# -gt 0 ] || return 1
+  python3 - "$worktree" "$@" <<'PY'
+import json, os, sys
+want = os.path.realpath(sys.argv[1])
+for path in sys.argv[2:]:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            workers = json.load(f).get("workers") or []
+    except (OSError, ValueError, AttributeError):
+        continue
+    for w in workers:
+        wt = w.get("worktree") if isinstance(w, dict) else None
+        if isinstance(wt, str) and wt and os.path.realpath(wt) == want:
+            print(f"{path}|{w.get('number')}|{w.get('state')}")
+            sys.exit(0)
+sys.exit(1)
+PY
+}
+
 manifest_worker_json() {
   local number="$1"
   local worktree="$2"

@@ -105,7 +105,9 @@ Runs `restart-worker.sh --worktree <worktree> --mux <mux> --agent <agent>` from
 inside the worktree, with the mux and agent from the manifest. The agent is killed
 and relaunched in the same worktree on the same branch. It picks its issue back up
 through the `working` label. A paused worker is relaunched without its loop command,
-as `restart-worker.sh` does.
+as `restart-worker.sh` does. A worktree no swarm manifest lists as a worker is
+refused: the script exits 2 with "<worktree> is not a worker in the swarm manifest;
+nothing restarted." and touches no pane (#537).
 
 The script's output goes to stderr. Its last line is the result's `output`:
 

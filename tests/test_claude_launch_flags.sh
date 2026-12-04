@@ -34,6 +34,10 @@ chmod +x "$T/bin/"*
 git init -q "$T/proj"
 git -C "$T/proj" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init
 git -C "$T/proj" worktree add -q -b wt-1 "$T/proj-wt-1"
+# restart-worker.sh restarts only a worker its swarm manifest lists (#537).
+mkdir -p "$T/proj/.autocoder/swarm"
+printf '{"workers":[{"number":1,"worktree":"%s","state":"started"}]}\n' "$T/proj-wt-1" \
+  > "$T/proj/.autocoder/swarm/claude-proj.json"
 
 spawn() {  # spawn [VAR=val...]: restart the worker in proj-wt-1, return the herdr calls
   : > "$T/herdr.log"
