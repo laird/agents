@@ -1220,6 +1220,18 @@ def test_a_hook_that_names_nobody_is_logged_and_the_plugins_own_match_decides(fx
     assert not any(g == ("100", "101") for g in gated)
 
 
+def test_a_failing_hooks_output_is_redacted_and_cannot_ping_or_break_the_report(fx, tmp_path, monkeypatch):
+    members = _five(fx)
+    hook = ("cat >/dev/null; echo 'curl -H Authorization: Bearer abcdef1234567890 https://u:pw@host/x GH_TOKEN=ghp_abcdefghijklmnop "
+            "cc @someone see #12 `x`' >&2; exit 2")
+    cyc, logs, reports, returned, gated = _red_cycle(fx, tmp_path, monkeypatch, RED_TWO_OWNERS, hook)
+    cyc.bisect_or_attribute(members)
+    r = reports[0]
+    for leak in ("abcdef1234567890", "u:pw@", "ghp_abcdefghijklmnop", "@someone", "#12", "`x`"):
+        assert leak not in r, leak
+    assert "exited 2" in r and "[redacted]" in r and r.count("`") == 4        # only the two code spans it opens
+
+
 def test_a_hook_that_names_fewer_than_the_plugins_match_is_believed_and_the_rest_are_named(fx, tmp_path, monkeypatch):
     members = _five(fx)
     cyc, logs, reports, returned, gated = _red_cycle(fx, tmp_path, monkeypatch, RED_TWO_OWNERS, "cat >/dev/null; echo 100")
