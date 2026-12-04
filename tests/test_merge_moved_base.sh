@@ -34,6 +34,7 @@ git config user.email t@example.com; git config user.name T
 git remote add origin "$TMP/origin.git"
 # master-green exists, so a red base may land (parked) rather than be refused.
 echo base > README.md; echo good > t_broken.test; echo good > t_ok.test
+echo notes > GATE-NOTES.md   # a documents-shaped file a gate command may name (the gate-command-path case below)
 git add -A; git commit -q -m init; git branch -M master; git push -q origin master master:master-green
 git clone -q "$TMP/origin.git" "$TMP/fixer"
 git -C "$TMP/fixer" config user.email f@example.com; git -C "$TMP/fixer" config user.name F
@@ -151,6 +152,31 @@ grep -q "origin/master has since moved to" "$LOG" && bad "docs move: a re-sync r
 grep -q "Gating origin/master (${RED:0:8}," "$LOG" && ok "docs move: the base gated alone is the tree's own base ${RED:0:8}" || bad "docs move base line: $(grep -n 'Gating origin' "$LOG")"
 [ "$(git -C "$TMP/fixer" log --oneline -1 origin/master 2>/dev/null | grep -c 'docs: a note')" = 1 ] || git -C "$TMP/fixer" fetch -q origin
 grep -q "so this change broke it" "$LOG" && bad "docs move: the change was blamed" || ok "docs move: the change is not blamed"
+# The classifier's helpers are defined when the red is judged: an undefined one prints
+# "command not found", skips its check and lets the rest of the walk decide.
+grep -qE ': line [0-9]+: [A-Za-z0-9_]+: command not found$' "$LOG" && bad "docs move: a classifier helper was undefined when the red was judged: $(grep -nE ': command not found$' "$LOG")" || ok "docs move: every classifier helper was defined when the red was judged"
+
+echo ""
+
+echo "=== the tip moves mid-gate by a documents-shaped file the gate command names: not documents-only, re-synced and re-gated ==="
+# gate3 lands an edit to GATE-NOTES.md on master mid-gate; the gate command names that file,
+# so it is a path the gate command runs: a code delta for the classifier, whatever its extension.
+cat > "$TMP/gate3.sh" <<G
+if [ -e "$TMP/landgatedoc" ]; then
+  rm -f "$TMP/landgatedoc"
+  ( cd "$TMP/fixer" && git pull -q origin master && echo changed >> GATE-NOTES.md && git add GATE-NOTES.md \\
+      && git commit -q -m "docs: gate notes" && git push -q origin master ) >/dev/null 2>&1
+  git fetch -q origin master
+fi
+exec bash "$TMP/gate.sh"
+G
+RED=$(git rev-parse origin/master)
+touch "$TMP/landgatedoc"
+run_one 37505 src.txt change5 "bash $TMP/gate3.sh GATE-NOTES.md"
+[ "$(attempt 37505)" = "parked red_base=true" ] && ok "gate-path move: the red base is recognised after the re-sync" || bad "gate-path move attempt: $(attempt 37505); log: $(cat "$LOG")"
+grep -q "origin/master has since moved to" "$LOG" && ok "gate-path move: the delta re-synced and re-gated (a path the gate command runs is never documents-only)" || bad "gate-path move: no re-sync for a gate-command path: $(grep -nE 'moved|documents' "$LOG")"
+grep -qE '^ℹ️  origin/master moved from [0-9a-f]+ to [0-9a-f]+ by [0-9]+ documents-only file\(s\) since this tree was built' "$LOG" && bad "gate-path move: a gate-command path was read as documents-only" || ok "gate-path move: not read as documents-only"
+grep -qE ': line [0-9]+: [A-Za-z0-9_]+: command not found$' "$LOG" && bad "gate-path move: a classifier helper was undefined: $(grep -nE ': command not found$' "$LOG")" || ok "gate-path move: every classifier helper was defined"
 
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

@@ -1483,6 +1483,21 @@ _retest_report() {  # <base-offset> <green> <files>
   done
 }
 
+# rc 0 when $1 is a path the gate command runs, or lies under a directory it runs. Defined here,
+# before _resync_docs_only and the gate phase that calls it (#539): defined after
+# _gate_integrated_tree, it was "command not found" when a red was judged under a moved tip,
+# and since the call is `_path_is_gate_cmd "$f" && return 1`, the 127 short-circuited the
+# exemption and a documents-shaped file the gate command runs was read as documents-only.
+_path_is_gate_cmd() {
+  local path="$1" k
+  for k in "${!TEST_CMD_PATHS[@]}"; do
+    if [[ "$path" == "$k" || "$path" == "$k"/* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # (#390) Defined before _gate_integrated_tree: the gate phase reads it to tell a documents-only
 # move of the integration tip from a code delta when it judges a red, and bash binds a function
 # only once execution has passed its definition.
@@ -1764,17 +1779,6 @@ _gate_integrated_tree() {
   PUBLISH_BASIS=red-base
 }
 _gate_integrated_tree
-
-# rc 0 when $1 is a path the gate command runs, or lies under a directory it runs.
-_path_is_gate_cmd() {
-  local path="$1" k
-  for k in "${!TEST_CMD_PATHS[@]}"; do
-    if [[ "$path" == "$k" || "$path" == "$k"/* ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
 
 # Prints why $1 obliges a re-gate whatever this change touched (rc 0), or nothing (rc 1).
 _path_is_global() {
