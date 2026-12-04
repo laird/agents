@@ -88,6 +88,12 @@ INFRA_RE_DEFAULT = r"^::error::[A-Za-z0-9_-]+: INFRASTRUCTURE"
 EMPTY_RE_DEFAULT = (r"^(❌|ℹ️) +Rebasing \S+ \(\w+\) .*(dropped every commit as already upstream|left nothing to land)"
                     r"|^ℹ️ +\S+ \(\w+\) is already on origin/\S+ as patch-equivalent commits .*nothing to land\.$")
 HOOK_NAMED = "named by the project's attribute hook"   # a hook's verdict is believed, never re-tested as a suspect
+
+
+def _one_line(s, limit=200):
+    """A hook's output for a log line: whitespace collapsed, trimmed to `limit` characters."""
+    s = " ".join(str(s).split())
+    return s if len(s) <= limit else s[:limit - 1] + "…"
 NOTHING_LANDED = "landed nothing (regenerate-only or already on the integration branch)"
 RED_BASE_RE = re.compile(r"^merge-to-integration: RED-BASE -- .*$", re.M)
 # The gate re-ran the failing files on the same tree and they passed: the red did not reproduce (nobody's).
@@ -692,6 +698,7 @@ class Cycle:
         self.state = State(rc)
         self.log = log or (lambda m: print(f"{now_iso()} merge-train-run: {m}", flush=True))
         self.say = Reporter(rc, self.state, self.log)
+        self.attribution_notes = []   # #538: what the last attribute() said about the hook, for the cycle report
         self.gates = 0
         self.abandoned = ""   # #523: the line of a gate this cycle abandoned; it ends the cycle
         self.seq = 0
@@ -1602,22 +1609,50 @@ class Cycle:
            named anyone, and said so in the evidence.
 
         Direct or scan evidence that names every member of a set of two or more names nobody (a lockfile, a
-        shared helper): it does not tell the members apart, so the next rung, and finally bisection, decides."""
+        shared helper): it does not tell the members apart, so the next rung, and finally bisection, decides.
+
+        #538: with a hook set, the plugin's own match (rungs 2 and 3) is computed as well. A hook that exits
+        non-zero, prints nothing or names no member is logged with its exit code, stdout and stderr, and the
+        plugin's own match decides; a hook that names fewer members than that match is believed, and the
+        members it left out are logged. Each such line is also kept in `attribution_notes` for the cycle report."""
+        self.attribution_notes = []
+        hook = self.rc.hooks.get("attribute")
+        if not hook:
+            return self._default_attribute(base, members, text)
+        rows = "\n".join(f"{m['issue']}\t{m['tip']}" for m in members)
+        r = subprocess.run(["bash", "-c", hook], input=text, capture_output=True, text=True, cwd=str(self.cfg.repo),
+                           env={**os.environ, "AUTOCODER_TRAIN_MEMBERS": rows, "AUTOCODER_TRAIN_BASE": base})
+        named = set(r.stdout.split()) if r.returncode == 0 else set()
+        hits = [m for m in members if m["issue"] in named]
+        own, own_why = self._default_attribute(base, members, text)
+        if hits:
+            missed = [m for m in own if m not in hits]
+            if missed:
+                self._attribution_note(
+                    f"attribute hook named {' '.join('#' + m['issue'] for m in hits)}; the plugin's own match also names "
+                    + ", ".join(f"#{m['issue']} ({own_why[m['issue']].split(':')[0]})" for m in missed)
+                    + " (not returned)")
+            return hits, {m["issue"]: HOOK_NAMED for m in hits}
+        # The hook named nobody: fall through rather than bisect at once. A walker test names the offending file
+        # in its assertion, never in its own path, so a hook that maps test files to their sources misses it while
+        # the text itself names the member. A hook that failed under the daemon must say so (#538).
+        said = ("exited " + str(r.returncode) if r.returncode != 0 else "printed nothing" if not r.stdout.strip()
+                else "named no member of this set")
+        self._attribution_note(
+            f"attribute hook {said} (stdout `{_one_line(r.stdout)}`; stderr `{_one_line(r.stderr)}`); "
+            + (f"the plugin's own match names {' '.join('#' + m['issue'] for m in own)}" if own
+               else "the plugin's own match names nobody either"))
+        return own, own_why
+
+    def _attribution_note(self, line):
+        self.attribution_notes.append(line)
+        self.log(line)
+
+    def _default_attribute(self, base, members, text):
+        """Rungs 2 and 3 of attribute(): the direct hit on the failing file, else the path scan."""
         def discriminates(hits):
             return bool(hits) and (len(hits) < len(members) or len(members) == 1)
 
-        hook = self.rc.hooks.get("attribute")
-        if hook:
-            rows = "\n".join(f"{m['issue']}\t{m['tip']}" for m in members)
-            r = subprocess.run(["bash", "-c", hook], input=text, capture_output=True, text=True, cwd=str(self.cfg.repo),
-                               env={**os.environ, "AUTOCODER_TRAIN_MEMBERS": rows, "AUTOCODER_TRAIN_BASE": base})
-            named = set(r.stdout.split()) if r.returncode == 0 else set()
-            hits = [m for m in members if m["issue"] in named]
-            if hits:
-                return hits, {m["issue"]: HOOK_NAMED for m in hits}
-            # The hook named nobody: fall through rather than bisect at once. A walker test names the
-            # offending file in its assertion, never in its own path, so a hook that maps test files to
-            # their sources misses it while the text itself names the member.
         changed = {m["issue"]: changed_files(self.cfg, base, m["tip"]) for m in members}
         failing = failing_test_files(text)
         reached = False
@@ -1651,6 +1686,8 @@ class Cycle:
         text = Path(red["log"]).read_text(errors="replace")
         base = T.git(self.cfg.repo, "rev-parse", self.cfg.ref).stdout.strip()
         named, why = self.attribute(base, members, text) if len(members) > 1 else ([], {})
+        if len(members) > 1:
+            self._log_attribution(red, members, named, why)
         if len(named) > 1 and not all(why[m["issue"]] == HOOK_NAMED for m in named):
             # #527: more than one member named by the failure text is a suspect list, not a verdict: a test that
             # walks a registry or prints a tree names many paths, and one combination defect once returned six of
@@ -1675,6 +1712,23 @@ class Cycle:
                     self.bisect_or_attribute(self.still_in(rest))
             return
         self.bisect(members)
+
+    def _log_attribution(self, red, members, named, why):
+        """#538: the attribution decision, in the cycle log either way; a hook's failure or narrowing also goes to
+        the cycle report, so the choice is reviewable without the daemon log."""
+        if named:
+            kinds = []
+            for m in named:
+                w = why[m["issue"]]
+                k = "the attribute hook" if w == HOOK_NAMED else "direct hit on the failing file" if w.startswith("direct hit") else "path scan"
+                if k not in kinds:
+                    kinds.append(k)
+            self.log(f"attribution named {len(named)} of {len(members)} ({', '.join(kinds)}): {' '.join('#' + m['issue'] for m in named)}")
+        else:
+            self.log(f"attribution named nobody; bisecting the {len(members)} members")
+        notes = self.attribution_notes
+        if notes:
+            self.say.report(f"{red.get('train', 'train')}: " + "; ".join(notes))
 
     def isolate_suspects(self, suspects, why, rest):
         """#527: gate each suspect alone, in plan order (attribute() names members of one evidence rank only).

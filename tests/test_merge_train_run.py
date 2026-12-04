@@ -1186,6 +1186,67 @@ def test_the_attribute_hook_is_still_asked_first(fx):
     del cyc.rc.hooks["attribute"]
 
 
+# ── an attribute hook that fails, prints nothing or narrows is visible (#538) ───────────────
+RED_TWO_OWNERS = "::error::snapshot: scripts/alpha.ts scripts/beta.ts differ\n"   # #100's and #101's files
+
+
+def _red_cycle(fx, tmp_path, monkeypatch, text, hook):
+    logs, reports, returned, gated = [], [], [], []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    cyc.rc.hooks["attribute"] = hook
+    red_log = tmp_path / "red.log"
+    red_log.write_text(text)
+    cyc.record = {"lastRed": {"train": "train/x", "line": "::error::snapshot", "log": str(red_log)}}
+    monkeypatch.setattr(cyc.say, "report", reports.append)
+    monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append(m["issue"]))
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False: gated.append(tuple(m["issue"] for m in ms)) or "green")
+    return cyc, logs, reports, returned, gated
+
+
+@pytest.mark.parametrize("hook,said", [("cat >/dev/null; echo 'no map for snapshot' >&2; exit 1", "exited 1"),
+                                       ("cat >/dev/null; exit 0", "printed nothing"),
+                                       ("cat >/dev/null; echo 999", "named no member of this set")])
+def test_a_hook_that_names_nobody_is_logged_and_the_plugins_own_match_decides(fx, tmp_path, monkeypatch, hook, said):
+    members = _five(fx)
+    cyc, logs, reports, returned, gated = _red_cycle(fx, tmp_path, monkeypatch, RED_TWO_OWNERS, hook)
+    cyc.bisect_or_attribute(members)
+    line = next(ln for ln in logs if ln.startswith("attribute hook"))
+    assert said in line and "the plugin's own match names #100 #101" in line
+    if said == "exited 1":
+        assert "stderr `no map for snapshot`" in line
+    assert any(ln.startswith("attribution named 2 of 5 (path scan): #100 #101") for ln in logs)
+    assert len(reports) == 1 and reports[0].startswith("train/x: attribute hook " + said)
+    assert gated[:2] == [("100",), ("101",)]                         # each suspect alone; never the pair together
+    assert not any(g == ("100", "101") for g in gated)
+
+
+def test_a_hook_that_names_fewer_than_the_plugins_match_is_believed_and_the_rest_are_named(fx, tmp_path, monkeypatch):
+    members = _five(fx)
+    cyc, logs, reports, returned, gated = _red_cycle(fx, tmp_path, monkeypatch, RED_TWO_OWNERS, "cat >/dev/null; echo 100")
+    cyc.bisect_or_attribute(members)
+    assert returned == ["100"]
+    line = "attribute hook named #100; the plugin's own match also names #101 (path scan, not the failing file) (not returned)"
+    assert line in logs and reports == ["train/x: " + line]
+    assert any(ln.startswith("attribution named 1 of 5 (the attribute hook): #100") for ln in logs)
+
+
+def test_a_hook_that_names_what_the_plugin_names_adds_nothing_to_the_report(fx, tmp_path, monkeypatch):
+    members = _five(fx)
+    cyc, logs, reports, returned, gated = _red_cycle(fx, tmp_path, monkeypatch, RED_TWO_OWNERS, "cat >/dev/null; printf '100\\n101\\n'")
+    cyc.bisect_or_attribute(members)
+    assert sorted(returned) == ["100", "101"] and reports == []
+    assert not any(ln.startswith("attribute hook") for ln in logs)
+
+
+def test_a_red_nothing_attributes_says_it_is_bisecting(fx, tmp_path, monkeypatch):
+    members = _five(fx)
+    cyc, logs, reports, returned, gated = _red_cycle(fx, tmp_path, monkeypatch, "::error::tests: 1 failed\n", "cat >/dev/null; exit 3")
+    monkeypatch.setattr(cyc, "bisect", lambda ms: gated.append("bisect"))
+    cyc.bisect_or_attribute(members)
+    assert "attribution named nobody; bisecting the 5 members" in logs and gated == ["bisect"]
+    assert len(reports) == 1 and "exited 3" in reports[0] and "names nobody either" in reports[0]
+
+
 def test_a_variable_rooted_source_line_is_an_import():
     refs = R.test_file_refs("tests/test_b.sh", 'source "$ROOT/plugins/autocoder/scripts/lib.sh"\n. "${SCRIPTS}/other.sh"\n')
     assert R.direct_hit("tests/test_b.sh", refs, {"plugins/autocoder/scripts/lib.sh"})[0] == 2
