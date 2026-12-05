@@ -9,8 +9,12 @@ landing-report.py reads the file.
 File: ${AUTOCODER_LANDING_TIMINGS:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/landing-timings.jsonl}
 Writes are one O_APPEND write() of one line, so concurrent writers do not interleave.
 
-  change --issue N --event EVENT [--batch ID] [--cause CAUSE] [--sha HEX] [--ts ISO]
-      EVENT: claimed | ready | launched | batched | landed | returned | rebase | precheck
+  change --issue N --event EVENT [--batch ID] [--cause CAUSE] [--sha HEX] [--hold-reason KIND] [--ts ISO]
+      EVENT: claimed | ready | launched | batched | landed | returned | rebase | precheck | held
+      `held` is a hold the train planner told the issue (once per hold reason per tip), with the
+      reason as --hold-reason (tip-moved, foreign-branch, no-branch, regenerate-only, conflict,
+      train-conflict, held, dep-held, stale): the report reads the newest one between a change's
+      READY and its launch as the reason it waited.
       `launched` is the moment a train cycle took the change (planned it into a set), whoever ran
       the cycle: the report's READY-to-launch gap is the newest `ready` before it to it.
       CAUSE (returned only): defect | conflict | stale-base | red-integration |
@@ -50,6 +54,7 @@ Writes are one O_APPEND write() of one line, so concurrent writers do not interl
 
 Row schema (v1), also the contract for a project's own writers:
   {"v":1,"ts","kind":"change","issue":N,"event":E,"batch":ID|null,"cause":C|null,"repo":ID|null}
+     (a `held` row adds "hold_reason":KIND)
   {"v":1,"ts","kind":"batch","batch":ID,"members":[N..],"assembly_s","stages":{name:s},
    "gate_s","discarded_gate_s","publish_s","verdict","cause","resyncs","push_rejected","repo":ID|null,
    "stage_load":{name:[start|null,end|null]}}   (stage_load only when a --stage-load was given)
@@ -71,7 +76,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-CHANGE_EVENTS = ("claimed", "ready", "launched", "batched", "landed", "returned", "rebase", "precheck")
+CHANGE_EVENTS = ("claimed", "ready", "launched", "batched", "landed", "returned", "rebase", "precheck", "held")
 CAUSES = ("defect", "conflict", "stale-base", "red-integration", "infra", "flaky", "docs-resync", "regen", "other")
 VERDICTS = ("green", "red", "aborted", "infra")
 PLAN_VERDICTS = ("train", "skip", "drop", "fault")
@@ -144,10 +149,16 @@ def change_row(a: argparse.Namespace) -> dict:
         raise ValueError("--cause belongs to --event returned")
     if a.sha is not None and a.event != "landed":
         raise ValueError("--sha belongs to --event landed")
+    if a.event == "held" and not (a.hold_reason or "").strip():
+        raise ValueError("a held change needs --hold-reason")
+    if a.hold_reason is not None and a.event != "held":
+        raise ValueError("--hold-reason belongs to --event held")
     row = {"v": 1, "ts": _ts(a.ts), "kind": "change", "issue": a.issue, "event": a.event,
            "batch": _id(a.batch, "--batch") if a.batch else None, "cause": a.cause}
     if a.sha is not None:
         row["sha"] = _sha(a.sha)
+    if a.event == "held":
+        row["hold_reason"] = a.hold_reason.strip()
     return row
 
 
@@ -224,6 +235,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--batch")
     c.add_argument("--cause", choices=CAUSES)
     c.add_argument("--sha", help="landed only: the commit on the integration branch that carries the change")
+    c.add_argument("--hold-reason", help="held only: the hold reason the planner told (its kind)")
     c.add_argument("--ts")
     b = sub.add_parser("batch")
     b.add_argument("--batch", required=True)

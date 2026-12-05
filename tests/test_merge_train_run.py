@@ -172,11 +172,12 @@ class Fx:
     def rc(self):
         return R.load_run_config(self.work)
 
-    def member(self, n, bad=False, labels=(), title=None, message=None):
-        """A READY issue whose branch adds files/m<n>.txt (and bad/m<n>.txt when bad); `labels` beside ready-for-review."""
+    def member(self, n, bad=False, labels=(), title=None, message=None, files=None):
+        """A READY issue whose branch adds files/m<n>.txt (and bad/m<n>.txt when bad, and `files` {path: content});
+        `labels` beside ready-for-review."""
         name = f"feature/m{n}"
         sh("git", "checkout", "-q", "-B", name, "origin/master", cwd=self.work)
-        files = {f"files/m{n}.txt": f"{n}\n", **({f"bad/m{n}.txt": "x\n"} if bad else {})}
+        files = {f"files/m{n}.txt": f"{n}\n", **({f"bad/m{n}.txt": "x\n"} if bad else {}), **(files or {})}
         for p, c in files.items():
             (self.work / p).parent.mkdir(parents=True, exist_ok=True)
             (self.work / p).write_text(c)
@@ -218,6 +219,25 @@ class Fx:
     def dropped(self):
         p = self.rc().cfg.state_dir / "dropped.tsv"
         return [ln.split("\t") for ln in p.read_text().splitlines()] if p.exists() else []
+
+    def told(self, kind):
+        p = self.rc().cfg.state_dir / f"{kind}.tsv"
+        return [ln.split("\t") for ln in p.read_text().splitlines()] if p.exists() else []
+
+    def events(self, event):
+        p = Path(os.environ["AUTOCODER_ISSUE_EVENTS"])
+        rows = [json.loads(ln) for ln in p.read_text().splitlines() if ln.strip()] if p.exists() else []
+        return [r for r in rows if r.get("event") == event]
+
+    def on_master_commit(self, path, content, message="on master"):
+        """A commit straight onto master (a landing from elsewhere), so a branch cut before it may conflict with it."""
+        sh("git", "checkout", "-q", "master", cwd=self.work)
+        (self.work / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.work / path).write_text(content)
+        sh("git", "add", "-A", cwd=self.work)
+        sh("git", "commit", "-q", "-m", message, cwd=self.work)
+        sh("git", "push", "-q", "origin", "master", cwd=self.work)
+        sh("git", "fetch", "-q", "origin", cwd=self.work)
 
 
 @pytest.fixture
@@ -2592,3 +2612,74 @@ def test_the_daemon_hands_its_launchable_list_to_the_cycle(fx):
     d = R.Daemon(fx.rc(), log=lambda m: None, interval=1, max_ticks=1, sleep=lambda s: None, cycle=Watch)
     assert d.loop() == 0
     assert seen == [sorted(issues)] or seen == [issues]
+
+
+# ── holds with an exit: a plan-time conflict is told, a conflict hold nudges the owner ──────
+def test_a_conflict_with_the_train_so_far_is_told_once_per_tip_and_member_set_with_its_exit(fx):
+    """A candidate that merges clean onto master but conflicts with a member already in the train so far was a
+    `plan skip:` log line and a `plan-dropped` event only. Now its issue is told `train-conflict` ONCE per (tip,
+    blocking member set): the paths, the member whose candidate merge changed them, the train assembling and the
+    exit (wait for that train; landed -> rebase; returned -> judged again). A second plan at the same tip and set adds
+    no comment; the queue state is untouched. The gate is scripted INFRASTRUCTURE twice per cycle, so nothing lands
+    and the second cycle plans the same train."""
+    m0 = fx.member(0, files={"files/shared.txt": "zero\n"})
+    m1 = fx.member(1, files={"files/shared.txt": "one\n"})
+    (fx.state / "infra.script").write_text("infra\ninfra\ninfra\ninfra\n")
+    code, _ = fx.run()
+    assert not fx.on_master(0) and not fx.on_master(1)
+    note = fx.comments(m1)
+    assert note.count("`train-conflict`") == 1, note
+    assert f"changed in this train by #{m0}" in note and "`files/shared.txt`" in note and f"the train assembling: #{m0}" in note
+    assert "if it lands, this tip conflicts with the integration branch in the same paths" in note and "if it returns, this tip is judged again" in note
+    assert "returned:" not in note and "`conflict`" not in note       # not the queue's conflict: master merges clean
+    assert fx.comments(m0).count("train-conflict") == 0
+    told = fx.told(f"train-conflict-{m0}")
+    assert len(told) == 1 and told[0][0] == str(m1) and told[0][3] == "files/shared.txt"
+    ev = fx.events("hold-told")
+    assert [(e["issue"], e["detail"]["kind"], e["detail"]["members"], e["detail"]["paths"]) for e in ev] == [(m1, "train-conflict", str(m0), "files/shared.txt")]
+    # The landing ledger reads why the change waited: one `held` change row per tell, the kind as its hold reason.
+    held_rows = lambda: [ln for ln in (fx.state / "timings.log").read_text().splitlines() if f"--event held" in ln]  # noqa: E731
+    assert held_rows() == [f"change --issue {m1} --event held --hold-reason train-conflict"]
+    code, _ = fx.run()                                   # the same tip and the same blocking member: told once
+    assert fx.comments(m1).count("`train-conflict`") == 1 and len(fx.told(f"train-conflict-{m0}")) == 1
+    assert held_rows() == [f"change --issue {m1} --event held --hold-reason train-conflict"]
+    assert fx.state_of(m1) == "OPEN" and fx.dropped() == []
+
+
+def test_a_conflict_with_master_nudges_the_owner_once_per_tip_and_retries_a_busy_pane(fx, tmp_path, monkeypatch):
+    """The queue's `conflict` hold (the branch conflicts with master before any train) has one exit, the owner's rebase:
+    the comment is told once per tip as before, and the owner's pane is nudged through worker-nudge.sh, once per tip:
+    a busy pane (exit 1) is tried again next cycle, a delivered nudge (exit 0) is recorded and never repeated at this
+    tip; `train.nudge: off` calls nothing. The script is faked: it records its arguments and exits as scripted."""
+    calls, script = tmp_path / "nudge-calls", tmp_path / "nudge-exits"
+    fake = tmp_path / "worker-nudge.sh"
+    fake.write_text(f"""#!/bin/bash
+printf '%s\\n' "$*" >> '{calls}'
+code=$(head -1 '{script}'); sed -i 1d '{script}'
+echo "worker-nudge: #$4 scripted (exit ${{code:-0}})"
+exit "${{code:-0}}"
+""")
+    fake.chmod(0o755)
+    script.write_text("1\n0\n")
+    monkeypatch.setenv("AUTOCODER_WORKER_NUDGE", str(fake))
+    m0 = fx.member(0)
+    fx.on_master_commit("files/m0.txt", "landed elsewhere\n")   # the branch's own file, so its tip conflicts with master
+    fx.run()
+    note = fx.comments(m0)
+    assert note.count("`conflict`") == 1 and "Rebase onto the integration branch" in note
+    lines = calls.read_text().splitlines()
+    assert len(lines) == 1 and f"--issue {m0}" in lines[0] and "--text merge-train: #" in lines[0] and "conflicts with master in files/m0.txt" in lines[0]
+    assert fx.told("conflict-nudged") == []                       # busy: nothing recorded, tried again next cycle
+    fx.run()
+    lines = calls.read_text().splitlines()
+    assert len(lines) == 2 and fx.told("conflict-nudged")[0][3] == "sent"
+    assert fx.comments(m0).count("`conflict`") == 1              # the comment stays once
+    fx.run()
+    assert len(calls.read_text().splitlines()) == 2              # delivered once at this tip: no third call
+    kinds = [(e["issue"], e["detail"]["kind"]) for e in fx.events("hold-told")]
+    assert kinds == [(m0, "conflict")]
+    fx.train["nudge"] = "off"
+    fx.write_config()
+    (fx.rc().cfg.state_dir / "conflict-nudged.tsv").unlink()
+    fx.run()
+    assert len(calls.read_text().splitlines()) == 2              # off: nothing called even with no record
