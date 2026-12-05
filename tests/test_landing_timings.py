@@ -1421,3 +1421,27 @@ def test_week_page_flags_a_finding_seen_in_neither_window_and_survives_malformed
     assert items[0].endswith("before 0 failing of 11 attempts, after 0 failing of 12 attempts; "
                              "the finding was seen in neither window, so check its name")
     assert items[1].startswith("    - Unnamed finding (no sha): accepted 2026-11-18 13:00Z; merged: not recorded; deployed: not recorded")
+
+
+# ── #555: the fill wait on a batch row ──────────────────────────────────────
+def test_a_batch_row_carries_the_fill_wait_and_the_issues_it_waited_for(tmp_path):
+    log = tmp_path / "t.jsonl"
+    r = write(log, "batch", "--batch", "b1", "--members", "1,2", "--gate-s", "600", "--verdict", "green", "--fill-wait-s", "184", "--fill-for", "7,4,4")
+    assert r.returncode == 0, r.stderr
+    row = rows_of(log)[0]
+    assert row["fill_wait_s"] == 184 and row["fill_for"] == [4, 7]
+    r = write(log, "batch", "--batch", "b2", "--members", "3", "--gate-s", "600", "--verdict", "green")
+    assert r.returncode == 0 and "fill_wait_s" not in rows_of(log)[1] and "fill_for" not in rows_of(log)[1]
+
+
+@pytest.mark.parametrize("args,needle", [
+    (["--fill-wait-s", "10"], "--fill-wait-s and --fill-for go together"),
+    (["--fill-for", "4"], "--fill-wait-s and --fill-for go together"),
+    (["--fill-wait-s", "10", "--fill-for", "x,"], "--fill-for needs issue numbers"),
+    (["--fill-wait-s", "-1", "--fill-for", "4"], "is negative"),
+])
+def test_a_half_given_or_malformed_fill_wait_is_refused(tmp_path, args, needle):
+    log = tmp_path / "t.jsonl"
+    r = write(log, "batch", "--batch", "b1", "--members", "1", "--gate-s", "600", "--verdict", "green", *args)
+    assert r.returncode != 0 and needle in (r.stderr + r.stdout), (r.returncode, r.stderr, r.stdout)
+    assert not log.exists() or not rows_of(log)

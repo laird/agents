@@ -22,7 +22,9 @@ Writes are one O_APPEND write() of one line, so concurrent writers do not interl
   batch --batch ID --members 1,2,3 [--assembly-s N] [--stage NAME=SECONDS ...]
         [--stage-load NAME=START:END ...] [--gate-s N] [--discarded-gate-s N] [--publish-s N]
         [--verdict green|red|aborted|infra] [--cause CAUSE] [--resyncs N]
-        [--push-rejected N] [--ts ISO]
+        [--push-rejected N] [--fill-wait-s N --fill-for 4,5] [--ts ISO]
+      --fill-wait-s is the seconds the cycle waited before its plan for pre-checks in flight
+      (--fill-for names their issues), so the report reads the wait beside the gate time.
       gate_s defaults to the sum of the stages. discarded_gate_s is the gate time spent on
       trees a later re-sync replaced; it is waste even when the batch ends green.
       --stage-load is the host's 1-minute load average when the stage started and ended (either
@@ -51,6 +53,7 @@ Writes are one O_APPEND write() of one line, so concurrent writers do not interl
 Row schema (v1), also the contract for a project's own writers:
   {"v":1,"ts","kind":"change","issue":N,"event":E,"batch":ID|null,"cause":C|null,"repo":ID|null}
   {"v":1,"ts","kind":"batch","batch":ID,"members":[N..],"assembly_s","stages":{name:s},
+     (a row written after a fill wait adds "fill_wait_s":N,"fill_for":[N..])
    "gate_s","discarded_gate_s","publish_s","verdict","cause","resyncs","push_rejected","repo":ID|null,
    "stage_load":{name:[start|null,end|null]}}   (stage_load only when a --stage-load was given)
   {"v":1,"ts","kind":"plan","issue":N,"verdict":V,"seconds":S,"batch":ID|null,"repo":ID|null}
@@ -197,6 +200,13 @@ def batch_row(a: argparse.Namespace) -> dict:
            "resyncs": a.resyncs, "push_rejected": a.push_rejected}
     if stage_load:
         row["stage_load"] = stage_load
+    if a.fill_wait_s is not None or a.fill_for is not None:
+        if a.fill_wait_s is None or a.fill_for is None:
+            raise ValueError("--fill-wait-s and --fill-for go together")
+        row["fill_wait_s"] = _num(a.fill_wait_s, "--fill-wait-s")
+        row["fill_for"] = sorted({int(x) for x in a.fill_for.split(",") if x.strip().isdigit()})
+        if not row["fill_for"]:
+            raise ValueError("--fill-for needs issue numbers (comma-separated)")
     return row
 
 
@@ -234,6 +244,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--gate-s", type=float)
     b.add_argument("--discarded-gate-s", type=float)
     b.add_argument("--publish-s", type=float)
+    b.add_argument("--fill-wait-s", type=float, help="seconds the cycle waited before its plan for pre-checks in flight")
+    b.add_argument("--fill-for", help="the issues whose pre-checks the cycle waited for, comma-separated")
     b.add_argument("--verdict", choices=VERDICTS)
     b.add_argument("--cause", choices=CAUSES)
     b.add_argument("--resyncs", type=int)
