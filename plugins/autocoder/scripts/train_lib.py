@@ -2433,7 +2433,7 @@ def dropped_tip(cfg: Config, issue):
     return tip
 
 
-def judge_candidate(cfg: Config, scratch, r):
+def judge_candidate(cfg: Config, scratch, r, base=None):
     """One candidate against the scratch (the integration branch plus the train so far).
 
     Returns (kind, text): kind 'train', 'skip' or 'drop' with text the planner's row, or 'fault' with
@@ -2447,6 +2447,9 @@ def judge_candidate(cfg: Config, scratch, r):
          merge is kept, so the next candidate is judged against the train so far;
       5. a failed merge is CLEARED before the next candidate (a half-merged tree must never reach it), and a
          conflict from a prefilter-clean candidate is the planner's fault, not the branch's.
+    A skip for a conflict with the train so far names the members whose candidate merges changed the conflicting
+    paths (`train_conflict_members`, from <base>, the scratch's tip before the first merge), so the owner learns
+    whose landing to wait for; the row's note ends with `; in this train by #A, #B` when any is known.
     """
     issue, branch, tip = r["issue"], r["branch"], r["tip"]
     ov = Overrides.read(cfg.overrides)
@@ -2457,7 +2460,8 @@ def judge_candidate(cfg: Config, scratch, r):
         return "train", f"train\t{issue}\t{branch}\t{tip}\tcarried by an earlier member (a stack lands at its tip)"
     pre = merge_prefilter(cfg, scratch, ref, "HEAD")
     if pre[0] == "conflict":
-        return "skip", f"skip\t{issue}\t{branch}\tconflicts with {cfg.integration} plus the train so far in {pre[1]} (merge-tree prefilter; no merge driver owns the path)"
+        return "skip", (f"skip\t{issue}\t{branch}\tconflicts with {cfg.integration} plus the train so far in {pre[1]} "
+                        f"(merge-tree prefilter; no merge driver owns the path){train_conflict_members(scratch, base, pre[1].split(','))}")
     verdict, detail = merge_into(cfg, scratch, ref, message=f"candidate #{issue}")
     if verdict == "clean":
         return "train", f"train\t{issue}\t{branch}\t{tip}\t{r['note']}"
@@ -2466,7 +2470,47 @@ def judge_candidate(cfg: Config, scratch, r):
     if verdict == "driver-fault" or pre[0] == "clean":
         why = detail if verdict == "driver-fault" else f"the prefilter says clean onto the train so far but the real merge failed in {detail} (a merge driver did not do its job)"
         return "fault", f"#{issue} ({branch}): {why}"
-    return "skip", f"skip\t{issue}\t{branch}\tdoes not merge clean onto {cfg.integration} plus the train so far ({detail})"
+    return "skip", f"skip\t{issue}\t{branch}\tdoes not merge clean onto {cfg.integration} plus the train so far ({detail}){train_conflict_members(scratch, base, conflict_paths(detail))}"
+
+
+TRAIN_CONFLICT_RE = re.compile(r"(?:conflicts with|does not merge clean onto) \S+ plus the train so far")
+TRAIN_MEMBERS_RE = re.compile(r"; in this train by ((?:#\d+(?:, )?)+)$")
+
+
+def conflict_paths(detail):
+    """The paths a real-merge detail names (`conflicts in a,b`, or a bare comma list); [] when none can be read."""
+    m = re.search(r"conflicts? in ([^\s;()]+)", str(detail))
+    text = m.group(1) if m else (str(detail).strip() if re.fullmatch(r"[^\s;()]+", str(detail).strip() or " ") else "")
+    return [p for p in text.split(",") if p]
+
+
+def train_conflict_members(scratch, base, paths):
+    """`; in this train by #A, #B`: the members whose candidate merges changed <paths> since <base> (the scratch's tip
+    before the first merge), read from the train's first-parent line (`candidate #N` merge subjects: a merge is listed
+    when its first-parent diff touches the path, which is what `--merges -- path` elides). Empty when <base> or the paths
+    are unknown or nothing is found, so the note stays as it was."""
+    if not base or not paths:
+        return ""
+    r = git(scratch, "log", "--first-parent", "--format=%s", f"{base}..HEAD", "--", *paths)
+    seen = []
+    for m in re.finditer(r"^candidate #(\d+)$", r.stdout, re.M):
+        if m.group(1) not in seen:
+            seen.append(m.group(1))
+    return f"; in this train by {', '.join('#' + n for n in seen)}" if seen else ""
+
+
+def train_conflict_of(reason):
+    """(members, paths) when a plan skip <reason> is a conflict with the train so far (`TRAIN_CONFLICT_RE`), else None.
+    `members` are the issue numbers `train_conflict_members` appended (may be empty); `paths` the conflicting paths."""
+    reason = str(reason or "")
+    if not TRAIN_CONFLICT_RE.search(reason):
+        return None
+    m = TRAIN_MEMBERS_RE.search(reason)
+    members = re.findall(r"#(\d+)", m.group(1)) if m else []
+    body = reason[:m.start()] if m else reason
+    pm = re.search(r"plus the train so far in ([^\s;()]+)", body)
+    paths = pm.group(1).split(",") if pm else conflict_paths(body)
+    return members, [p for p in paths if p]
 
 
 def plan_train(cfg: Config, rows, size=None, on_candidate=None):
@@ -2493,6 +2537,7 @@ def plan_train(cfg: Config, rows, size=None, on_candidate=None):
     ok, why = prepare_toolchain(cfg, scratch)
     if not ok:
         return out, f"the scratch toolchain is not working ({why}); fix the scratch at {scratch}, then plan again"
+    base = git(scratch, "rev-parse", "HEAD").stdout.strip() or None   # the tip before the first merge: train_conflict_members reads from it
     for r in rows:
         if members >= size:
             break
@@ -2503,7 +2548,7 @@ def plan_train(cfg: Config, rows, size=None, on_candidate=None):
             out.append(f"skip\t{issue}\t{branch}\t{state}: {r['note']}")
             continue
         t0 = time.monotonic()
-        kind, text = judge_candidate(cfg, scratch, r)
+        kind, text = judge_candidate(cfg, scratch, r, base=base)
         if on_candidate:
             on_candidate(issue, kind, round(time.monotonic() - t0, 1))
         if kind == "fault":

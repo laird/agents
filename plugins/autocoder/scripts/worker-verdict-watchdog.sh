@@ -168,37 +168,9 @@ log_in_use() {
   return 1
 }
 
-# The worktrees of the repository: "<path>\t<branch>" per line (the branch empty when detached).
-list_worktrees() {
-  git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '
-    /^worktree /{p=substr($0,10)} /^branch /{b=substr($0,8); sub("^refs/heads/","",b)}
-    /^$/{if(p!=""){print p "\t" b}; p=""; b=""} END{if(p!="")print p "\t" b}'
-}
-worktree_of_issue() { # prints the worktree path whose branch names the issue, else nothing
-  local n="$1" path branch
-  while IFS=$'\t' read -r path branch; do
-    [ -n "$branch" ] || continue
-    if [[ "$branch" =~ (^|[^0-9])issue[-/]?${n}([^0-9]|$) ]] || [[ "$branch" =~ (^|/)${n}-[^/]*$ ]]; then printf '%s\n' "$path"; return 0; fi
-  done < <(list_worktrees)
-  return 1
-}
-pane_of_worktree() { # the worker's pane for this mux, from any swarm manifest of the repository
-  local wt="$1" f
-  for f in "$REPO"/.autocoder/swarm/*.json; do
-    [ -f "$f" ] || continue
-    python3 - "$f" "$wt" "$MUX" <<'PY' 2>/dev/null && return 0
-import json, os, sys
-path, wt, mux = sys.argv[1:]
-key = {"tmux": "tmuxTarget", "cmux": "cmuxWorkspace", "herdr": "herdrPane"}.get(mux, "tmuxTarget")
-d = json.load(open(path))
-for w in d.get("workers", []):
-    if os.path.realpath(str(w.get("worktree") or "")) == os.path.realpath(wt) and w.get(key):
-        print(w[key]); sys.exit(0)
-sys.exit(1)
-PY
-  done
-  return 1
-}
+# The worktree and pane of an issue, and the idle probe: shared with worker-nudge.sh.
+# shellcheck source=worker-pane-lib.sh
+source "$SCRIPT_DIR/worker-pane-lib.sh"
 # Did anyone act on the issue after the verdict? A READY comment after it, any comment after it, or a
 # commit on the worktree after it. Prints the reason, exit 0 = seen.
 seen_since() { # seen_since <issue> <epoch> <worktree-or-empty>
@@ -231,10 +203,6 @@ if later:
     print("comment after the verdict"); sys.exit(0)
 print("no READY, comment or commit since the verdict"); sys.exit(1)
 PY
-}
-pane_idle() { # 0 idle, 1 busy, 2 unknown
-  "$WORKER_IDLE" --pane "$1" ${MUX:+--mux "$MUX"} >/dev/null 2>&1
-  case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
 }
 in_cooldown() {
   local f="$STATE_DIR/nudged-$(log_key "$1")" last
