@@ -19,6 +19,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -2592,3 +2594,90 @@ def test_the_daemon_hands_its_launchable_list_to_the_cycle(fx):
     d = R.Daemon(fx.rc(), log=lambda m: None, interval=1, max_ticks=1, sleep=lambda s: None, cycle=Watch)
     assert d.loop() == 0
     assert seen == [sorted(issues)] or seen == [issues]
+
+
+# ── #555: fill the batch while a pre-check is in flight ──────────────────────────────────
+
+def fill_script(root: Path, marker: Path, lines: str) -> str:
+    """A `fillCmd` that prints `lines` (the pre-checks in flight, one per line, the issue first) while `marker`
+    exists and nothing once it is gone; it counts its reads in `<marker>.reads`."""
+    script = root / "fill.sh"
+    script.write_text(f"#!/usr/bin/env bash\necho x >> '{marker}.reads'\n[ -e '{marker}' ] && printf '%s\\n' {json.dumps(lines)}\nexit 0\n")
+    return f"bash {script}"
+
+
+def test_a_short_batch_waits_for_the_precheck_in_flight_and_the_first_batch_row_carries_the_wait(fx, tmp_path):
+    """#555: the tick lists one launchable item under a limit of 8 while a pre-check runs for another issue; the
+    cycle waits, polling, plans once the pre-check is gone, and the wait rides the plan, the cycle and the batch row."""
+    issues = fx.members(2)
+    marker = tmp_path / "inflight"
+    marker.write_text("")
+    fx.train.update({"fillWaitSeconds": 30, "fillPollSeconds": 1, "fillCmd": fill_script(tmp_path, marker, f"{issues[1]} running branch=feature/m1\n- queued branch=feature/other")})
+    fx.write_config()
+    threading.Timer(2.5, marker.unlink).start()    # the pre-check ends mid-wait
+    logged = []
+    t0 = time.time()
+    cyc = R.Cycle(fx.rc(), log=logged.append)
+    code, _ = cyc.run(launchable=[issues[0]])
+    waited = time.time() - t0
+    assert code == 0 and len(fx.gates()) == 1 and all(fx.on_master(i) for i in range(2))
+    assert any(m == f"fill: waiting up to 30s for the pre-check(s) in flight for #{issues[1]} (1 launchable, limit 8; #555)" for m in logged), logged
+    assert any(re.fullmatch(rf"fill: waited \d+s for #{issues[1]}: clear", m) for m in logged), logged
+    assert 2 <= waited < 25, waited          # cleared at the marker's removal, well under the bound
+    fill = cyc.record["fill"]
+    assert fill["for"] == [issues[1]] and fill["ended"] == "clear" and fill["bound_s"] == 30 and 2 <= fill["waited_s"] <= 10
+    assert R.State(fx.rc()).plan()["fill"] == fill
+    rows = [ln.split() for ln in (fx.state / "timings.log").read_text().splitlines()]
+    batch = [r for r in rows if r[0] == "batch"]
+    assert "--fill-wait-s" in batch[0] and batch[0][batch[0].index("--fill-wait-s") + 1] == str(fill["waited_s"])   # the first row: the gate's
+    assert batch[0][batch[0].index("--fill-for") + 1] == str(issues[1])
+    assert all("--fill-wait-s" not in r for r in batch[1:])   # the publish row of the same batch carries no second copy
+    assert len((tmp_path / "inflight.reads").read_text().splitlines()) >= 3   # the first read and at least two polls
+
+
+def test_the_wait_ends_at_the_bound_and_the_batch_launches_without_the_precheck(fx, tmp_path):
+    issues = fx.members(1)
+    marker = tmp_path / "inflight"
+    marker.write_text("")      # never removed: the pre-check outlives the bound
+    fx.train.update({"fillWaitSeconds": 2, "fillPollSeconds": 1, "fillCmd": fill_script(tmp_path, marker, "4242 running branch=feature/issue-4242")})
+    fx.write_config()
+    logged = []
+    cyc = R.Cycle(fx.rc(), log=logged.append)
+    code, _ = cyc.run(launchable=issues)
+    assert code == 0 and len(fx.gates()) == 1 and fx.on_master(0)
+    assert any(m.startswith("fill: waited 2s for #4242: bound (the 2s bound; planning without them)") for m in logged), logged
+    assert cyc.record["fill"]["ended"] == "bound" and cyc.record["fill"]["for"] == [4242]
+    batch = [ln.split() for ln in (fx.state / "timings.log").read_text().splitlines() if ln.startswith("batch ")]
+    assert batch[0][batch[0].index("--fill-wait-s") + 1] == "2" and batch[0][batch[0].index("--fill-for") + 1] == "4242"
+
+
+@pytest.mark.parametrize("case", ["full", "off", "already-launchable", "nothing-in-flight", "command-fails"])
+def test_no_wait_when_the_batch_is_full_the_lever_is_off_the_precheck_is_already_launchable_or_the_command_cannot_look(fx, tmp_path, case):
+    issues = fx.members(2)
+    marker = tmp_path / "inflight"
+    marker.write_text("")
+    train = {"fillWaitSeconds": 30, "fillPollSeconds": 1, "fillCmd": fill_script(tmp_path, marker, f"{issues[1]} running")}
+    launchable = [issues[0]]
+    if case == "full":
+        train.update({"batchStart": 1, "batchMin": 1})   # the limit is `batchStart`; the fixture's `size` key is not read
+    elif case == "off":
+        train["fillWaitSeconds"] = 0
+    elif case == "already-launchable":
+        launchable = issues
+    elif case == "nothing-in-flight":
+        marker.unlink()
+    elif case == "command-fails":
+        train["fillCmd"] = "exit 3"
+    fx.train.update(train)
+    fx.write_config()
+    logged = []
+    t0 = time.time()
+    cyc = R.Cycle(fx.rc(), log=logged.append)
+    code, _ = cyc.run(launchable=launchable)
+    assert code == 0 and time.time() - t0 < 20
+    assert not any(m.startswith("fill: waiting") for m in logged), logged
+    assert cyc.record["fill"] is None
+    batch = [ln for ln in (fx.state / "timings.log").read_text().splitlines() if ln.startswith("batch ")]
+    assert batch and "--fill-wait-s" not in batch[0]
+    if case == "command-fails":
+        assert any(m.startswith("fill: 'exit 3' exited 3 (") and m.endswith("); not waiting") for m in logged), logged
