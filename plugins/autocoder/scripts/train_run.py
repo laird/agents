@@ -808,6 +808,13 @@ class Cycle:
         except OSError:
             pass
 
+    def hold_told(self, issue, **fields):
+        """A hold told on the issue (once per hold reason per tip): a `hold-told` lifecycle event with its fields
+        (`kind`, `tip`, ...) and a `held` change row in the landing-timings ledger carrying the kind as the hold
+        reason, so the landing report reads why a change waited between its READY and its launch."""
+        self.lifecycle_event("hold-told", issue, **fields)
+        self.timing("change", "--issue", issue, "--event", "held", "--hold-reason", str(fields.get("kind") or "unknown"))
+
     def plan_dropped_event(self, issue, state, reason, cycle, previous_cycle):
         """A `plan-dropped` row in the lifecycle ledger for a candidate the plan could not judge (its READY unread,
         its listing lost, or launchable at the tick and not in this plan), with the state and the reason, so the trace
@@ -1100,24 +1107,24 @@ class Cycle:
             if r["state"] == "foreign-branch" and not self.state.told("foreign-branch", issue, tip):
                 self.say.say(issue, f"not trained, `foreign-branch`: {r['note']}.")
                 self.state.tell("foreign-branch", issue, tip)
-                self.lifecycle_event("hold-told", issue, kind="foreign-branch", tip=tip)
+                self.hold_told(issue, kind="foreign-branch", tip=tip)
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is foreign-branch: told once, never planned at this tip")
             elif r["state"] == "no-branch" and not self.state.told("no-branch", issue, r.get("readyAt") or "-"):
                 # #531: no tip to key on, so once per READY (its time): a new READY that still names nothing is told again.
                 self.say.say(issue, f"not trained, `no-branch`: no branch the READY names exists on the remote ({r['note']}).")
                 self.state.tell("no-branch", issue, r.get("readyAt") or "-")
-                self.lifecycle_event("hold-told", issue, kind="no-branch", tip=tip or "-")
+                self.hold_told(issue, kind="no-branch", tip=tip or "-")
                 self.log(f"#{issue} is no-branch: told once for this READY, not planned until a READY names a branch on the remote")
             elif r["state"] == "regenerate-only" and not self.state.told("regenerate-only", issue, tip):
                 self.say.say(issue, f"not trained, `regenerate-only`: `{r['branch']}` @ `{tip}` {r['note']} "
                              f"No train takes this tip; a tip that also changes a source rejoins the queue with a new READY.")
                 self.state.tell("regenerate-only", issue, tip)
-                self.lifecycle_event("hold-told", issue, kind="regenerate-only", tip=tip)
+                self.hold_told(issue, kind="regenerate-only", tip=tip)
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is regenerate-only: told once, never planned at this tip")
             elif r["state"] == "tip-moved" and not self.state.told("tip-moved", issue, tip):
                 self.say.say(issue, f"not trained, `tip-moved`: `{r['branch']}` @ `{tip}`: {r['note']}.")
                 self.state.tell("tip-moved", issue, tip)
-                self.lifecycle_event("hold-told", issue, kind="tip-moved", tip=tip)
+                self.hold_told(issue, kind="tip-moved", tip=tip)
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is tip-moved: told once, not READY until a READY names this tip")
             elif r["state"] == "conflict":
                 if not self.state.told("conflict", issue, tip):
@@ -1125,20 +1132,20 @@ class Cycle:
                                  f"Rebase onto the integration branch, push with lease, post READY at the new tip; "
                                  f"it rejoins the next train there.")
                     self.state.tell("conflict", issue, tip)
-                    self.lifecycle_event("hold-told", issue, kind="conflict", tip=tip)
+                    self.hold_told(issue, kind="conflict", tip=tip)
                     self.log(f"#{issue} ({r['branch']} @ {tip}) is conflict: told once, never planned at this tip")
                 self.nudge_rebase(r)
             elif r["state"] == "held" and not self.state.told(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip):
                 # #7179: once per tip AND red set, so a later red tells the same tip again and a closed red costs no comment.
                 self.say.say(issue, f"held: red master {', '.join('#' + str(n) for n in r.get('red') or [])}: `{r['branch']}` @ `{tip}` {r['note']}.")
                 self.state.tell(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip)
-                self.lifecycle_event("hold-told", issue, kind="held", tip=tip, red=",".join(str(n) for n in r.get("red") or []))
+                self.hold_told(issue, kind="held", tip=tip, red=",".join(str(n) for n in r.get("red") or []))
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is held: told once, not planned while the red is open")
             elif r["state"] == "dep-held" and not self.state.told(f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}", issue, tip):
                 # #458: once per tip AND dependency set, like `held`: a READY with an open dependency is listed, never planned.
                 self.say.say(issue, f"held: `{r['branch']}` @ `{tip}` {r['note']}.")
                 self.state.tell(f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}", issue, tip)
-                self.lifecycle_event("hold-told", issue, kind="dep-held", tip=tip, deps=",".join(str(n) for n in r.get("deps") or []))
+                self.hold_told(issue, kind="dep-held", tip=tip, deps=",".join(str(n) for n in r.get("deps") or []))
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is dep-held: told once, not planned while its dependency is open")
             elif r.get("followed") and not self.state.told("followed-tip", issue, tip):
                 self.say.say(issue, f"`{r['branch']}`: {r['followed']}. No new READY is needed for a rebase or fast-forward of the same work.")
@@ -1174,7 +1181,7 @@ class Cycle:
                                 f"conflicts with the integration branch in the same paths, so rebase onto it, push with lease and post READY at "
                                 f"the new tip; if it returns, this tip is judged again at the next plan.")
             self.state.tell(kind, issue, tip, note=",".join(paths))
-            self.lifecycle_event("hold-told", issue, kind="train-conflict", tip=tip, members=",".join(members), paths=",".join(paths))
+            self.hold_told(issue, kind="train-conflict", tip=tip, members=",".join(members), paths=",".join(paths))
             self.log(f"#{issue} ({sk.get('branch')} @ {tip}) is train-conflict ({owners}): told once for this tip and member set")
 
     def nudge_rebase(self, r):

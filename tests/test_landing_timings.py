@@ -90,12 +90,25 @@ def test_writer_rows_and_nulls_not_zeros(tmp_path):
     (["batch", "--batch", "b", "--members", "1", "--gate-s", "-3"], "negative"),
     (["plan", "--issue", "1", "--verdict", "maybe", "--seconds", "1"], "invalid choice"),
     (["plan", "--issue", "1", "--verdict", "train", "--seconds", "-1"], "negative"),
+    (["change", "--issue", "1", "--event", "held"], "needs --hold-reason"),
+    (["change", "--issue", "1", "--event", "ready", "--hold-reason", "conflict"], "belongs to --event held"),
 ])
 def test_writer_refuses_bad_input_and_writes_nothing(tmp_path, args, needle):
     log = tmp_path / "l.jsonl"
     r = write(log, *args)
     assert r.returncode == 2 and needle in r.stderr
     assert not log.exists()
+
+
+def test_writer_held_row_carries_the_hold_reason(tmp_path):
+    """A hold the planner told is a `held` change row with the reason as `hold_reason`, so the report reads why a
+    change waited between its READY and its launch; no other event carries the field."""
+    log = tmp_path / "l.jsonl"
+    assert write(log, "change", "--issue", "7", "--event", "held", "--hold-reason", " train-conflict ").returncode == 0
+    assert write(log, "change", "--issue", "7", "--event", "ready").returncode == 0
+    held, ready = rows_of(log)
+    assert held["event"] == "held" and held["hold_reason"] == "train-conflict" and held["cause"] is None
+    assert "hold_reason" not in ready
 
 
 def test_writer_records_the_host_load_per_stage_only_when_given(tmp_path):

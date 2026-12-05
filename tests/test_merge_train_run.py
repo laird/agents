@@ -2637,8 +2637,12 @@ def test_a_conflict_with_the_train_so_far_is_told_once_per_tip_and_member_set_wi
     assert len(told) == 1 and told[0][0] == str(m1) and told[0][3] == "files/shared.txt"
     ev = fx.events("hold-told")
     assert [(e["issue"], e["detail"]["kind"], e["detail"]["members"], e["detail"]["paths"]) for e in ev] == [(m1, "train-conflict", str(m0), "files/shared.txt")]
+    # The landing ledger reads why the change waited: one `held` change row per tell, the kind as its hold reason.
+    held_rows = lambda: [ln for ln in (fx.state / "timings.log").read_text().splitlines() if f"--event held" in ln]  # noqa: E731
+    assert held_rows() == [f"change --issue {m1} --event held --hold-reason train-conflict"]
     code, _ = fx.run()                                   # the same tip and the same blocking member: told once
     assert fx.comments(m1).count("`train-conflict`") == 1 and len(fx.told(f"train-conflict-{m0}")) == 1
+    assert held_rows() == [f"change --issue {m1} --event held --hold-reason train-conflict"]
     assert fx.state_of(m1) == "OPEN" and fx.dropped() == []
 
 
