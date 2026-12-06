@@ -711,6 +711,7 @@ class Cycle:
         self.state = State(rc)
         self.log = log or (lambda m: print(f"{now_iso()} merge-train-run: {m}", flush=True))
         self.say = Reporter(rc, self.state, self.log)
+        self.regen_returned = []      # #546: members a failed assembled regeneration returned (fail alone)
         self.attribution_notes = []   # #538: what the last attribute() said about the hook, for the cycle report
         self.gates = 0
         self.abandoned = ""   # #523: the line of a gate this cycle abandoned; it ends the cycle
@@ -980,6 +981,8 @@ class Cycle:
             self.log("flaky red twice: the cycle ends, every member stays in the queue unfaulted; the flaky files are on the report issue")
         elif first == "red-base":
             self.log(f"red {self.cfg.integration}: the cycle ends, every member stays in the queue unfaulted")
+        elif first == "regen" and self.regen_returned:
+            self.continue_after_regen_return(members)
         elif first == "regen":
             self.log("the assembled tree could not be regenerated: the cycle ends, nobody blamed")
         elif first == "conflicted":
@@ -1246,12 +1249,36 @@ class Cycle:
                 failed.append(m)
         return failed if len(failed) < len(members) else []
 
+    def continue_after_regen_return(self, members):
+        """#546: the assembled regeneration failed, and the members whose tree fails it ALONE were returned. Every
+        other member passed it alone, so this cycle re-assembles them without the returned ones and gates them now,
+        rather than ending and leaving them to a re-plan on the next tick. A second regeneration failure on that
+        set (an interaction between members) ends the cycle as before; a red gate is attributed or bisected."""
+        returned = self.regen_returned
+        self.regen_returned = []
+        rest = self.still_in(members)
+        if not rest:
+            self.log("the assembled tree could not be regenerated; every member it names was returned and nothing is left to gate")
+            return
+        self.log(f"regeneration returned {' '.join('#' + m['issue'] for m in returned)}; gating the remaining {len(rest)} in this cycle: "
+                 + " ".join("#" + m["issue"] for m in rest))
+        if not self.budget():
+            return
+        v = self.gate_set(rest, replan=True)
+        if v == "red":
+            self.bisect_or_attribute(self.still_in(rest))
+        elif v == "regen":
+            self.regen_returned = []
+            self.log("the re-assembled tree could not be regenerated either: the cycle ends, the rest stay in the queue")
+        elif v not in ("green", "empty"):
+            self.log(f"the re-assembled set's gate ended {v}: the cycle ends, the rest stay in the queue")
+
     def regenerate(self, scratch, base, assembled):
         """The project's regeneration on the ASSEMBLED tree, committed, so the tree the gate records is the
         tree it publishes. A failure names the members whose diff touches the files its output names; when
         it names nobody and the set has more than one member, each member is tried alone
-        (attribute_regeneration) and the members whose own tree fails are returned to their owners, so the
-        next cycle trains the rest. A failure no member's tree reproduces is the train's own (a FaultError):
+        (attribute_regeneration) and the members whose own tree fails are returned to their owners; the cycle
+        then re-assembles and gates the rest at once (#546, see continue_after_regen_return). A failure no member's tree reproduces is the train's own (a FaultError):
         the cycle ends, no member is blamed."""
         hook = self.rc.hooks.get("regenerate")
         if not hook:
@@ -1266,7 +1293,8 @@ class Cycle:
                 if alone:
                     for m in alone:
                         self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {r.returncode}: {last}), and it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)", cause="regen", log_path=None)
-                    raise FaultError(f"regeneration failed (exit {r.returncode}): {last}; it fails alone for {', '.join('#' + m['issue'] for m in alone)}, returned to their owners; the next cycle trains the rest")
+                    self.regen_returned = list(alone)   # #546: the cycle goes on with the members that passed alone
+                    raise FaultError(f"regeneration failed (exit {r.returncode}): {last}; it fails alone for {', '.join('#' + m['issue'] for m in alone)}, returned to their owners; the rest are gated without them")
             raise FaultError(f"regeneration failed (exit {r.returncode}): {last}"
                              + (f"; members whose diff touches the files it names: {', '.join('#' + m['issue'] for m in blamed)}" if blamed else ""))
         if T.git(scratch, "status", "--porcelain").stdout.strip():

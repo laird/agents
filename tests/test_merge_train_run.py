@@ -1642,23 +1642,35 @@ def test_the_assembly_s_chain_merges_carry_the_train_switch_for_merge_drivers(fx
     assert [fx.state_of(i) for i in issues] == ["CLOSED", "CLOSED"]
 
 
-def test_a_regeneration_that_fails_on_one_member_alone_returns_that_member_and_the_next_cycle_trains_the_rest(fx):
-    """#364: the per-candidate generation that used to find a `generator-failed` member on every plan is
-    gone, so a failed assembled regeneration that names no path is attributed once, by trying each member
-    alone; the member whose tree fails alone is returned, the rest train next cycle."""
+def test_a_regeneration_that_fails_on_one_member_alone_returns_that_member_and_gates_the_rest_in_the_same_cycle(fx):
+    """#364: a failed assembled regeneration that names no path is attributed once, by trying each member
+    alone; the member whose tree fails alone is returned. #546: the rest, each just shown to regenerate alone,
+    are re-assembled and gated in the SAME cycle rather than left for a re-plan on the next tick."""
     issues = fx.members(3)
     fx.train["hooks"] = {"regenerate": "if [ -f files/m1.txt ]; then echo 'generator exploded'; exit 3; fi; true"}
     fx.write_config()
     code, cyc = fx.run()
-    assert code == 0 and fx.gates() == []
+    assert code == 0 and len(fx.gates()) == 1                    # one gate, this cycle, for the two that passed alone
+    assert sorted(fx.gates()[0]) == ["files/m0.txt", "files/m2.txt"]
     assert [str(i) for i in cyc.returned_total] == [str(issues[1])]
     assert [d[0] for d in fx.dropped()] == [str(issues[1])]
     assert "fails on this member's tree alone" in fx.comments(issues[1])
-    assert [fx.state_of(i) for i in issues] == ["OPEN"] * 3
-    code, _ = fx.run()
-    assert code == 0 and len(fx.gates()) == 1
     assert fx.on_master(0) and fx.on_master(2) and not fx.on_master(1)
     assert [fx.state_of(i) for i in issues] == ["CLOSED", "OPEN", "CLOSED"]
+
+
+def test_a_regeneration_that_fails_again_without_the_returned_member_ends_the_cycle(fx):
+    """#546: the rest are re-assembled and regenerated once more; if that fails too (an interaction between
+    the members that each passed alone), the cycle ends with them in the queue, nobody else blamed."""
+    issues = fx.members(3)
+    fx.train["hooks"] = {"regenerate": "if [ -f files/m1.txt ]; then exit 3; fi; "
+                                       "if [ -f files/m0.txt ] && [ -f files/m2.txt ]; then exit 4; fi; true"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and fx.gates() == []
+    assert [str(i) for i in cyc.returned_total] == [str(issues[1])]
+    assert [fx.state_of(i) for i in issues] == ["OPEN"] * 3
+    assert not fx.on_master(0) and not fx.on_master(2)
 
 
 def test_a_regeneration_every_member_fails_alone_blames_nobody(fx):
