@@ -10,7 +10,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255
 #   - a failure line that quotes its own worktree path still compares equal;
 #   - a file that passes on the base is reported as this change's, and bounced;
 #   - the base run's gate-cache record is keyed by the file list, not the plain command;
-#   - a retest whose list leaked into a nested gate run is refused, not judged (#530).
+#   - a retest whose list leaked into a nested gate run is set aside, not judged (#530), and the
+#     integrated tree's red stands instead of becoming an INFRASTRUCTURE verdict (#543).
 
 PASS=0; FAIL=0
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)/plugins/autocoder/scripts"
@@ -156,10 +157,10 @@ AUTOCODER_GATE_FLAKY_RETEST=0 run_one 29808 t_flaky2.test flake "bash $TMP/gate-
 grep -q "FLAKY" "$LOG" && bad "switch off: a FLAKY line" || ok "switch off: no flaky retest"
 grep -q "Gating origin/master" "$LOG" && ok "switch off: the base was gated" || bad "switch off: no base run: $(cat "$LOG")"
 
-echo "=== a retest whose list leaks into a nested gate run is refused, not judged (#530) ==="
+echo "=== a retest whose list leaks into a nested gate run is set aside; the tree's red stands (#530, #543) ==="
 # t_gate.test is a test OF the gate command: it runs the gate in a fixture directory, which must
-# select nothing there. Its first run fails on a flake; on the retest the nested gate inherits the
-# list, prints the banner and fails for that reason instead, quoting it.
+# select nothing there. Its first run fails on a flake; on every list run (the same-tree retest and
+# the base-alone run) the nested gate inherits the list, prints the banner and quotes it.
 cat > "$TMP/gate-leak.sh" <<'G'
 if [ -n "${AUTOCODER_GATE_RETEST_FILES:-}" ] && [ -z "${NESTED:-}" ]; then
   echo "gate: EXPLICIT file list (AUTOCODER_GATE_RETEST_FILES): $AUTOCODER_GATE_RETEST_FILES"
@@ -172,12 +173,30 @@ echo "selected: t_gate.test"; echo "FAIL t_gate.test"; exit 1
 G
 BEFORE_LEAK=$(git rev-parse origin/master)
 run_one 29809 t_gate.test leak "bash $TMP/gate-leak.sh"
-grep -q "^::error::merge-to-integration: INFRASTRUCTURE -- the retest list leaked into a nested gate run on the second run of the integrated tree" "$LOG" \
-  && ok "leak: refused as INFRASTRUCTURE" || bad "leak: no refusal: $(cat "$LOG")"
-[ "$(grep -c "^gate: EXPLICIT file list" "$LOG")" -eq 1 ] && ok "leak: one list run (the retest), no base run" || bad "leak: list runs: $(grep -c "^gate: EXPLICIT" "$LOG")"
+grep -q "INFRASTRUCTURE" "$LOG" && bad "leak: still an INFRASTRUCTURE verdict: $(grep -n INFRASTRUCTURE "$LOG")" || ok "leak: no INFRASTRUCTURE verdict"
+grep -q "FLAKY" "$LOG" && bad "leak: a contaminated pass was read as FLAKY" || ok "leak: a contaminated pass is not FLAKY"
+[ "$(grep -c "reached no verdict and is set aside" "$LOG")" -eq 2 ] && ok "leak: both list runs (the retest and the base) set aside" || bad "leak: set-aside lines: $(grep -c "set aside" "$LOG")"
 [ "$(git rev-parse origin/master)" = "$BEFORE_LEAK" ] && ok "leak: nothing landed" || bad "leak: master moved"
+[ "$(attempt 29809)" = "gate-failed red_base=false" ] && ok "leak: an ordinary red against the change" || bad "leak: attempt: $(attempt 29809)"
 [ -s "$TMP/retest-dir" ] && ok "leak: AUTOCODER_GATE_RETEST_DIR names the retest's worktree" || bad "leak: no retest dir"
-grep -q "INFRASTRUCTURE: the retest list" "$TMP"/issues/*/29809.md && ok "leak: the issue is told why" || bad "leak: issue text: $(cat "$TMP"/issues/*/29809.md)"
+grep -q 'reached no verdict because the retest list leaked' "$TMP"/issues/*/29809.md && grep -q '`t_gate.test`' "$TMP"/issues/*/29809.md \
+  && ok "leak: the issue is told the failing file and why the base was not judged" || bad "leak: issue text: $(cat "$TMP"/issues/*/29809.md)"
+echo "=== the base-alone run alone trips the leak guard: the integrated red stands (#543) ==="
+# The integrated tree fails t_bl.test on both runs (the retest is clean); only the run on master
+# alone, where the file does not exist, names the list twice.
+cat > "$TMP/gate-baseleak.sh" <<'G'
+if [ -n "${AUTOCODER_GATE_RETEST_FILES:-}" ] && [ ! -e t_bl.test ]; then
+  echo "gate: EXPLICIT file list (AUTOCODER_GATE_RETEST_FILES)"; echo "nested: AUTOCODER_GATE_RETEST_FILES inherited"; echo "FAIL t_gate.test"; exit 1
+fi
+echo "selected: t_bl.test"; echo "FAIL t_bl.test"; exit 1
+G
+BEFORE_BL=$(git rev-parse origin/master)
+run_one 29811 t_bl.test x "bash $TMP/gate-baseleak.sh"
+grep -q "INFRASTRUCTURE" "$LOG" && bad "base leak: INFRASTRUCTURE verdict" || ok "base leak: no INFRASTRUCTURE verdict"
+grep -q "The failure reproduced on the same tree" "$LOG" && ok "base leak: the same-tree retest confirmed the red" || bad "base leak: $(cat "$LOG")"
+grep -q "on origin/master alone (tree .*): 2 lines name it" "$LOG" && ok "base leak: the base run is the one set aside" || bad "base leak: $(grep -n 'set aside\|name it' "$LOG")"
+[ "$(attempt 29811)" = "gate-failed red_base=false" ] && ok "base leak: an ordinary red against the change" || bad "base leak: attempt: $(attempt 29811)"
+[ "$(git rev-parse origin/master)" = "$BEFORE_BL" ] && ok "base leak: nothing landed" || bad "base leak: master moved"
 echo "=== AUTOCODER_GATE_RETEST_BANNER= turns the leak check off ==="
 AUTOCODER_GATE_RETEST_BANNER= run_one 29810 t_gate2.test leak "bash $TMP/gate-leak.sh"
 grep -q "Gating origin/master" "$LOG" && ok "banner off: judged against the base" || bad "banner off: $(cat "$LOG")"

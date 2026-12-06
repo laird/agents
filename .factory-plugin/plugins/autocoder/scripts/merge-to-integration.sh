@@ -84,10 +84,12 @@
 #     per file, whether it fails on the base too or passes there (this change's).
 #     AUTOCODER_GATE_RETEST_DIR names the worktree the list is for (#530): the gate command
 #     honours the list only there and unsets both variables before it starts tests, since a
-#     test that runs the gate command would otherwise inherit them. A retest, scoped or base
-#     run whose output names the list on more than one non-pass line (the gate's banner, then
-#     a nested run quoting it) reached no verdict and is refused as INFRASTRUCTURE (exit 3);
-#     AUTOCODER_GATE_RETEST_BANNER sets that line's regex, empty turns the check off.
+#     test that runs the gate command would otherwise inherit them. A list run whose output
+#     names the list on more than one non-pass line (the gate's banner, then a nested run
+#     quoting it) reached no verdict: a scoped re-gate falls back to the full gate, and the
+#     same-tree retest or the base run is set aside (#543), so the integrated tree's own red
+#     stands as an ordinary red (exit 2) instead of an INFRASTRUCTURE verdict that re-offered
+#     every member. AUTOCODER_GATE_RETEST_BANNER sets that line's regex, empty turns it off.
 #     Two things are required before that comparison counts:
 #       * neither run was an INFRASTRUCTURE refusal. A gate that stopped because the host
 #         could not run it (a disk-space stage over its threshold, ENOSPC, a tool that is
@@ -1451,19 +1453,15 @@ _gate_retest_leak() {  # <offset>
   [ "$rc" -le 1 ] || echo "⚠️  AUTOCODER_GATE_RETEST_BANNER is not a valid extended regex ('${pat}'); the retest leak check (#530) did not run" >&2
   [ "${n:-0}" -gt 1 ] && printf '%s\n' "$n"
 }
-# A run the leak contaminated reached no verdict on <where> (tree <tree>): refused in the shape
-# a train's classifier reads as INFRASTRUCTURE, so no member is charged or bisected.
-_refuse_retest_leak() {
-  local where="$1" tree="$2" n="$3" files="$4"
-  echo "::error::merge-to-integration: INFRASTRUCTURE -- the retest list leaked into a nested gate run on ${where}: ${n} lines name it (AUTOCODER_GATE_RETEST_FILES, #530)"
-  echo "   A test that runs the gate command inherited the list, so that run tested the gate's explicit-list mode, not this tree. No verdict on origin/${INTEGRATION_BRANCH} or this change. NOT pushing."
-  echo "   Fix the gate command: honour the list only in \$AUTOCODER_GATE_RETEST_DIR, and unset AUTOCODER_GATE_RETEST_FILES and AUTOCODER_GATE_RETEST_DIR before it starts tests. Branch '${FEATURE}' is untouched."
-  # The contaminated run's record is keyed by the list (gate-cache-fns.sh); the plain one too.
-  AUTOCODER_GATE_RETEST_FILES="$files" gate_cache_forget "$tree" "$TEST_CMD"
-  _retest_clear
-  gate_cache_forget "$tree" "$TEST_CMD"
-  LANDING_CAUSE=infra
-  _fail 3 "INFRASTRUCTURE: the retest list (AUTOCODER_GATE_RETEST_FILES) leaked into a nested gate run on ${where}, so that run reached no verdict (#530). Nothing about this change is in doubt and nothing landed; make the gate command unset the list before it starts tests, then relaunch the merge; branch \`${FEATURE}\` is intact"
+# A leak in an ATTRIBUTION run (the same-tree retest or the base-alone run, #543). The first gate
+# already failed with named files on this tree, so that red is real; only the attribution run is
+# contaminated. Refusing the whole merge as INFRASTRUCTURE threw that red away: a train re-offered
+# every member, the defect included, after a full gate cycle with no verdict. The contaminated run
+# is dropped instead (its list-keyed cache record forgotten) and judging goes on without it.
+_retest_leak_no_verdict() {  # <where> <tree> <count> <files>
+  echo "⚠️  The retest list leaked into a nested gate run on $1: $3 lines name it (AUTOCODER_GATE_RETEST_FILES, #530). That run reached no verdict and is set aside; the integrated tree's own red stands (#543)."
+  echo "   Fix the gate command: honour the list only in \$AUTOCODER_GATE_RETEST_DIR, and unset AUTOCODER_GATE_RETEST_FILES and AUTOCODER_GATE_RETEST_DIR before it starts tests."
+  AUTOCODER_GATE_RETEST_FILES="$4" gate_cache_forget "$2" "$TEST_CMD"
 }
 
 # One line per re-run file (#298): fails on the base too (red base, not this change's) or
@@ -1636,29 +1634,27 @@ _gate_integrated_tree() {
     flaky_at=$(_gate_log_size)
     _g0=$SECONDS GATE_INFLIGHT_T0=$SECONDS
     _stage_timings_begin
-    if _gate_in_slot "$WORKTREE_DIR" "$TEST_CMD" 2>&1 | tee -a "$GATE_LOG"; then
-      _landing_gate_done $((SECONDS - _g0))
-      _stage_timings_end
-      _retest_clear
-      if leak=$(_gate_retest_leak "$flaky_at"); then
-        _refuse_retest_leak "the second run of the integrated tree ${tree:0:8}" "$tree" "$leak" "$retest_files"
-      fi
+    local retest_passed=0 retest_leak=""
+    _gate_in_slot "$WORKTREE_DIR" "$TEST_CMD" 2>&1 | tee -a "$GATE_LOG" && retest_passed=1
+    _landing_gate_done $((SECONDS - _g0))
+    _stage_timings_end
+    _retest_clear
+    if retest_leak=$(_gate_retest_leak "$flaky_at"); then
+      # A pass under a leak is no evidence of a flake, and a fail under one is no confirmation:
+      # the run is set aside and the first gate's red goes to the base run (#543).
+      _retest_leak_no_verdict "the second run of the integrated tree ${tree:0:8}" "$tree" "$retest_leak" "$retest_files"
+    elif [ "$retest_passed" -eq 1 ]; then
       echo "merge-to-integration: FLAKY -- $(printf '%s\n' $retest_files | _join_lines) failed on the integrated tree ${tree:0:8} and passed on a second run of the same tree: the failure did not reproduce, so it is nobody's. NOT pushing."
       echo "   A flake is filed and fixed, never landed over: relaunch the merge; a train re-gates the same members once."
       gate_cache_forget "$tree" "$TEST_CMD"
       LANDING_CAUSE=flaky
       _fail 3 "FLAKY: \`$(printf '%s\n' $retest_files | _join_lines)\` failed on the integrated tree ${tree:0:8} and passed on a second run of the same tree. The failure did not reproduce, so nothing about this change is in doubt and nothing landed; file the flake, then relaunch the merge; branch \`${FEATURE}\` is intact"
+    else
+      if infra=$(_gate_infra_line "$flaky_at"); then
+        _refuse_infrastructure "the second run of the integrated tree ${tree:0:8}" "$tree" "$tree" "$infra"
+      fi
+      echo "   The failure reproduced on the same tree; judging it against origin/${INTEGRATION_BRANCH} alone."
     fi
-    _landing_gate_done $((SECONDS - _g0))
-    _stage_timings_end
-    _retest_clear
-    if infra=$(_gate_infra_line "$flaky_at"); then
-      _refuse_infrastructure "the second run of the integrated tree ${tree:0:8}" "$tree" "$tree" "$infra"
-    fi
-    if leak=$(_gate_retest_leak "$flaky_at"); then
-      _refuse_retest_leak "the second run of the integrated tree ${tree:0:8}" "$tree" "$leak" "$retest_files"
-    fi
-    echo "   The failure reproduced on the same tree; judging it against origin/${INTEGRATION_BRANCH} alone."
   fi
   base_tree=$(git rev-parse "${base_sha}^{tree}")
   echo "❌ Tests fail on the integrated tree ${tree:0:8} (${#integrated_failures[@]} named failure(s))."
@@ -1687,8 +1683,16 @@ _gate_integrated_tree() {
   _landing_gate_done $((SECONDS - _g0))
   _stage_timings_end
   if [ -n "$retest_files" ] && leak=$(_gate_retest_leak "$base_at"); then
+    # The base run is contaminated, so it says nothing about the base (#543). The integrated
+    # tree failed with these files on its own run: that red stands, as an ordinary red against
+    # this change (a train attributes it by the failing files, #378), never an infrastructure
+    # verdict that re-offers every member with the defect still in.
     _remove_worktree "$BASE_WORKTREE_DIR"
-    _refuse_retest_leak "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$leak" "$retest_files"
+    _retest_clear
+    _retest_leak_no_verdict "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$leak" "$retest_files"
+    echo "❌ Tests fail on the integrated tree ${tree:0:8}, and origin/${INTEGRATION_BRANCH} alone reached no verdict, so the integrated tree's red stands against this change. NOT pushing."
+    GATE_BOUNCE=1
+    _fail 2 "tests fail on the integrated tree ${tree:0:8}: \`$(printf '%s\n' $retest_files | _join_lines)\`; origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8}) reached no verdict because the retest list leaked into a nested gate run (#530), so the integrated tree's red stands (#543). Fix the gate command to unset AUTOCODER_GATE_RETEST_FILES before it starts tests"
   fi
   _retest_report "$base_at" "$_base_green" "$retest_files"
   if [ "$_base_green" -eq 1 ]; then
