@@ -982,7 +982,8 @@ class Cycle:
         elif first == "red-base":
             self.log(f"red {self.cfg.integration}: the cycle ends, every member stays in the queue unfaulted")
         elif first == "regen" and self.regen_returned:
-            self.continue_after_regen_return(members)
+            # The second gate's verdict is the cycle's: a landing there counts for pacing and the batch limit.
+            first = self.continue_after_regen_return(members) or first
         elif first == "regen":
             self.log("the assembled tree could not be regenerated: the cycle ends, nobody blamed")
         elif first == "conflicted":
@@ -1253,25 +1254,26 @@ class Cycle:
         """#546: the assembled regeneration failed, and the members whose tree fails it ALONE were returned. Every
         other member passed it alone, so this cycle re-assembles them without the returned ones and gates them now,
         rather than ending and leaving them to a re-plan on the next tick. A second regeneration failure on that
-        set (an interaction between members) ends the cycle as before; a red gate is attributed or bisected."""
+        set (an interaction between members) ends the cycle as before; a red gate is attributed or bisected.
+        Returns the gate's verdict (None when nothing was gated), which then stands as the cycle's first verdict."""
         returned = self.regen_returned
         self.regen_returned = []
         rest = self.still_in(members)
         if not rest:
-            self.log("the assembled tree could not be regenerated; every member it names was returned and nothing is left to gate")
-            return
+            return None
         self.log(f"regeneration returned {' '.join('#' + m['issue'] for m in returned)}; gating the remaining {len(rest)} in this cycle: "
                  + " ".join("#" + m["issue"] for m in rest))
         if not self.budget():
-            return
+            return None
         v = self.gate_set(rest, replan=True)
         if v == "red":
             self.bisect_or_attribute(self.still_in(rest))
         elif v == "regen":
             self.regen_returned = []
-            self.log("the re-assembled tree could not be regenerated either: the cycle ends, the rest stay in the queue")
+            self.log("the re-assembled set could not be assembled or regenerated: the cycle ends, the rest stay in the queue")
         elif v not in ("green", "empty"):
             self.log(f"the re-assembled set's gate ended {v}: the cycle ends, the rest stay in the queue")
+        return v
 
     def regenerate(self, scratch, base, assembled):
         """The project's regeneration on the ASSEMBLED tree, committed, so the tree the gate records is the

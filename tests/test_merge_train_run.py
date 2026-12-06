@@ -1657,6 +1657,7 @@ def test_a_regeneration_that_fails_on_one_member_alone_returns_that_member_and_g
     assert "fails on this member's tree alone" in fx.comments(issues[1])
     assert fx.on_master(0) and fx.on_master(2) and not fx.on_master(1)
     assert [fx.state_of(i) for i in issues] == ["CLOSED", "OPEN", "CLOSED"]
+    assert cyc.first_verdict == "green"                           # the cycle landed: the daemon follows on at once
 
 
 def test_a_regeneration_that_fails_again_without_the_returned_member_ends_the_cycle(fx):
@@ -1671,6 +1672,7 @@ def test_a_regeneration_that_fails_again_without_the_returned_member_ends_the_cy
     assert [str(i) for i in cyc.returned_total] == [str(issues[1])]
     assert [fx.state_of(i) for i in issues] == ["OPEN"] * 3
     assert not fx.on_master(0) and not fx.on_master(2)
+    assert cyc.first_verdict == "regen"
 
 
 def test_a_regeneration_every_member_fails_alone_blames_nobody(fx):
