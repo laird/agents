@@ -1,6 +1,6 @@
 # Agent Protocols
 
-This repo gives AI coding agents (Claude Code, Codex, Gemini, Droid and others) two plugins: ready-made workflows they follow to take on larger pieces of software work with less hand-holding. You install a plugin into your agent, run one of its commands in your project, and the agent works through the job step by step, testing as it goes and leaving a record of what it did.
+This repo gives AI coding agents (Claude Code, Codex, Gemini, Droid and others) two plugins: ready-made workflows they follow to take on larger pieces of software work with less hand-holding. You install a plugin into your agent, run one of its commands in your project, and the agent works through the job step by step, testing as it goes and leaving a record of what it did (reports, plans, commits and issue comments).
 
 The two plugins answer different questions.
 
@@ -33,7 +33,7 @@ It suits a team or solo developer with more well-defined issues than time, who w
 | Work through an existing issue backlog, then keep finding and fixing problems | **Autocoder** |
 | Both: modernize first, then keep it healthy | Modernize, then Autocoder |
 
-The two plugins can be installed independently or together. They started as .NET migration tooling and now work with any language. The repo is mainly maintained for personal use. It is tested on Linux, macOS and WSL. Native Windows is not supported.
+Each plugin's commands and full documentation are under [Plugins](#plugins) below. The two plugins can be installed independently or together. They started as .NET migration tooling and now work with any language. The repo is mainly maintained for personal use. It is tested on Linux, macOS and WSL. Native Windows is not supported.
 
 ## Start here
 
