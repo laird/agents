@@ -1461,8 +1461,8 @@ class Cycle:
                                            "train": train, "sha": sha, "tag": tag, "startedAt": now_iso(),
                                            "members": [str(m["issue"]) for m in members]}
                     self.state.save_cycle(self.record)
+                deferred = False          # first: a signal between the two must not decrement twice in finally
                 _SIGNALS["defer"] -= 1
-                deferred = False
                 _raise_pending_stop()   # a stop that arrived meanwhile ends the follower here, the gate recorded
                 code = proc.wait()
             except FollowerStopped as e:
