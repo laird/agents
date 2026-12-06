@@ -2807,13 +2807,13 @@ def test_daemon_stop_returns_at_once_with_no_cycle_and_now_warns_that_a_live_gat
     rc = fx.rc()
     state = R.State(rc)
     r = sh(sys.executable, str(CLI), "daemon", "--stop", cwd=fx.work)   # no daemon at all
-    assert "stop requested" in r.stdout and "Waiting" not in r.stdout
+    assert r.stdout.startswith("stop requested: ") and len(r.stdout.splitlines()) == 1   # returned at once, no wait
     holder = R.Daemon(rc, log=lambda m: None)
     assert holder.acquire()[0]
     p = None
     try:
         r = sh(sys.executable, str(CLI), "daemon", "--stop", "--timeout", "30", cwd=fx.work)   # a daemon, no cycle in flight
-        assert r.returncode == 0 and "Waiting" not in r.stdout and "stop requested" in r.stdout
+        assert r.returncode == 0 and r.stdout.startswith("stop requested: ") and len(r.stdout.splitlines()) == 1
         p = _fake_live_gate(state)
         r = sh(sys.executable, str(CLI), "daemon", "--stop", "--now", cwd=fx.work)
         assert r.returncode == 0 and "--now does not wait for the live gate g1 of train/abc (#7)" in r.stdout
