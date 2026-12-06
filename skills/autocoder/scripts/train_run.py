@@ -1132,11 +1132,15 @@ class Cycle:
                 self.say.say(issue, f"held: red master {', '.join('#' + str(n) for n in r.get('red') or [])}: `{r['branch']}` @ `{tip}` {r['note']}.")
                 self.state.tell(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip)
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is held: told once, not planned while the red is open")
-            elif r["state"] == "dep-held" and not self.state.told(f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}", issue, tip):
+            elif r["state"] == "dep-held" and not self.state.told(dep_key := (
+                    f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}"
+                    # #544: a hold on an unreadable dependency is told apart, so the hold that follows once the
+                    # tracker reads it again (open) is told too.
+                    + ("-unreadable" if "state unreadable" in (r.get("note") or "") else "")), issue, tip):
                 # #458: once per tip AND dependency set, like `held`: a READY with an open dependency is listed, never planned.
                 self.say.say(issue, f"held: `{r['branch']}` @ `{tip}` {r['note']}.")
-                self.state.tell(f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}", issue, tip)
-                self.log(f"#{issue} ({r['branch']} @ {tip}) is dep-held: told once, not planned while its dependency is open")
+                self.state.tell(dep_key, issue, tip)
+                self.log(f"#{issue} ({r['branch']} @ {tip}) is dep-held: told once, not planned while its dependency is open or unreadable")
             elif r.get("followed") and not self.state.told("followed-tip", issue, tip):
                 self.say.say(issue, f"`{r['branch']}`: {r['followed']}. No new READY is needed for a rebase or fast-forward of the same work.")
                 self.state.tell("followed-tip", issue, tip)
