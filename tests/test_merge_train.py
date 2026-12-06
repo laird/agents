@@ -379,6 +379,53 @@ def test_landing_proof_reads_an_adjacent_append_conflict_as_landed(fx):
     assert T.landing_proof(cfg, "origin/feature/c") == ""
 
 
+def test_landing_proof_reads_a_folded_duplicate_addition_as_landed(fx):
+    """#545: two members added the same function at the same spot; the landing holds it ONCE, somewhere a
+    member's stale hunk no longer lines up with. Re-merging that member is clean but adds the function a
+    second time. Every line it added is in master, so the proof says `duplicate-add`; a member whose
+    function body differs from master's copy is still not landed, and landing_gap names the missing line."""
+    cfg = fx.cfg()
+    base = "import os\n\ndef a():\n    pass\n\ndef z():\n    pass\n"
+    fn = "\ndef helper():\n    return 42\n"
+    fx.commit_on("master", {"t.py": base})
+    with_fn = "import os\n\ndef a():\n    pass\n" + fn + "\ndef z():\n    pass\n"
+    fx.branch("feature/a", {"t.py": with_fn})
+    fx.branch("feature/b", {"t.py": with_fn})
+    # the batch's assembly folded the two copies into one, after z(), and another landing edited the top
+    fx.commit_on("master", {"t.py": "import os\nimport sys\n\ndef a():\n    pass\n\ndef z():\n    pass\n" + fn},
+                 "squash of the batch")
+    ref_tree = sh("git", "rev-parse", "origin/master^{tree}", cwd=fx.work).stdout.strip()
+    merged = sh("git", "merge-tree", "--write-tree", "origin/master", "origin/feature/a", cwd=fx.work, check=False)
+    assert merged.returncode == 0 and merged.stdout.split()[0] != ref_tree   # the shape: clean, yet not ref's tree
+    for b in ("a", "b"):
+        assert T.landing_proof(cfg, f"origin/feature/{b}") == "duplicate-add: t.py"
+    # a member whose helper returns something else did not land: its own line is missing from master
+    fx.branch("feature/c", {"t.py": with_fn.replace("return 42", "return 7")})
+    assert T.landing_proof(cfg, "origin/feature/c") == ""
+    assert T.landing_gap(cfg, "origin/feature/c") == "t.py:     return 7"
+    # a member that adds lines master holds plus a new file is not this shape either
+    fx.branch("feature/d", {"t.py": with_fn, "new.py": "x = 1\n"})
+    assert T.landing_proof(cfg, "origin/feature/d") == ""
+
+
+def test_landing_gap_names_a_duplicate_readd_beside_a_driver_owned_difference(fx):
+    """#545: a re-merge that only re-adds lines master holds, beside a driver-owned file the re-merge rewrites,
+    is not proven (neither every path driver-owned nor every path a duplicate), but landing_gap says what it
+    is instead of implying lost work. A member missing a whole file still gets no such note."""
+    cfg = fx.cfg()
+    sh("git", "config", "merge.theirs.driver", "cp %B %A", cwd=fx.work)
+    attrs = (fx.work / ".gitattributes").read_text() if (fx.work / ".gitattributes").exists() else ""
+    fx.commit_on("master", {".gitattributes": attrs + "gen.txt merge=theirs\n", "gen.txt": "g0\n",
+                            "u.py": "def a():\n    pass\n\ndef z():\n    pass\n"})
+    fx.branch("feature/e", {"gen.txt": "g-e\n", "u.py": "def a():\n    pass\n\ndef f():\n    return 1\n\ndef z():\n    pass\n"})
+    fx.commit_on("master", {"gen.txt": "g-landed\n", "u.py": "def a():\n    pass\n\ndef z():\n    pass\n\ndef f():\n    return 1\n"},
+                 "landing that regenerated gen.txt and folded f() after z()")
+    assert T.landing_proof(cfg, "origin/feature/e") == ""
+    assert T.landing_gap(cfg, "origin/feature/e") == "re-merge duplicates lines origin/master already holds in u.py"
+    fx.branch("feature/d", {"u.py": "def a():\n    pass\n\ndef f():\n    return 1\n\ndef z():\n    pass\n", "new.py": "x = 1\n"})
+    assert "duplicates" not in T.landing_gap(cfg, "origin/feature/d")
+
+
 KEYED_ROW_DRIVER = """\
 import sys
 # A keyed-row merge driver over a file of one row per line (%O %A %B): the result is the rows either side
