@@ -356,15 +356,43 @@ def fmt_load(v: float | None) -> str:
 
 # ---------------------------------------------------------------- tree guard
 
-def tree_signature(cwd: str) -> str | None:
-    def git(*a: str) -> str | None:
-        r = subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True)
-        return r.stdout if r.returncode == 0 else None
-    tree = git("rev-parse", "HEAD^{tree}")
+GUARD_PATH_LINES = 40   # paths a guard failure lists before it counts the rest (#552)
+
+
+def _git(cwd: str, *a: str) -> str | None:
+    r = subprocess.run(["git", "-C", cwd, *a], capture_output=True, text=True)
+    return r.stdout if r.returncode == 0 else None
+
+
+def tree_snapshot(cwd: str) -> tuple[str, str, str] | None:
+    """(signature, HEAD's tree, the `git status --porcelain` text it hashed), or None outside a repo.
+    The signature is what the guard compares; the tree and the listing say what changed (#552)."""
+    tree = _git(cwd, "rev-parse", "HEAD^{tree}")
     if tree is None:
         return None
-    porcelain = git("status", "--porcelain", "--untracked-files=no") or ""
-    return f"{tree.strip()} tracked-changes:{hashlib.sha1(porcelain.encode()).hexdigest()[:12]}"
+    tree = tree.strip()
+    porcelain = _git(cwd, "status", "--porcelain", "--untracked-files=no") or ""
+    return f"{tree} tracked-changes:{hashlib.sha1(porcelain.encode()).hexdigest()[:12]}", tree, porcelain
+
+
+def tree_guard_paths(cwd: str, before: tuple[str, str, str], after: tuple[str, str, str],
+                     cap: int = GUARD_PATH_LINES) -> list[str]:
+    """The paths that changed between two snapshots, one line each, capped with a count of the rest (#552):
+    `committed <status> <path>` for a change to HEAD's tree (a stage committed), then `now <xy> <path>` for a
+    working-tree status line that appeared and `was <xy> <path>` for one that went away."""
+    lines = []
+    if before[1] != after[1]:
+        diff = _git(cwd, "diff", "--name-status", "--no-renames", before[1], after[1])
+        if diff is None:
+            lines.append(f"committed: HEAD's tree moved {before[1][:12]} -> {after[1][:12]} (cannot list the paths)")
+        else:
+            lines += [f"committed {' '.join(ln.split(chr(9), 1))}" for ln in diff.splitlines() if ln.strip()]
+    was, now = set(before[2].splitlines()), set(after[2].splitlines())
+    lines += [f"now {ln}" for ln in sorted(now - was, key=lambda x: x[3:])]
+    lines += [f"was {ln}" for ln in sorted(was - now, key=lambda x: x[3:])]
+    if len(lines) > cap:
+        lines = lines[:cap] + [f"... and {len(lines) - cap} more"]
+    return lines
 
 
 # ---------------------------------------------------------------- run
@@ -379,7 +407,8 @@ class Runner:
         self.stopping = False
         self.t0 = time.monotonic()
         self.last_print = self.t0
-        self.guard_before: str | None = None
+        self.guard_before: tuple[str, str, str] | None = None
+        self.guard_paths: list[str] = []
         self.guard_note = ""
         self.last_sample = 0.0
 
@@ -559,7 +588,7 @@ class Runner:
         last_exclusive = max((s.index for s in self.stages if s.exclusive and not s.earlier), default=-1)
         guard_armed = False
         if self.m.get("tree_guard") and last_exclusive == -1:
-            self.guard_before, guard_armed = tree_signature(self.cwd), True
+            self.guard_before, guard_armed = tree_snapshot(self.cwd), True
         hb = float(self.m.get("heartbeat_s", 60))
         self.say(f"{self.label}: {len(self.stages)} stage(s), concurrency {self.conc}, memory budget "
                  f"{str(self.budget) + ' MiB' if self.budget else 'unbounded'}, on failure {self.m.get('on_failure', 'cancel')}")
@@ -575,7 +604,7 @@ class Runner:
                     self.settle(s, rc)
                     if self.m.get("tree_guard") and not guard_armed and s.index == last_exclusive and rc == 0 \
                             and not running:
-                        self.guard_before, guard_armed = tree_signature(self.cwd), True
+                        self.guard_before, guard_armed = tree_snapshot(self.cwd), True
             if self.failed and not self.stopping:
                 self.stopping = True
                 if self.m.get("on_failure", "cancel") == "cancel":
@@ -619,16 +648,20 @@ class Runner:
         wall = time.monotonic() - self.t0
         guard_broken = False
         if self.m.get("tree_guard") and guard_armed and self.guard_before is not None and not self.failed:
-            after = tree_signature(self.cwd)
-            if after != self.guard_before:
+            after = tree_snapshot(self.cwd)
+            if after is None or after[0] != self.guard_before[0]:
                 guard_broken = True
                 self.guard_note = (f"the tree changed while the stages after the last exclusive stage ran: "
-                                   f"before {self.guard_before}, after {after}. A stage that mutates the tree "
-                                   f"must be declared exclusive so it runs before the tree is recorded")
+                                   f"before {self.guard_before[0]}, after {after[0] if after else None}. A stage that "
+                                   f"mutates the tree must be declared exclusive so it runs before the tree is recorded")
+                if after is not None:
+                    self.guard_paths = tree_guard_paths(self.cwd, self.guard_before, after)
         self.summary(wall)
         if self.failed or guard_broken:
             if guard_broken:
                 self.say(f"{self.label}: tree guard FAILED: {self.guard_note}")
+                for line in self.guard_paths:
+                    self.say(f"{self.label}: tree guard:   {line}")
             names = ", ".join(f"{s.name} (rc={s.rc})" for s in self.failed)
             self.say(f"{self.label}: FAIL{(' ' + names) if names else ''}{' + tree guard' if guard_broken else ''}"
                      f" in {wall:.0f} s")

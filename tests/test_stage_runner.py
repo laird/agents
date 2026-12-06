@@ -190,6 +190,28 @@ def test_tree_guard_fails_when_a_stage_after_the_barrier_changes_the_tree(tmp_pa
             top={"tree_guard": True}, cwd=repo, expect_rc=1)
     assert "tree guard FAILED" in p.stdout and "declared exclusive" in p.stdout
     assert p.stdout.splitlines()[-1].startswith("stage runner: FAIL") and "tree guard" in p.stdout.splitlines()[-1]
+    # #552: the failure names the path that changed, not only the two hashes.
+    assert "stage runner: tree guard:   now  M tracked.txt" in p.stdout.splitlines()
+
+
+def test_tree_guard_names_a_status_line_that_went_away(tmp_path):
+    repo = tmp_path / "r"; repo.mkdir(); _git_repo(repo)
+    (repo / "tracked.txt").write_text("dirty before the run\n")
+    p = run(tmp_path, [st("barrier", "true", exclusive=True), st("tidy", "git checkout -q -- tracked.txt")],
+            top={"tree_guard": True}, cwd=repo, expect_rc=1)
+    assert "stage runner: tree guard:   was  M tracked.txt" in p.stdout.splitlines()
+
+
+def test_tree_guard_caps_the_path_list_and_counts_the_rest(tmp_path):
+    repo = tmp_path / "r"; repo.mkdir(); _git_repo(repo)
+    for i in range(45):
+        (repo / f"f{i:02d}.txt").write_text("x\n")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "many"], check=True)
+    p = run(tmp_path, [st("barrier", "true", exclusive=True), st("touch", "for f in f*.txt; do echo y >> $f; done")],
+            top={"tree_guard": True}, cwd=repo, expect_rc=1)
+    listed = [ln for ln in p.stdout.splitlines() if ln.startswith("stage runner: tree guard:   ")]
+    assert len(listed) == 41 and listed[-1] == "stage runner: tree guard:   ... and 5 more"
 
 
 def test_tree_guard_catches_a_commit_by_a_stage(tmp_path):
@@ -197,6 +219,7 @@ def test_tree_guard_catches_a_commit_by_a_stage(tmp_path):
     p = run(tmp_path, [st("c", "echo two > tracked.txt && git commit -qam x")], top={"tree_guard": True},
             cwd=repo, expect_rc=1)
     assert "tree guard FAILED" in p.stdout
+    assert "stage runner: tree guard:   committed M tracked.txt" in p.stdout.splitlines()
 
 
 @pytest.mark.parametrize("manifest,needle", [
