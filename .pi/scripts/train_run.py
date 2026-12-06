@@ -57,6 +57,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -124,6 +125,21 @@ BATCH_VERDICTS = {"green": "green", "red": "red", "infra": "infra", "empty": "ab
 # signal that the gate was stopped from outside, not only the absence of a verdict; the gate's pid is in GATE_PID.
 GATE_STOP = "gate.stop"
 GATE_PID = "gate.pid"
+
+
+class FollowerStopped(BaseException):
+    """#558: the daemon got SIGTERM or SIGINT. Raised from its signal handler so the cycle stops following its gate
+    without ending it: the gate runs on in its own process group and records its own verdict, and the cycle record
+    keeps the `gate` entry (State.save_cycle) that a later daemon uses to find it. A BaseException, so no
+    `except Exception` on the way out reads it as a failed tick."""
+
+    def __init__(self, signum):
+        super().__init__(signum)
+        self.signum = signum
+        try:
+            self.name = signal.Signals(signum).name
+        except ValueError:
+            self.name = f"signal {signum}"
 # The gate's per-file retest verdicts (#298): each file that failed on the integrated tree, re-run on the
 # integration branch alone. "fails ... too" is the base's red; the other two wordings are the change's.
 RETEST_RED_RE = re.compile(r"^\s+(\S+): fails on origin/\S+ too \(red base, not this change's\)\s*$", re.M)
@@ -383,6 +399,21 @@ class State:
         return _read_json(self.cycle_path, {})
 
     def save_cycle(self, c):
+        """Write the cycle record (cycle.json). Keys: `started`, `limit`, `members` (issue, branch, tip, status, note),
+        `sets`, `skips`, `listing`, `trainBranches`, and while a gate runs, `gate` (#558):
+
+          gate.pid          the gate's process-group leader (also in the `gate.pid` file)
+          gate.start        that process's start time (_proc_start): with the pid it names one process, never a reused pid
+          gate.pidfile      the path of the `gate.pid` file
+          gate.log          the path of the gate's log (the cycle's own log of the gate command)
+          gate.train        the train branch it gates; gate.sha the commit; gate.tag the log tag (g1, g2, ...)
+          gate.members      the issues of the set it gates
+          gate.startedAt    when it was launched (UTC, ISO 8601)
+          gate.followerStopped  present only when the daemon stopped following it on a signal and left it running:
+                            {"ts": ..., "signal": "SIGTERM"}
+
+        The entry is written when the gate is launched and removed when the cycle has its verdict. A record that
+        still holds it after its process ended names a gate whose follower died; `live_gate` says whether it runs."""
         _write_json(self.cycle_path, c)
         # slice 1's queue reads current.tsv for `in-train`
         rows = [f"{m['issue']}\t{m['branch']}\t{m['tip']}" for m in c.get("members", []) if m["status"] in ("planned", "assembled", "gating")]
@@ -529,6 +560,46 @@ def stop_gate(state, reason="", grace=10.0):
             pass
         return 0, f"stopped the gate (process group {pid}) with SIGKILL after {grace:g}s; the cycle judges it abandoned"
     return 0, f"stopped the gate (process group {pid}); the cycle judges it abandoned"
+
+
+def _iso_age(ts):
+    """Seconds since an ISO 8601 UTC stamp (now_iso's form), or None."""
+    try:
+        t = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+    return max(0, int((datetime.now(timezone.utc) - t).total_seconds()))
+
+
+def gate_alive(gate):
+    """True while the process a cycle record's `gate` entry names still runs: its leader with the recorded start
+    time, or, once the leader has gone, its process group while the pidfile still names it."""
+    if not isinstance(gate, dict):
+        return False
+    try:
+        pid = int(gate.get("pid"))
+    except (TypeError, ValueError):
+        return False
+    start = str(gate.get("start") or "")
+    if start and _proc_start(pid) == start:
+        return True
+    pidfile = gate.get("pidfile")
+    return bool(start and pidfile and _read_gate_pid(Path(pidfile)) == (pid, start) and _group_alive(pid))
+
+
+def live_gate(state):
+    """The cycle record's `gate` entry when that gate still runs, else None (#558)."""
+    gate = state.cycle().get("gate")
+    return gate if gate_alive(gate) else None
+
+
+def describe_gate(gate):
+    """One line naming a gate: its train branch, members, pid, elapsed time and log."""
+    age = _iso_age(gate.get("startedAt"))
+    ran = f"{age // 60}m{age % 60:02d}s" if age is not None else "an unknown time"
+    who = " ".join(f"#{i}" for i in gate.get("members") or [])
+    return (f"gate {gate.get('tag') or '?'} of {gate.get('train') or '?'}" + (f" ({who})" if who else "")
+            + f", pid {gate.get('pid')}, running {ran}, log {gate.get('log') or '?'}")
 
 
 # ── the lease: one train at a time per repo and integration branch ──────────────────────
@@ -857,8 +928,12 @@ class Cycle:
             self.log(f"ABORT: a train is live ({holder}); one train at a time per repo and integration branch")
             return 1, []
         self.publisher("batch-begin", "--pid", str(os.getpid()))
+        stopped = False
         try:
             return self._run_locked(size, launchable)
+        except FollowerStopped:
+            stopped = True   # #558: the daemon is going down; its gate runs on, so nothing more is started here
+            raise
         finally:
             # #529: a write this cycle queued (a return comment that failed) is retried before the cycle lets go;
             # the cycle's log names every issue whose write is still queued. Nothing it raises may keep the lease.
@@ -870,7 +945,8 @@ class Cycle:
             # The fast lane rides behind the batch: an entry enqueued while this cycle was live waited for
             # it, and no other writer is due, so this cycle lands the lane now, under the publisher's
             # leases, whatever its own verdict. An empty lane costs nothing (drain takes no lease then).
-            self.drain_lane()
+            if not stopped:
+                self.drain_lane()
             lease.release()
 
     def _run_locked(self, size, launchable=None):
@@ -879,7 +955,8 @@ class Cycle:
         if f.returncode != 0:
             self.log(f"ABORT: git fetch {c.remote} failed in {c.repo}: {f.stderr.strip()}")
             return 3, []
-        self.reconcile()
+        if not self.reconcile():
+            return 1, []
         late = self.close_late_landings()
         if late and launchable is not None:
             launchable = [x for x in launchable if str(x) not in late]
@@ -1163,7 +1240,14 @@ class Cycle:
         is told, retried if it fails); the rest go back to the queue; the train branch is deleted."""
         old = self.state.cycle()
         if not old:
-            return
+            return True
+        gate = old.get("gate")
+        if gate_alive(gate):
+            # #558: a daemon stopped on a signal left this gate running. Reconciling now would delete its train
+            # branch and plan its members into a second gate beside it; nothing is planned until it ends.
+            self.log(f"ABORT: a gate left running by a stopped follower is still live ({describe_gate(gate)}); "
+                     f"nothing is planned until it ends")
+            return False
         self.log(f"reconciling a cycle left by a dead process (started {old.get('started')})")
         self.record = old
         for m in old.get("members", []):
@@ -1179,6 +1263,7 @@ class Cycle:
         for br in old.get("trainBranches", []):
             T.git(self.cfg.repo, "push", "-q", self.cfg.remote, "--delete", br)
         self.state.clear_cycle()
+        return True
 
     # ----- assembly -----
     def assemble(self, members):
@@ -1331,16 +1416,35 @@ class Cycle:
         self.state.dir.mkdir(parents=True, exist_ok=True)
         (self.state.dir / GATE_STOP).unlink(missing_ok=True)
         pidfile = self.state.dir / GATE_PID
+        keep_pidfile = False
         with open(log_path, "w") as lf:
             proc = subprocess.Popen(["bash", "-c", self.gate_command(train, sha)], stdout=lf, stderr=subprocess.STDOUT,
                                     cwd=str(self.cfg.repo), env=env, start_new_session=True)
             try:
                 # the start time beside the pid: stop_gate signals only this process, never one reusing a pid left
                 # in a pidfile that a killed daemon could not remove (#523 review)
-                pidfile.write_text(f"{proc.pid} {_proc_start(proc.pid)}\n")
+                start = _proc_start(proc.pid)
+                pidfile.write_text(f"{proc.pid} {start}\n")
+                # #558: the cycle record names the live gate, so a daemon stopped mid-gate leaves enough to find it
+                if self.record:
+                    self.record["gate"] = {"pid": proc.pid, "start": start, "pidfile": str(pidfile), "log": str(log_path),
+                                           "train": train, "sha": sha, "tag": tag, "startedAt": now_iso(),
+                                           "members": [str(m["issue"]) for m in members]}
+                    self.state.save_cycle(self.record)
                 code = proc.wait()
+            except FollowerStopped as e:
+                # #558: the daemon got SIGTERM or SIGINT. The gate is not ended: it runs on in its own process group,
+                # records its own verdict, and gate.pid and the record's `gate` entry still name it. No batch row is
+                # written for it here (the exception skips judge and the timing row), so it is never `aborted`.
+                keep_pidfile = True
+                if self.record.get("gate"):
+                    self.record["gate"]["followerStopped"] = {"ts": now_iso(), "signal": e.name}
+                    self.state.save_cycle(self.record)
+                self.log(f"{e.name}: stopped following the gate and left it running ({describe_gate(self.record.get('gate') or {'pid': proc.pid, 'tag': tag, 'train': train, 'log': str(log_path)})})")
+                raise
             except BaseException:
-                # the daemon itself is going down: take the gate's group with it, as subprocess.run took the gate
+                # anything else that ends the waiter (a Ctrl-C of a hand `run`): take the gate's group with it, as
+                # subprocess.run took the gate
                 try:
                     os.killpg(proc.pid, 9)
                 except OSError:
@@ -1348,7 +1452,10 @@ class Cycle:
                 proc.wait()
                 raise
             finally:
-                pidfile.unlink(missing_ok=True)
+                if not keep_pidfile:
+                    pidfile.unlink(missing_ok=True)
+                    if self.record.pop("gate", None) is not None:
+                        self.state.save_cycle(self.record)
         self.gates += 1
         return code, log_path, int(time.time() - t0)
 
@@ -2178,6 +2285,10 @@ class Daemon:
     (its text is the reason) holds every launch while it exists, and a `daemon.stop` file ends the loop
     at the next tick (a running cycle finishes first). One daemon per state dir: `daemon.lock`.
 
+    #558: SIGTERM or SIGINT ends the daemon without ending a live gate. The follower stops; the gate runs on in its own
+    process group, records its own verdict, and stays named in gate.pid and the cycle record's `gate` entry. No batch
+    row is written for it, so it is never `aborted`. Until it ends, a new cycle plans nothing (reconcile).
+
     The READY-to-launch gap is a `launched` ledger row per member, written by the cycle (whoever ran
     it), so the weekly report shows the row whether the launch was a person's or the daemon's.
     """
@@ -2468,6 +2579,7 @@ class Daemon:
         self.log(f"daemon started (pid {os.getpid()}, interval {self.interval}s, state {self.state.dir}); "
                  f"stop: touch {self.stop_path}; pause: write a reason to {self.pause_path}")
         ticks = 0
+        previous = self._trap_signals()
         try:
             while True:
                 try:
@@ -2491,6 +2603,32 @@ class Daemon:
                 if v.endswith(":planned"):
                     continue   # more may be waiting behind the batch limit
                 self.sleep(self.interval)
+        except FollowerStopped as e:
+            gate = live_gate(self.state)
+            note = f"the gate runs on ({describe_gate(gate)})" if gate else "no gate was running"
+            self.log(f"{e.name}: the daemon ends; {note}")
+            try:
+                self._record("signalled", [], f"{e.name}; {note}"[:200])
+            except OSError:
+                pass
+            return 128 + e.signum
         finally:
+            for signum, handler in previous.items():
+                signal.signal(signum, handler)
             self.release()
+
+    @staticmethod
+    def _trap_signals():
+        """#558: SIGTERM and SIGINT raise FollowerStopped, so a stop or restart ends the daemon without ending a live
+        gate (its follower stops, the gate runs on). Only the main thread can set handlers; elsewhere none is set.
+        Returns the handlers replaced, for the caller to put back."""
+        def stop(signum, _frame):
+            raise FollowerStopped(signum)
+        previous = {}
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            try:
+                previous[signum] = signal.signal(signum, stop)
+            except ValueError:   # not the main thread
+                break
+        return previous
 

@@ -14,8 +14,13 @@
                          launch a cycle whenever the queue has a launchable item and no train holds the
                          lease; otherwise poll every S seconds (60). Holds, the lane and launched tips are
                          the queue's own rules. `daemon --stop` ends a running daemon at its next tick (a
-                         running cycle finishes first); `--pause REASON` / `--resume` hold and release every
-                         launch; `--status` says what it is doing. One daemon per state dir.
+                         running cycle finishes first) and, while a cycle is in flight, WAITS for it (#558):
+                         a progress line names the gate and its running time, and it returns once the daemon
+                         has exited (exit 1 if it is still running after --timeout S, 14400). With no cycle in
+                         flight it returns at once. `--stop --now` returns at once whatever is running.
+                         `--pause REASON` / `--resume` hold and release every launch; `--status` says what it
+                         is doing. One daemon per state dir. SIGTERM or SIGINT ends a daemon without ending
+                         its live gate: the gate runs on and records its own verdict (train_run.py, Daemon).
 
 Common: --repo DIR (default: the current directory), --config FILE (default: the main worktree's
 .autocoder.json, key `train`). Keys: see train_run.py and scripts/README-merge-train-run.md.
@@ -50,6 +55,43 @@ def daemon_status(state):
     return "; ".join(parts)
 
 
+def stop_daemon(state, now=False, timeout=14400, every=60, sleep=None, out=print):
+    """#558: request the stop, then wait while the daemon is still in a cycle, so a stop never costs a live gate's
+    verdict. Returns 0 once the daemon has exited (or at once when no cycle is in flight, or with --now), 1 when
+    it is still running after `timeout` seconds (the stop stays requested)."""
+    import time
+    sleep = sleep or time.sleep
+    (state.dir / "daemon.stop").write_text(f"stop requested {R.now_iso()}\n")
+    holder = R.Daemon.holder(state)
+    gate = R.live_gate(state)
+    if now:
+        out("stop requested: " + daemon_status(state))
+        if gate:
+            out(f"warning: --now does not wait for the live {R.describe_gate(gate)}; if the daemon is killed or "
+                f"restarted before that gate ends, the train loses its verdict")
+        return 0
+    if not holder or not (gate or state.cycle()):
+        out("stop requested: " + daemon_status(state))
+        return 0
+    out(f"stop requested; the daemon ({holder}) ends after its cycle. Waiting for it (at most {timeout}s; "
+        f"--now does not wait)")
+    t0 = time.time()
+    next_line = t0
+    while R.Daemon.holder(state):
+        waited = int(time.time() - t0)
+        if waited >= timeout:
+            out(f"the daemon is still running after {waited}s; the stop stays requested: " + daemon_status(state))
+            return 1
+        if time.time() >= next_line:
+            gate = R.live_gate(state)
+            what = f"waiting for the verdict of the {R.describe_gate(gate)}" if gate else "the cycle is between gates or closing out"
+            out(f"{R.now_iso()} waited {waited // 60}m{waited % 60:02d}s: {what}")
+            next_line = time.time() + every
+        sleep(min(1.0, max(0.05, every / 10)))
+    out("the daemon has exited: " + daemon_status(state))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--repo", default=".")
@@ -67,7 +109,11 @@ def main(argv=None):
     d.add_argument("--interval", type=int, default=60, help="seconds between ticks when nothing is launchable (60)")
     d.add_argument("--once", action="store_true", help="one tick, then exit (tests, cron)")
     d.add_argument("--max-ticks", type=int, default=0)
-    d.add_argument("--stop", action="store_true", help="end the running daemon at its next tick")
+    d.add_argument("--stop", action="store_true",
+                   help="end the running daemon at its next tick; waits while it is in a cycle (a live gate's verdict)")
+    d.add_argument("--now", action="store_true", help="with --stop: return at once, without waiting for a live gate")
+    d.add_argument("--timeout", type=int, default=14400, help="with --stop: the most seconds to wait (14400)")
+    d.add_argument("--progress-every", type=int, default=60, help="with --stop: seconds between progress lines (60)")
     d.add_argument("--pause", metavar="REASON", help="hold every launch until --resume")
     d.add_argument("--resume", action="store_true", help="release a --pause")
     d.add_argument("--status", action="store_true")
@@ -94,9 +140,10 @@ def main(argv=None):
             print(daemon_status(state))
             return 0
         if a.stop:
-            (state.dir / "daemon.stop").write_text(f"stop requested {R.now_iso()}\n")
-            print("stop requested: " + daemon_status(state))
-            return 0
+            return stop_daemon(state, now=a.now, timeout=a.timeout, every=a.progress_every,
+                               out=lambda m: print(m, flush=True))
+        if a.now:
+            ap.error("--now goes with --stop")
         if a.pause is not None:
             (state.dir / "daemon.pause").write_text(a.pause.strip() + "\n")
             print("paused: " + daemon_status(state))

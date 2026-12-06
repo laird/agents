@@ -2685,3 +2685,145 @@ def test_the_daemon_hands_its_launchable_list_to_the_cycle(fx):
     d = R.Daemon(fx.rc(), log=lambda m: None, interval=1, max_ticks=1, sleep=lambda s: None, cycle=Watch)
     assert d.loop() == 0
     assert seen == [sorted(issues)] or seen == [issues]
+
+
+# ── #558: a daemon stop or restart never costs a live gate its verdict ─────────────────
+SLOW_GATE = """#!/bin/bash
+# the fixture gate, held until $FX_STATE/release exists: a gate in flight that a test can stop the daemon under
+touch "$FX_STATE/gating"
+while [ ! -e "$FX_STATE/release" ]; do sleep 0.1; done
+exec bash "$(dirname "$0")/gate.sh" "$@"
+"""
+
+
+def _wait_for(pred, timeout=60, what="condition"):
+    import time as _t
+    deadline = _t.time() + timeout
+    while _t.time() < deadline:
+        if pred():
+            return
+        _t.sleep(0.1)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def _slow_daemon(fx):
+    """A daemon (the CLI, its own process) whose first cycle is gating one member under the held gate."""
+    (fx.root / "slow-gate.sh").write_text(SLOW_GATE)
+    fx.train["gate"] = f"bash {fx.root / 'slow-gate.sh'} {{train}} {{sha}}"
+    fx.write_config()
+    issue = fx.member(0)
+    state = R.State(fx.rc())
+    log = open(fx.root / "daemon.out", "w")
+    d = subprocess.Popen([sys.executable, str(CLI), "daemon", "--interval", "0"], cwd=fx.work, stdout=log, stderr=subprocess.STDOUT)
+    _wait_for(lambda: (fx.state / "gating").exists() and (state.dir / R.GATE_PID).exists() and state.cycle().get("gate"),
+              what="the daemon's gate to start")
+    return d, state, issue
+
+
+def _batch_rows(fx):
+    p = fx.state / "timings.log"
+    return [ln for ln in p.read_text().splitlines() if ln.startswith("batch ")] if p.exists() else []
+
+
+def _wait_gone(pid, timeout=60):
+    def gone():
+        try:
+            os.killpg(pid, 0)
+            return False
+        except ProcessLookupError:
+            return True
+    _wait_for(gone, timeout, f"gate group {pid} to end")
+
+
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGINT"])
+def test_sigterm_to_the_daemon_mid_gate_leaves_the_gate_running_and_writes_no_aborted_row(fx, signame):
+    # a SIGINT used to take the gate's group down with the waiter (killpg 9): the verdict was lost and the row aborted
+    import signal as _sig
+    sig = getattr(_sig, signame)
+    d, state, issue = _slow_daemon(fx)
+    try:
+        gate = state.cycle()["gate"]
+        assert gate["members"] == [str(issue)] and gate["train"] and gate["log"] and gate["pidfile"] == str(state.dir / R.GATE_PID)
+        d.send_signal(sig)
+        assert d.wait(30) == 128 + sig
+        out = (fx.root / "daemon.out").read_text()
+        assert f"{signame}: stopped following the gate and left it running" in out and "the gate runs on" in out
+        os.killpg(gate["pid"], 0)                                     # the gate's process group is still alive
+        rec = state.cycle()
+        assert rec["gate"]["followerStopped"]["signal"] == signame  # the record names the gate a new daemon must find
+        assert (state.dir / R.GATE_PID).exists() and R.live_gate(state)["pid"] == gate["pid"]
+        assert _batch_rows(fx) == []                                  # no batch row at all, so never `aborted`
+        assert json.loads((state.dir / "daemon.json").read_text())["verdict"] == "signalled"
+        # a cycle started meanwhile plans nothing beside the live gate (no second gate, the record kept)
+        logs = []
+        assert R.Cycle(fx.rc(), log=logs.append).run()[0] == 1
+        assert any("still live" in m for m in logs) and len(fx.gates()) == 0 and state.cycle().get("gate")
+        # the gate lands by itself, and the next cycle reconciles the record against git
+        (fx.state / "release").touch()
+        _wait_gone(gate["pid"])
+        assert fx.on_master(0) and R.live_gate(state) is None
+        assert fx.run()[0] == 0 and fx.state_of(issue).lower() == "closed" and state.cycle() == {}
+        assert not any("aborted" in r for r in _batch_rows(fx))
+    finally:
+        (fx.state / "release").touch()
+        if d.poll() is None:
+            d.kill()
+
+
+def test_daemon_stop_waits_for_the_live_gates_verdict_with_progress_and_returns_once_the_daemon_exited(fx):
+    d, state, issue = _slow_daemon(fx)
+    try:
+        stop = subprocess.Popen([sys.executable, str(CLI), "daemon", "--stop", "--progress-every", "1"], cwd=fx.work,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        import time as _t
+        _t.sleep(2.5)
+        assert stop.poll() is None and d.poll() is None              # still waiting: the gate has no verdict yet
+        (fx.state / "release").touch()
+        out, _ = stop.communicate(timeout=60)
+        assert stop.returncode == 0, out
+        assert d.poll() is not None and d.returncode == 0           # the daemon had exited when --stop returned
+        assert "waiting for the verdict of the gate g1" in out and f"#{issue}" in out and "running " in out
+        assert "the daemon has exited" in out
+        assert any("--verdict green" in r for r in _batch_rows(fx)) and fx.state_of(issue).lower() == "closed"
+        assert not (state.dir / "daemon.stop").exists() and state.cycle() == {}
+    finally:
+        (fx.state / "release").touch()
+        if d.poll() is None:
+            d.kill()
+
+
+def _fake_live_gate(state):
+    """A cycle record naming a live gate (a sleeping process group) and a daemon lock held by this process."""
+    p = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    state.dir.mkdir(parents=True, exist_ok=True)
+    (state.dir / R.GATE_PID).write_text(f"{p.pid} {R._proc_start(p.pid)}\n")
+    state.save_cycle({"started": R.now_iso(), "members": [{"issue": "7", "branch": "feature/m7", "tip": "0" * 40, "status": "gating"}],
+                      "gate": {"pid": p.pid, "start": R._proc_start(p.pid), "pidfile": str(state.dir / R.GATE_PID), "log": "/x/g1.log",
+                               "train": "train/abc", "sha": "1" * 40, "tag": "g1", "startedAt": R.now_iso(), "members": ["7"]}})
+    return p
+
+
+def test_daemon_stop_returns_at_once_with_no_cycle_and_now_warns_that_a_live_gate_s_verdict_will_be_lost(fx):
+    rc = fx.rc()
+    state = R.State(rc)
+    r = sh(sys.executable, str(CLI), "daemon", "--stop", cwd=fx.work)   # no daemon at all
+    assert "stop requested" in r.stdout and "Waiting" not in r.stdout
+    holder = R.Daemon(rc, log=lambda m: None)
+    assert holder.acquire()[0]
+    p = None
+    try:
+        r = sh(sys.executable, str(CLI), "daemon", "--stop", "--timeout", "30", cwd=fx.work)   # a daemon, no cycle in flight
+        assert r.returncode == 0 and "Waiting" not in r.stdout and "stop requested" in r.stdout
+        p = _fake_live_gate(state)
+        r = sh(sys.executable, str(CLI), "daemon", "--stop", "--now", cwd=fx.work)
+        assert r.returncode == 0 and "--now does not wait for the live gate g1 of train/abc (#7)" in r.stdout
+        assert "loses its verdict" in r.stdout and p.poll() is None
+        # without --now it waits, names the gate, and gives up at the bound with the stop still requested
+        r = sh(sys.executable, str(CLI), "daemon", "--stop", "--timeout", "2", "--progress-every", "1", cwd=fx.work, check=False)
+        assert r.returncode == 1, r.stdout
+        assert "waiting for the verdict of the gate g1 of train/abc (#7)" in r.stdout and "still running after" in r.stdout
+        assert (state.dir / "daemon.stop").exists() and p.poll() is None
+    finally:
+        holder.release()
+        if p is not None and p.poll() is None:
+            p.kill()
