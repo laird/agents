@@ -1161,9 +1161,10 @@ def next_train(cfg: Config, issue, branch: str):
         picked = pick_ready(cfg, ready_comments(data), issue)
         if not picked or picked.get("branch") not in names:
             return "land", "no READY names this branch: the train would not plan it"
-        deps = waiting_on(cfg, [{"number": int(issue), "body": data.get("body") or "", "labels": labels}]).get(int(issue))
+        waits, unreadable = waiting_detail(cfg, [{"number": int(issue), "body": data.get("body") or "", "labels": labels}])
+        deps = waits.get(int(issue))
         if deps:
-            return "land", f"depends on {', '.join('#' + str(d) for d in deps)} (open): the train would hold it"
+            return "land", f"{dep_held_note(deps, unreadable, issue).split(': not planned')[0]}: the train would hold it"
         if any(picked["branch"] in red["branches"] for red in red_master_open(cfg)):
             return "land", "the fix of an open red integration branch lands at once"
     except subprocess.CalledProcessError as e:
@@ -1584,24 +1585,65 @@ WAITS_LINE = re.compile(r"^⏳ #(\d+) waits on (.+)$")
 
 
 def waiting_on(cfg: Config, items) -> dict:
-    """{issue: [open dependencies]} for the listed items that wait on one (#458), by the claimable queue's own rule:
-    issue-deps.sh `_ideps_filter` over the items as listed (body `Depends on:` lines, the backend's native blockers,
-    a sub-task never gating its parent, an unreadable dependency counted as open), in ONE call per plan: the
-    GitHub backend reads the native blockers once and the outside dependencies in one batched request. A call that
-    exits non-zero raises, as a listing does: the queue is then not planned at all. That includes a GitHub
-    blocked-by scan that failed (#462), which fails the filter rather than reading as no blockers.
-    AUTOCODER_IGNORE_DEPENDENCIES=1 in the planner's environment makes every item free, as it does for a claim."""
+    """{issue: [unmet dependencies]}: waiting_detail()'s first half, for callers that need no more."""
+    return waiting_detail(cfg, items)[0]
+
+
+UNREADABLE_DEP_LINE = re.compile(r"^⏳ #(\d+) could not be read")
+
+
+def waiting_detail(cfg: Config, items, sleep=time.sleep):
+    """({issue: [unmet dependencies]}, {dependencies the tracker could not read}) for the listed items that wait on
+    one (#458), by the claimable queue's own rule: issue-deps.sh `_ideps_filter` over the items as listed (body
+    `Depends on:` lines, the backend's native blockers, a sub-task never gating its parent, an unreadable dependency
+    counted as unmet), in ONE call per plan: the GitHub backend reads the native blockers once and the outside
+    dependencies in one batched request. A call that exits non-zero raises, as a listing does: the queue is then not
+    planned at all. That includes a GitHub blocked-by scan that failed (#462), which fails the filter rather than
+    reading as no blockers. AUTOCODER_IGNORE_DEPENDENCIES=1 in the planner's environment makes every item free, as it
+    does for a claim.
+
+    The batched read can die in transport while the filter still exits 0, every dependency it could not read said on
+    stderr and counted unmet (#544): a closed dependency then held its item as if it were open. A pass that reports an
+    unreadable dependency is read again after each pause of TRACKER_RETRY_PAUSES, the back-off a single tracker call
+    uses, and the last read stands; the numbers it still could not read come back in the second half, so a hold on
+    them says the state was unreadable, never that the dependency is open."""
     if not items:
-        return {}
+        return {}, set()
     listed = json.dumps([{"number": it["number"], "body": it.get("body") or "", "labels": it.get("labels") or [],
                           "state": "OPEN"} for it in items])
-    r = tracker(cfg, "_ideps_filter", input=listed)
-    out = {}
-    for line in (r.stderr or "").splitlines():
-        m = WAITS_LINE.match(line.strip())
-        if m:
-            out[int(m.group(1))] = [int(n) for n in re.findall(r"#(\d+)", m.group(2))]
-    return out
+    attempt = 0
+    while True:
+        r = tracker(cfg, "_ideps_filter", input=listed)
+        out, unreadable = {}, set()
+        for line in (r.stderr or "").splitlines():
+            line = line.strip()
+            m = WAITS_LINE.match(line)
+            if m:
+                out[int(m.group(1))] = [int(n) for n in re.findall(r"#(\d+)", m.group(2))]
+            m = UNREADABLE_DEP_LINE.match(line)
+            if m:
+                unreadable.add(int(m.group(1)))
+        if not unreadable or attempt >= len(TRACKER_RETRY_PAUSES):
+            return out, unreadable
+        pause = TRACKER_RETRY_PAUSES[attempt]
+        attempt += 1
+        print(f"dependency read: {len(unreadable)} dependenc{'y' if len(unreadable) == 1 else 'ies'} could not be read "
+              f"(attempt {attempt} of {len(TRACKER_RETRY_PAUSES) + 1}); reading again in {pause}s", file=sys.stderr)
+        sleep(pause)
+
+
+def dep_held_note(deps, unreadable, issue) -> str:
+    """The `dep-held` note (#458): the open dependencies, and apart from them the ones the tracker could not read
+    (#544), so an owner waits out a tracker fault instead of looking for a dependency that is in fact closed."""
+    known = [d for d in deps if d not in unreadable]
+    lost = [d for d in deps if d in unreadable]
+    if not lost:
+        return DEP_HELD_NOTE.format(deps=", ".join(f"#{d}" for d in known), close="it closes" if len(known) == 1 else "they close",
+                                    issue=issue)
+    parts = ([f"depends on {', '.join(f'#{d}' for d in known)} (open)"] if known else []) \
+        + [f"{'depends on ' if not known else ''}{', '.join(f'#{d}' for d in lost)} (state unreadable: the tracker read failed)"]
+    return (f"{'; '.join(parts)}: not planned until {'they close and ' if known else ''}the tracker can be read again; "
+            f"a `first {issue}` override admits it now")
 
 
 DEP_HELD_NOTE = "depends on {deps} (open): not planned until {close}; a `first {issue}` override admits it now"
@@ -2115,7 +2157,7 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     say = log or (lambda line: None)
     counts = {} if listing is None else listing
     items = list_items(cfg, log=say, record=counts)
-    waits = waiting_on(cfg, items)   # once per listing: the items an open dependency holds (#458)
+    waits, unreadable_deps = waiting_detail(cfg, items)   # once per listing: the items an unmet dependency holds (#458, #544)
     in_flight = {int(x) for x in in_flight}
     gates = live_gates(cfg)   # once per listing: the host's live gates, which no item is planned beside
     reds = red_master_open(cfg)   # once per listing: the open red-integration issues (#7179), which hold every other item
@@ -2165,8 +2207,7 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
                 "until its fix is on the integration tip with a green gate",
                 "until CI on that landed tip is green")
         deps = [] if str(issue) in ov.first else waits.get(issue, [])
-        dep_note = DEP_HELD_NOTE.format(deps=", ".join(f"#{d}" for d in deps), close="it closes" if len(deps) == 1 else "they close",
-                                        issue=issue) if deps else ""
+        dep_note = dep_held_note(deps, unreadable_deps, issue) if deps else ""
         state, tip, note, (named_kind, named_text) = classify(cfg, ov, issue, picked, in_flight, skip_merge_check=skip, now=now, gates=gates,
                                                               hold_note=hold_note, dep_note=dep_note)
         if not skip and state in ("queue", "launched"):

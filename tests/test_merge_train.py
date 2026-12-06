@@ -2331,6 +2331,56 @@ def test_one_dependency_check_per_plan_however_many_readys(fx, monkeypatch):
     assert sorted(r["state"] for r in rows.values()) == ["dep-held", "queue", "queue"]
 
 
+# ── #544: a dependency the tracker could not read is not "open" ─────────────────────────────────────────
+def _unreadable_filter(real, a, blocker, times):
+    """A tracker whose dependency filter reports <blocker> unreadable <times> times (the batched read died in transport
+    while the filter exited 0), then answers for real."""
+    seen = []
+
+    def fake(cfg, *args, **kw):
+        if args[0] == "_ideps_filter" and len(seen) < times:
+            seen.append(1)
+            return subprocess.CompletedProcess(args, 0, "", f"⏳ #{blocker} could not be read (a tracker error): counted as unmet until it can be\n"
+                                                         f"⏳ #{a} waits on #{blocker}\n")
+        return real(cfg, *args, **kw)
+    return fake, seen
+
+
+def test_an_unreadable_dependency_is_read_again_before_it_holds_anything(fx, monkeypatch):
+    blocker = fx.issue("the dependency", labels=())
+    sh(sys.executable, str(ISSUES_FILE), "close", str(blocker), cwd=fx.work)
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.issue("depends on a closed issue", body=f"Depends on: #{blocker}\n")
+    fx.comment(a, "READY on `feature/a`")
+    fake, seen = _unreadable_filter(T.tracker, a, blocker, times=2)
+    monkeypatch.setattr(T, "tracker", fake)
+    monkeypatch.setattr(T, "TRACKER_RETRY_PAUSES", (0, 0, 0))
+    row = fx.queue()[a]
+    assert len(seen) == 2 and row["state"] == "queue" and row["deps"] == []
+
+
+def test_a_dependency_that_stays_unreadable_is_held_as_unreadable_not_open(fx, monkeypatch):
+    blocker = fx.issue("the dependency", labels=())
+    sh(sys.executable, str(ISSUES_FILE), "close", str(blocker), cwd=fx.work)
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.issue("depends on a closed issue", body=f"Depends on: #{blocker}\n")
+    fx.comment(a, "READY on `feature/a`")
+    fake, seen = _unreadable_filter(T.tracker, a, blocker, times=99)
+    monkeypatch.setattr(T, "tracker", fake)
+    monkeypatch.setattr(T, "TRACKER_RETRY_PAUSES", (0, 0, 0))
+    row = fx.queue()[a]
+    assert len(seen) == 4   # the first read and one per pause
+    assert row["state"] == "dep-held"
+    assert row["note"] == (f"depends on #{blocker} (state unreadable: the tracker read failed): not planned until the tracker "
+                           f"can be read again; a `first {a}` override admits it now")
+
+
+def test_dep_held_note_names_open_and_unreadable_dependencies_apart():
+    assert T.dep_held_note([4, 5], set(), 9) == "depends on #4, #5 (open): not planned until they close; a `first 9` override admits it now"
+    assert T.dep_held_note([4, 5], {5}, 9) == ("depends on #4 (open); #5 (state unreadable: the tracker read failed): not planned until "
+                                               "they close and the tracker can be read again; a `first 9` override admits it now")
+
+
 # ── #531: a READY naming a bare branch (no `/`) ──────────────────────────────────────────
 def test_branch_candidates_take_a_bare_name_only_in_the_branch_position():
     assert T.branch_candidates("READY `issue-1234-stacked` @ 4e990480b6 (prebank 5s)") == ["issue-1234-stacked"]
