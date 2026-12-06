@@ -1,11 +1,39 @@
 # Agent Protocols
 
-A multi-platform set of protocols, specialized agents, skills, and scripts for AI-assisted software work. It ships two complementary plugins:
+This repo gives AI coding agents (Claude Code, Codex, Gemini, Droid and others) two plugins: ready-made workflows they follow to take on larger pieces of software work with less hand-holding. You install a plugin into your agent, run one of its commands in your project, and the agent works through the job step by step, testing as it goes and leaving a record of what it did.
 
-1. **Modernize** — assess → plan → execute → improve, with six specialized agents
-2. **Autocoder** — autonomous issue resolution against GitHub, Jira, Azure DevOps, or a file-backed tracker, with testing and quality automation
+The two plugins answer different questions.
 
-The same ideas started as .NET framework-migration tooling and are now aimed at any language. The repo is primarily maintained for personal use. It is tested on Linux, macOS, and WSL. Native Windows is not supported.
+### Modernize: "This codebase is out of date. Bring it up to standard."
+
+Use Modernize when you have software that works but has fallen behind: an old framework version, dependencies that are no longer supported, known security vulnerabilities, thin tests or missing documentation. It upgrades that software until it is well tested, secure, documented, and running on current, well-supported dependencies.
+
+It runs as a project in four stages:
+
+1. **Assess** (`/assess`): inspect the codebase and report what is outdated, risky or missing, and whether modernizing is worth it.
+2. **Plan** (`/plan`): turn the assessment into a phased plan with estimates and risks.
+3. **Modernize** (`/modernize`): carry out the plan with a team of specialist agents (architect, coder, tester, security, documentation, and a coordinator), with quality gates between phases so nothing moves on while tests fail.
+4. **Retro** (`/retro`, then `/retro-apply`): review how it went and feed the lessons back into the process.
+
+It suits teams facing a framework upgrade (such as old .NET, Node.js, Python or Java versions), a language or platform migration, or a security clean-up of an older application.
+
+### Autocoder: "We have a backlog. Work through it."
+
+Use Autocoder when you have a list of issues (in GitHub, Jira, Azure DevOps, or a plain file) and want agents to work through it. One agent, or a swarm of them working in parallel, picks up issues in priority order: it fixes each one, tests it, has it reviewed, and merges it. When the backlog is empty it keeps going: it runs the full test suite and files new issues for any failures, improves test coverage, and writes proposals for improvements, which wait for a human to approve before any work starts.
+
+You stay in charge. Anything an agent cannot decide on its own, such as an unclear requirement, a design choice or a risky change, is labelled and parked for you rather than guessed at.
+
+It suits a team or solo developer with more well-defined issues than time, who wants steady progress on bugs and small features while keeping a human in the loop on direction.
+
+### Which one do I want?
+
+| If you want to… | Use |
+|---|---|
+| Upgrade an old application to current frameworks, dependencies and security standards | **Modernize** |
+| Work through an existing issue backlog, then keep finding and fixing problems | **Autocoder** |
+| Both: modernize first, then keep it healthy | Modernize, then Autocoder |
+
+The two plugins can be installed independently or together. They started as .NET migration tooling and now work with any language. The repo is mainly maintained for personal use. It is tested on Linux, macOS and WSL. Native Windows is not supported.
 
 ## Start here
 
