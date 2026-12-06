@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import time
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "plugins" / "autocoder" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -1230,6 +1231,11 @@ def test_a_failing_hooks_output_is_redacted_and_cannot_ping_or_break_the_report(
     for leak in ("abcdef1234567890", "u:pw@", "ghp_abcdefghijklmnop", "@someone", "#12", "`x`"):
         assert leak not in r, leak
     assert "exited 2" in r and "[redacted]" in r and r.count("`") == 4        # only the two code spans it opens
+    assert "@\u200bsomeone" in r and "#\u200b12" in r
+    assert "my secret pass" not in R._one_line("DB_PASSWORD='my secret pass' x")
+    t = time.time()
+    R._one_line("auth" * 50000 + "\n" + "x" * 100000)                       # a huge blob: bounded, not quadratic
+    assert time.time() - t < 1
 
 
 def test_a_hook_that_names_fewer_than_the_plugins_match_is_believed_and_the_rest_are_named(fx, tmp_path, monkeypatch):

@@ -92,7 +92,7 @@ HOOK_NAMED = "named by the project's attribute hook"   # a hook's verdict is bel
 
 _SECRET_RES = [
     (re.compile(r"(?i)\b(bearer|token|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [redacted]"),
-    (re.compile(r"(?i)\b([A-Za-z0-9_]*(?:token|secret|password|passwd|api_?key|auth)[A-Za-z0-9_]*)\s*[=:]\s*\S+"), r"\1=[redacted]"),
+    (re.compile(r"(?i)\b([A-Za-z0-9_]{0,40}(?:token|secret|password|passwd|api_?key|auth)[A-Za-z0-9_]{0,40})\s*[=:]\s*(?:'[^']*'|\"[^\"]*\"|\S+)"), r"\1=[redacted]"),
     (re.compile(r"://[^/\s:@]+:[^/\s@]+@"), "://[redacted]@"),
     (re.compile(r"\b(?:gh[pousr]_|github_pat_|glpat-|xox[abpr]-|sk-|AKIA)[A-Za-z0-9_-]{8,}"), "[redacted]"),
 ]
@@ -102,7 +102,7 @@ def _one_line(s, limit=200):
     """A hook's output for a log line and a tracker comment (#538): credential-looking text redacted, backticks
     and mention/reference markers neutralised so it cannot break the code span or ping anyone, whitespace
     collapsed, trimmed to `limit` characters."""
-    s = " ".join(str(s).split())
+    s = " ".join(str(s)[:limit * 10].split())   # bounded before the regexes: hook output can be any size
     for rx, sub in _SECRET_RES:
         s = rx.sub(sub, s)
     s = s.replace("`", "'").replace("@", "@\u200b").replace("#", "#\u200b")
