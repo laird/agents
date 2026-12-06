@@ -70,7 +70,8 @@ def stop_daemon(state, now=False, timeout=14400, every=60, sleep=None, out=print
             out(f"warning: --now does not wait for the live {R.describe_gate(gate)}; if the daemon is killed or "
                 f"restarted before that gate ends, the train loses its verdict")
         return 0
-    if not holder or not (gate or state.cycle()):
+    # in a cycle: a gate runs, a record exists, or the train lease is held (preflight and planning write no record yet)
+    if not holder or not (gate or state.cycle() or not R.lease_free(state)):
         out("stop requested: " + daemon_status(state))
         return 0
     out(f"stop requested; the daemon ({holder}) ends after its cycle. Waiting for it (at most {timeout}s; "

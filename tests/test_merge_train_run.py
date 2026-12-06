@@ -2827,3 +2827,40 @@ def test_daemon_stop_returns_at_once_with_no_cycle_and_now_warns_that_a_live_gat
         holder.release()
         if p is not None and p.poll() is None:
             p.kill()
+
+
+def test_a_stop_during_the_gate_launch_is_held_until_the_record_names_the_gate():
+    # #558 review: a signal between Popen and the record write must not leave a gate that nothing names
+    import signal as _sig
+    R._SIGNALS.update(defer=1, pending=None)
+    try:
+        R._on_stop_signal(_sig.SIGTERM, None)                         # deferred: noted, not raised
+        assert R._SIGNALS["pending"] == _sig.SIGTERM
+        R._raise_pending_stop()                                       # still deferred: nothing yet
+        R._SIGNALS["defer"] = 0
+        with pytest.raises(R.FollowerStopped) as e:
+            R._raise_pending_stop()
+        assert e.value.name == "SIGTERM" and R._SIGNALS["pending"] is None
+        with pytest.raises(R.FollowerStopped):
+            R._on_stop_signal(_sig.SIGINT, None)                      # not deferred: raised at once
+    finally:
+        R._SIGNALS.update(defer=0, pending=None)
+
+
+def test_a_live_process_group_under_another_start_time_is_not_the_recorded_gate(fx):
+    # #558 review: a reused pid (or a stray grandchild's group) must not hold every later cycle off
+    state = R.State(fx.rc())
+    p = _fake_live_gate(state)
+    try:
+        assert R.live_gate(state)
+        rec = state.cycle()
+        rec["gate"]["start"] = "not-its-start-time"
+        state.save_cycle(rec)
+        (state.dir / R.GATE_PID).write_text(f"{p.pid} not-its-start-time\n")
+        assert R.live_gate(state) is None
+        logs = []
+        R.Cycle(fx.rc(), log=logs.append).reconcile()
+        assert state.cycle() == {} and not (state.dir / R.GATE_PID).exists()   # reconciled, the stale pidfile removed
+        assert p.poll() is None                                                # and nothing was signalled
+    finally:
+        p.kill()

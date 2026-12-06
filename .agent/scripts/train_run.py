@@ -140,6 +140,25 @@ class FollowerStopped(BaseException):
             self.name = signal.Signals(signum).name
         except ValueError:
             self.name = f"signal {signum}"
+
+
+# #558 review: while a gate is being launched and recorded, the daemon's handler only notes a stop (a signal mask
+# would be inherited by the gate); it is raised once the record names the gate, or at the daemon's next check.
+_SIGNALS = {"defer": 0, "pending": None}
+
+
+def _on_stop_signal(signum, _frame):
+    if _SIGNALS["defer"]:
+        _SIGNALS["pending"] = _SIGNALS["pending"] or signum
+        return
+    raise FollowerStopped(signum)
+
+
+def _raise_pending_stop():
+    """Raise FollowerStopped for a stop that arrived while deferred (a no-op otherwise)."""
+    if not _SIGNALS["defer"] and _SIGNALS["pending"]:
+        signum, _SIGNALS["pending"] = _SIGNALS["pending"], None
+        raise FollowerStopped(signum)
 # The gate's per-file retest verdicts (#298): each file that failed on the integrated tree, re-run on the
 # integration branch alone. "fails ... too" is the base's red; the other two wordings are the change's.
 RETEST_RED_RE = re.compile(r"^\s+(\S+): fails on origin/\S+ too \(red base, not this change's\)\s*$", re.M)
@@ -572,8 +591,9 @@ def _iso_age(ts):
 
 
 def gate_alive(gate):
-    """True while the process a cycle record's `gate` entry names still runs: its leader with the recorded start
-    time, or, once the leader has gone, its process group while the pidfile still names it."""
+    """True while the process a cycle record's `gate` entry names still runs: its leader (the waiter the cycle
+    launched) with the recorded start time. Only that pair counts: a process group alone could be a reused pid's or
+    a stray grandchild's, and would hold every later cycle off for as long as it lived (#558 review)."""
     if not isinstance(gate, dict):
         return False
     try:
@@ -581,10 +601,7 @@ def gate_alive(gate):
     except (TypeError, ValueError):
         return False
     start = str(gate.get("start") or "")
-    if start and _proc_start(pid) == start:
-        return True
-    pidfile = gate.get("pidfile")
-    return bool(start and pidfile and _read_gate_pid(Path(pidfile)) == (pid, start) and _group_alive(pid))
+    return bool(start) and _proc_start(pid) == start
 
 
 def live_gate(state):
@@ -786,6 +803,7 @@ class Cycle:
         self.attribution_notes = []   # #538: what the last attribute() said about the hook, for the cycle report
         self.gates = 0
         self.abandoned = ""   # #523: the line of a gate this cycle abandoned; it ends the cycle
+        self.orphan_gate = False   # #558: reconcile found a live gate a stopped follower left; nothing else may land
         self.seq = 0
         self.record = {}
         self.landed_total, self.returned_total = [], []
@@ -945,7 +963,7 @@ class Cycle:
             # The fast lane rides behind the batch: an entry enqueued while this cycle was live waited for
             # it, and no other writer is due, so this cycle lands the lane now, under the publisher's
             # leases, whatever its own verdict. An empty lane costs nothing (drain takes no lease then).
-            if not stopped:
+            if not stopped and not self.orphan_gate:   # a live gate left by a stopped follower still gates this tip
                 self.drain_lane()
             lease.release()
 
@@ -1246,8 +1264,13 @@ class Cycle:
             # #558: a daemon stopped on a signal left this gate running. Reconciling now would delete its train
             # branch and plan its members into a second gate beside it; nothing is planned until it ends.
             self.log(f"ABORT: a gate left running by a stopped follower is still live ({describe_gate(gate)}); "
-                     f"nothing is planned until it ends")
+                     f"nothing is planned until it ends (stop-gate ends it)")
+            self.orphan_gate = True
             return False
+        if isinstance(gate, dict):
+            pidfile = self.state.dir / GATE_PID
+            if _read_gate_pid(pidfile) == (gate.get("pid"), str(gate.get("start") or "")):
+                pidfile.unlink(missing_ok=True)   # the ended gate's, kept when its follower stopped
         self.log(f"reconciling a cycle left by a dead process (started {old.get('started')})")
         self.record = old
         for m in old.get("members", []):
@@ -1418,8 +1441,15 @@ class Cycle:
         pidfile = self.state.dir / GATE_PID
         keep_pidfile = False
         with open(log_path, "w") as lf:
-            proc = subprocess.Popen(["bash", "-c", self.gate_command(train, sha)], stdout=lf, stderr=subprocess.STDOUT,
-                                    cwd=str(self.cfg.repo), env=env, start_new_session=True)
+            # #558 review: a stop that lands between the launch and the record is held until the record names the gate
+            _SIGNALS["defer"] += 1
+            deferred = True
+            try:
+                proc = subprocess.Popen(["bash", "-c", self.gate_command(train, sha)], stdout=lf, stderr=subprocess.STDOUT,
+                                        cwd=str(self.cfg.repo), env=env, start_new_session=True)
+            except BaseException:
+                _SIGNALS["defer"] -= 1
+                raise
             try:
                 # the start time beside the pid: stop_gate signals only this process, never one reusing a pid left
                 # in a pidfile that a killed daemon could not remove (#523 review)
@@ -1431,6 +1461,9 @@ class Cycle:
                                            "train": train, "sha": sha, "tag": tag, "startedAt": now_iso(),
                                            "members": [str(m["issue"]) for m in members]}
                     self.state.save_cycle(self.record)
+                _SIGNALS["defer"] -= 1
+                deferred = False
+                _raise_pending_stop()   # a stop that arrived meanwhile ends the follower here, the gate recorded
                 code = proc.wait()
             except FollowerStopped as e:
                 # #558: the daemon got SIGTERM or SIGINT. The gate is not ended: it runs on in its own process group,
@@ -1452,6 +1485,8 @@ class Cycle:
                 proc.wait()
                 raise
             finally:
+                if deferred:
+                    _SIGNALS["defer"] -= 1   # a stop still pending is raised at the daemon's next check
                 if not keep_pidfile:
                     pidfile.unlink(missing_ok=True)
                     if self.record.pop("gate", None) is not None:
@@ -2584,6 +2619,7 @@ class Daemon:
             while True:
                 try:
                     v = self.tick()
+                    _raise_pending_stop()
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except Exception as e:   # a tracker or git call that failed this tick (a GitHub API timeout) is not the daemon's end
@@ -2622,12 +2658,11 @@ class Daemon:
         """#558: SIGTERM and SIGINT raise FollowerStopped, so a stop or restart ends the daemon without ending a live
         gate (its follower stops, the gate runs on). Only the main thread can set handlers; elsewhere none is set.
         Returns the handlers replaced, for the caller to put back."""
-        def stop(signum, _frame):
-            raise FollowerStopped(signum)
         previous = {}
+        _SIGNALS["pending"] = None
         for signum in (signal.SIGTERM, signal.SIGINT):
             try:
-                previous[signum] = signal.signal(signum, stop)
+                previous[signum] = signal.signal(signum, _on_stop_signal)
             except ValueError:   # not the main thread
                 break
         return previous
