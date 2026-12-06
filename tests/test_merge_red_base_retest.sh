@@ -173,8 +173,9 @@ echo "selected: t_gate.test"; echo "FAIL t_gate.test"; exit 1
 G
 BEFORE_LEAK=$(git rev-parse origin/master)
 run_one 29809 t_gate.test leak "bash $TMP/gate-leak.sh"
-grep -q "INFRASTRUCTURE" "$LOG" && bad "leak: still an INFRASTRUCTURE verdict: $(grep -n INFRASTRUCTURE "$LOG")" || ok "leak: no INFRASTRUCTURE verdict"
-grep -q "FLAKY" "$LOG" && bad "leak: a contaminated pass was read as FLAKY" || ok "leak: a contaminated pass is not FLAKY"
+grep -q "reached no verdict, so the integrated tree's red stands against this change" "$LOG" \
+  && ok "leak: the integrated tree's red stands (not INFRASTRUCTURE)" || bad "leak: $(grep -n 'INFRASTRUCTURE\|NOT pushing' "$LOG")"
+grep -q "Gating origin/master" "$LOG" && ok "leak: a contaminated pass is not FLAKY: the base was gated" || bad "leak: no base run: $(grep -n 'FLAKY' "$LOG")"
 [ "$(grep -c "reached no verdict and is set aside" "$LOG")" -eq 2 ] && ok "leak: both list runs (the retest and the base) set aside" || bad "leak: set-aside lines: $(grep -c "set aside" "$LOG")"
 [ "$(git rev-parse origin/master)" = "$BEFORE_LEAK" ] && ok "leak: nothing landed" || bad "leak: master moved"
 [ "$(attempt 29809)" = "gate-failed red_base=false" ] && ok "leak: an ordinary red against the change" || bad "leak: attempt: $(attempt 29809)"
@@ -192,7 +193,8 @@ echo "selected: t_bl.test"; echo "FAIL t_bl.test"; exit 1
 G
 BEFORE_BL=$(git rev-parse origin/master)
 run_one 29811 t_bl.test x "bash $TMP/gate-baseleak.sh"
-grep -q "INFRASTRUCTURE" "$LOG" && bad "base leak: INFRASTRUCTURE verdict" || ok "base leak: no INFRASTRUCTURE verdict"
+grep -q "reached no verdict, so the integrated tree's red stands against this change" "$LOG" \
+  && ok "base leak: the integrated tree's red stands (not INFRASTRUCTURE)" || bad "base leak: $(grep -n 'INFRASTRUCTURE\|NOT pushing' "$LOG")"
 grep -q "The failure reproduced on the same tree" "$LOG" && ok "base leak: the same-tree retest confirmed the red" || bad "base leak: $(cat "$LOG")"
 grep -q "on origin/master alone (tree .*): 2 lines name it" "$LOG" && ok "base leak: the base run is the one set aside" || bad "base leak: $(grep -n 'set aside\|name it' "$LOG")"
 [ "$(attempt 29811)" = "gate-failed red_base=false" ] && ok "base leak: an ordinary red against the change" || bad "base leak: attempt: $(attempt 29811)"

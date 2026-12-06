@@ -1639,6 +1639,10 @@ _gate_integrated_tree() {
     _landing_gate_done $((SECONDS - _g0))
     _stage_timings_end
     _retest_clear
+    # A host condition decides first, as before: a leaked run that also hit the host is the host's.
+    if [ "$retest_passed" -eq 0 ] && infra=$(_gate_infra_line "$flaky_at"); then
+      _refuse_infrastructure "the second run of the integrated tree ${tree:0:8}" "$tree" "$tree" "$infra"
+    fi
     if retest_leak=$(_gate_retest_leak "$flaky_at"); then
       # A pass under a leak is no evidence of a flake, and a fail under one is no confirmation:
       # the run is set aside and the first gate's red goes to the base run (#543).
@@ -1650,9 +1654,6 @@ _gate_integrated_tree() {
       LANDING_CAUSE=flaky
       _fail 3 "FLAKY: \`$(printf '%s\n' $retest_files | _join_lines)\` failed on the integrated tree ${tree:0:8} and passed on a second run of the same tree. The failure did not reproduce, so nothing about this change is in doubt and nothing landed; file the flake, then relaunch the merge; branch \`${FEATURE}\` is intact"
     else
-      if infra=$(_gate_infra_line "$flaky_at"); then
-        _refuse_infrastructure "the second run of the integrated tree ${tree:0:8}" "$tree" "$tree" "$infra"
-      fi
       echo "   The failure reproduced on the same tree; judging it against origin/${INTEGRATION_BRANCH} alone."
     fi
   fi
@@ -1687,8 +1688,13 @@ _gate_integrated_tree() {
     # tree failed with these files on its own run: that red stands, as an ordinary red against
     # this change (a train attributes it by the failing files, #378), never an infrastructure
     # verdict that re-offers every member with the defect still in.
+    base_left=$(git -C "$BASE_WORKTREE_DIR" rev-parse "HEAD^{tree}" 2>/dev/null || echo "$base_tree")
     _remove_worktree "$BASE_WORKTREE_DIR"
     _retest_clear
+    # A host condition on the base run is the host's, not this change's: refused as before.
+    if [ "$_base_green" -eq 0 ] && infra=$(_gate_infra_line "$base_at"); then
+      _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra"
+    fi
     _retest_leak_no_verdict "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$leak" "$retest_files"
     echo "❌ Tests fail on the integrated tree ${tree:0:8}, and origin/${INTEGRATION_BRANCH} alone reached no verdict, so the integrated tree's red stands against this change. NOT pushing."
     GATE_BOUNCE=1
