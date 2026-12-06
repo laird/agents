@@ -539,23 +539,51 @@ def lines_present_in_conflicted_paths(cfg: Config, ref, tip, ref_tree, merged_tr
     return sorted(conflicted), ignored
 
 
+def _added_blocks(diff_text):
+    """The runs of added lines of a `git diff -U0`, each as its list of non-blank lines (empty runs dropped)."""
+    blocks, run = [], []
+    for ln in diff_text.split("\n"):
+        if ln.startswith("+") and not ln.startswith("+++"):
+            if ln[1:].strip():
+                run.append(ln[1:].rstrip("\r"))
+            continue
+        if run:
+            blocks.append(run)
+        run = []
+    if run:
+        blocks.append(run)
+    return blocks
+
+
+def _nonblank_lines(cfg: Config, spec):
+    blob = subprocess.run(["git", "-C", str(cfg.repo), "cat-file", "-p", spec], capture_output=True).stdout
+    return [ln.decode("utf-8", "replace").rstrip("\r") for ln in blob.split(b"\n") if ln.strip()]
+
+
+def _holds_block(lines, block):
+    """True when <block> occurs in <lines> as a contiguous run."""
+    n = len(block)
+    return any(lines[i:i + n] == block for i in range(len(lines) - n + 1))
+
+
+# A re-added run shorter than this is not evidence of a folded duplicate: a single `return None`, `}` or
+# `pass` occurs elsewhere in most files, so finding it in ref says nothing about this member (#545).
+DUPLICATE_MIN_LINES = 2
+
+
 def _readds_only_lines_ref_holds(cfg: Config, ref_tree, merged_tree, p):
-    """True when <merged_tree>:<p> is <ref_tree>:<p> with lines ADDED and none removed, and every added
-    non-blank line already occurs in <ref_tree>:<p> (the duplicate-add shape, #545)."""
+    """True when <merged_tree>:<p> is <ref_tree>:<p> with lines ADDED and none removed, and each added run
+    (its non-blank lines, at least DUPLICATE_MIN_LINES of them) already occurs in <ref_tree>:<p> as a
+    contiguous run: the duplicate-add shape (#545). Matched by block, not line by line, so a common line
+    the file holds elsewhere is not taken for the member's."""
     d = git(cfg.repo, "diff", "-U0", "--no-color", "--no-renames", ref_tree, merged_tree, "--", p)
     if d.returncode != 0:
         return False
-    added = []
-    for ln in d.stdout.splitlines():
-        if ln.startswith(("---", "+++")):
-            continue
-        if ln.startswith("-"):
-            return False
-        if ln.startswith("+"):
-            added.append(ln[1:])
-    held = {ln.decode("utf-8", "replace").rstrip("\r\n") for ln in _line_counts(cfg, f"{ref_tree}:{p}")}
-    real = [a for a in added if a.strip()]
-    return bool(real) and all(a in held for a in real)
+    if any(ln.startswith("-") and not ln.startswith("---") for ln in d.stdout.split("\n")):
+        return False
+    blocks = _added_blocks(d.stdout)
+    held = _nonblank_lines(cfg, f"{ref_tree}:{p}")
+    return bool(blocks) and all(len(b) >= DUPLICATE_MIN_LINES and _holds_block(held, b) for b in blocks)
 
 
 def duplicate_add_paths(cfg: Config, ref, tip, ref_tree, merged_tree):
@@ -584,6 +612,11 @@ def duplicate_add_paths(cfg: Config, ref, tip, ref_tree, merged_tree):
         if _first_short_added(cfg, f"{tip}:{p}", ref_counts, added_lines) is not None:
             return []
         if _first_retained_removal(ref_counts, removed_lines) is not None:
+            return []
+        # Every run the member added is in ref as a run, not just its lines scattered over the file.
+        own = git(cfg.repo, "diff", "-U0", "--no-color", "--no-renames", base, tip, "--", p).stdout
+        held = _nonblank_lines(cfg, f"{ref}:{p}")
+        if not all(_holds_block(held, b) for b in _added_blocks(own)):
             return []
     return paths
 
@@ -721,7 +754,8 @@ def landing_gap(cfg: Config, tip, ref=None) -> str:
         if retained is not None:
             return f"{p}: retained removed line {_show_added_line(retained)}"
     # Nothing missing and nothing retained: say what the re-merge does instead of implying lost work (#545).
-    merged = git(cfg.repo, "merge-tree", "--write-tree", "--no-messages", ref, tip)
+    keep_ours = [x for d in cfg.regenerated_drivers for x in ("-c", f"merge.{d}.driver=true")]
+    merged = git(cfg.repo, *keep_ours, "merge-tree", "--write-tree", "--no-messages", ref, tip)
     if merged.returncode == 0:
         merged_tree = merged.stdout.split("\n")[0].strip()
         ref_tree = git(cfg.repo, "rev-parse", f"{ref}^{{tree}}").stdout.strip()

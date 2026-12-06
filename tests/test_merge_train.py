@@ -403,6 +403,16 @@ def test_landing_proof_reads_a_folded_duplicate_addition_as_landed(fx):
     fx.branch("feature/c", {"t.py": with_fn.replace("return 42", "return 7")})
     assert T.landing_proof(cfg, "origin/feature/c") == ""
     assert T.landing_gap(cfg, "origin/feature/c") == "t.py:     return 7"
+    # a member that adds a common line the file holds elsewhere did not land it: one line proves nothing
+    fx.commit_on("master", {"r.py": "def f():\n    x = 1\n\ndef g():\n    x = 1\n    return None\n"})
+    fx.branch("feature/r", {"r.py": "def f():\n    x = 1\n    return None\n\ndef g():\n    x = 1\n    return None\n"})
+    fx.commit_on("master", {"r.py": "def f():\n    x = 1\n\ndef g():\n    x = 1\n    return None\n# other\n"})
+    assert T.landing_proof(cfg, "origin/feature/r") == ""
+    # ...nor two lines that occur in ref only apart from each other
+    fx.commit_on("master", {"q.py": "def f():\n    pass\n\ndef g():\n    y = 2\n\ndef h():\n    z = 3\n"})
+    fx.branch("feature/q", {"q.py": "def f():\n    pass\n    y = 2\n    z = 3\n\ndef g():\n    y = 2\n\ndef h():\n    z = 3\n"})
+    fx.commit_on("master", {"q.py": "def f():\n    pass\n\ndef g():\n    y = 2\n\ndef h():\n    z = 3\n# other\n"})
+    assert T.landing_proof(cfg, "origin/feature/q") == ""
     # a member that adds lines master holds plus a new file is not this shape either
     fx.branch("feature/d", {"t.py": with_fn, "new.py": "x = 1\n"})
     assert T.landing_proof(cfg, "origin/feature/d") == ""
