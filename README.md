@@ -305,7 +305,7 @@ See [`skills/improve/SKILL.md`](skills/improve/SKILL.md) for the full loop proto
 
 ## Watch your agents in the village
 
-[agents-ui](https://github.com/laird/agents-ui) is a related project that draws running agents as a village: a house per worker, the manager's castle, issues as crates at the docks, and a red `!` over anything waiting on you. It is useful beside autocoder because a swarm's state is spread across tmux panes, branches and issue labels; the village shows at a glance which worker is on which issue, which is idle, and what needs a person. It finds autocoder and modernize swarms by itself (no setup beyond installing it), and draws other agent frameworks through a small adapter.
+[agents-ui](https://github.com/laird/agents-ui) is a related project that draws running agents as a village: a house per worker, the manager's castle, issues as crates at the docks, and a red `!` over anything waiting on you. It is useful beside autocoder because a swarm's state is spread across tmux panes, branches and issue labels; the village shows at a glance which worker is on which issue, which is idle, and what needs a person. It finds autocoder and modernize swarms run under tmux or herdr in the `<repo>` / `<repo>-wt-<N>` layout `start-parallel` makes, with no setup beyond running it, and draws other agent frameworks through a small adapter.
 
 Installing it, running it, and writing an adapter are covered in the [agents-ui README](https://github.com/laird/agents-ui#readme) and its [village protocol](https://github.com/laird/agents-ui/blob/master/docs/village-protocol.md).
 
