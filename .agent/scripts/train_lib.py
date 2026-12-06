@@ -560,14 +560,20 @@ def _nonblank_lines(cfg: Config, spec):
     return [ln.decode("utf-8", "replace").rstrip("\r") for ln in blob.split(b"\n") if ln.strip()]
 
 
-def _holds_block(lines, block):
-    """True when <block> occurs in <lines> as a contiguous run."""
+def _block_count(lines, block):
+    """How many times <block> occurs in <lines> as a contiguous run."""
     n = len(block)
-    return any(lines[i:i + n] == block for i in range(len(lines) - n + 1))
+    return sum(1 for i in range(len(lines) - n + 1) if lines[i:i + n] == block)
+
+
+def _holds_block(lines, block):
+    return _block_count(lines, block) > 0
 
 
 # A re-added run shorter than this is not evidence of a folded duplicate: a single `return None`, `}` or
-# `pass` occurs elsewhere in most files, so finding it in ref says nothing about this member (#545).
+# `pass` occurs elsewhere in most files, so finding it in ref says nothing about this member (#545). Two
+# lines say little more for boilerplate (`except OSError:` / `pass`), so a member's run must also occur in
+# ref at least as many times as in the member's own copy of the file (duplicate_add_paths).
 DUPLICATE_MIN_LINES = 2
 
 
@@ -613,10 +619,13 @@ def duplicate_add_paths(cfg: Config, ref, tip, ref_tree, merged_tree):
             return []
         if _first_retained_removal(ref_counts, removed_lines) is not None:
             return []
-        # Every run the member added is in ref as a run, not just its lines scattered over the file.
+        # Every run the member added is in ref as a run, not just its lines scattered over the file, and as
+        # often as the member's file holds it: a boilerplate pair the file already had elsewhere is not
+        # proven by that other copy.
         own = git(cfg.repo, "diff", "-U0", "--no-color", "--no-renames", base, tip, "--", p).stdout
         held = _nonblank_lines(cfg, f"{ref}:{p}")
-        if not all(_holds_block(held, b) for b in _added_blocks(own)):
+        mine = _nonblank_lines(cfg, f"{tip}:{p}")
+        if not all(_block_count(held, b) >= max(1, _block_count(mine, b)) for b in _added_blocks(own)):
             return []
     return paths
 

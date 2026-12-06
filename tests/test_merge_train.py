@@ -413,6 +413,11 @@ def test_landing_proof_reads_a_folded_duplicate_addition_as_landed(fx):
     fx.branch("feature/q", {"q.py": "def f():\n    pass\n    y = 2\n    z = 3\n\ndef g():\n    y = 2\n\ndef h():\n    z = 3\n"})
     fx.commit_on("master", {"q.py": "def f():\n    pass\n\ndef g():\n    y = 2\n\ndef h():\n    z = 3\n# other\n"})
     assert T.landing_proof(cfg, "origin/feature/q") == ""
+    # ...nor a boilerplate pair the file already holds elsewhere: master must hold it as often as the member does
+    fx.commit_on("master", {"e.py": "def f():\n    open(p)\n\ndef g():\n    try:\n        x()\n    except OSError:\n        pass\n"})
+    fx.branch("feature/x", {"e.py": "def f():\n    open(p)\n    except OSError:\n        pass\n\ndef g():\n    try:\n        x()\n    except OSError:\n        pass\n"})
+    fx.commit_on("master", {"e.py": "def f():\n    open(p)\n\ndef g():\n    try:\n        x()\n    except OSError:\n        pass\n# other\n"})
+    assert T.landing_proof(cfg, "origin/feature/x") == ""
     # a member that adds lines master holds plus a new file is not this shape either
     fx.branch("feature/d", {"t.py": with_fn, "new.py": "x = 1\n"})
     assert T.landing_proof(cfg, "origin/feature/d") == ""
