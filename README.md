@@ -305,47 +305,9 @@ See [`skills/improve/SKILL.md`](skills/improve/SKILL.md) for the full loop proto
 
 ## Watch your agents in the village
 
-[agents-ui](https://github.com/laird/agents-ui) draws running agents as a village: a house per worker, the manager's castle, issues as crates at the docks, and a red `!` over anything waiting on you. It reads autocoder and modernize swarms by itself, and any other agent framework or application through a small adapter.
+[agents-ui](https://github.com/laird/agents-ui) is a related project that draws running agents as a village: a house per worker, the manager's castle, issues as crates at the docks, and a red `!` over anything waiting on you. It is useful beside autocoder because a swarm's state is spread across tmux panes, branches and issue labels; the village shows at a glance which worker is on which issue, which is idle, and what needs a person. It finds autocoder and modernize swarms by itself (no setup beyond installing it), and draws other agent frameworks through a small adapter.
 
-**1. Install and run it** (needs Rust 1.85+, `tmux` and `git`; `gh` adds the issue backlog):
-
-```bash
-cargo install --git https://github.com/laird/agents-ui agents-tui
-agents-tui --headless        # then open http://127.0.0.1:7878/village
-```
-
-**2a. An autocoder or modernize swarm needs nothing more.** Swarms under tmux or herdr are found automatically. The village takes the agent in `<repo>` as the manager and the one in `<repo>-wt-<N>` as worker N, which is the directory layout `start-parallel` already makes, and reads each worker's issue from the `feature/issue-<N>` branch `/fix` checks out.
-
-**2b. Any other agents or application: write an adapter.** An adapter is any program that prints a JSON report of what is running, in the neutral `agents-village/v1` shape. Only `project` is required:
-
-```json
-{
-  "schema": "agents-village/v1",
-  "project": "my-app",
-  "coordinator": { "id": "lead", "agents": [{ "name": "planner", "state": "working" }] },
-  "workstreams": [
-    { "id": "job-17", "task": "42", "agents": [{ "name": "researcher", "state": "running" }] },
-    { "id": "job-18", "agents": [{ "name": "reviewer", "state": "awaiting", "detail": "Approve the refund?" }] }
-  ],
-  "tasks": [{ "id": "42", "title": "Summarise Q3 tickets", "priority": "P1" }]
-}
-```
-
-`coordinator` is the castle, each `workstreams[]` entry is a house and its `agents` are the crew, and `tasks[]` are the backlog: crates at the docks, or a house's job when its `task` names one. States may use your framework's own words: `running`, `busy` and `in_progress` all mean working, and `blocked`, `awaiting` and `needs_input` raise the red `!`. Point the village at the adapter:
-
-```bash
-agents-tui --headless --framework exec:./my-adapter.py         # a command that prints the report
-agents-tui --headless --framework https://my-app.local/village # or a URL that returns it
-agents-tui --headless --framework ./village.json               # or a file your app rewrites
-```
-
-It is re-read every few seconds, so keep the adapter quick and read-only. A failing adapter shows on the board as "unreachable" rather than disappearing. Start from agents-ui's [`tools/adapters/adapter-template.py`](https://github.com/laird/agents-ui/blob/master/tools/adapters/adapter-template.py); [`docs/village-protocol.md`](https://github.com/laird/agents-ui/blob/master/docs/village-protocol.md) lists every field (sub-agents, pipelines, builds, runtime villages).
-
-**Or have your agent do it.** Give it this prompt:
-
-> Read https://github.com/laird/agents-ui/blob/master/docs/village-protocol.md and copy `tools/adapters/adapter-template.py` from that repo. Write an adapter that reports what this project's agents are doing right now, read-only, from the state they already keep (logs, a database, an API or a status file). Map the supervisor to `coordinator`, each running job or session to a `workstream`, and queued work to `tasks`. Run `agents-tui --headless --framework exec:<adapter>` and check that the village at http://127.0.0.1:7878/village shows them.
-
-To see it before wiring anything up, clone agents-ui and run `tools/mock/demo.sh`, which draws simulated swarms.
+Installing it, running it, and writing an adapter are covered in the [agents-ui README](https://github.com/laird/agents-ui#readme) and its [village protocol](https://github.com/laird/agents-ui/blob/master/docs/village-protocol.md).
 
 ---
 
