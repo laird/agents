@@ -15,8 +15,8 @@ This repository does that at four levels, from the fastest feedback to the slowe
 | Level | Mechanism | Evidence it reads | What it changes |
 |---|---|---|---|
 | One change | The `/fix` pre-landing review gate | The diff and the issue | The diff, and rules for later diffs |
-| The codebase | Regression tests and the post-merge sentinel | Test runs on the integration branch | Bug issues; reverts of bad pushes |
-| The process | `/retro` and `/retro-apply` | History, git log, issue tracker, event logs | Command protocols and scripts |
+| The codebase | Regression tests and the post-merge sentinel | Test runs on the integration branch | Bug issues; optionally, reverts of bad pushes |
+| The process | `/retro` and `/retro-apply` | History, git log, issue tracker, event logs (with `--label`) | Command protocols and scripts |
 | The harness | Traces, evals and `/propose-fix` | Per-attempt traces against `BEHAVIOR.md` | One harness change at a time, kept only if evals improve |
 
 Alongside these, the `improve` skill is a general method for hardening any platform through
@@ -87,8 +87,8 @@ There is one more body of evidence that `/retro` does not read itself: the **lan
 batched, landed or returned. [`landing-report.py`](../plugins/autocoder/scripts/landing-report.py)
 turns it into a report that puts waste first: gate-minutes thrown away, changes returned by cause,
 and the time from READY to landed. `landing-report.py --week` writes the weekly page, which also
-shows whether the harness loop in section 5 ran and what it kept. A person reads it alongside
-`IMPROVEMENTS.md`. See
+shows whether the harness loop in section 5 ran and what it kept. Nothing feeds it into
+`/retro`; it is a separate page for a person to read. See
 [`README-measurement-tooling.md`](../plugins/autocoder/scripts/README-measurement-tooling.md).
 
 ### The output
@@ -141,7 +141,8 @@ An example of the lint route is [`tests/test_magic_strings.sh`](../tests/test_ma
 count of bare-word `grep -q` matches in scripts, and of unanchored negative assertions in tests,
 may go down but never up. A new instance fails the suite, so reviewers no longer have to spot it.
 
-**Who does what.** The review runs on every landing. Filing a recurring finding is the worker's
+**Who does what.** The review runs on every landing unless `.autocoder.json` sets `"review"` to
+`off` (or to `merge-only` for pull-request landings); a skipped review is recorded as skipped. Filing a recurring finding is the worker's
 job. Turning it into a rule is a new issue like any other; whether it lands depends on that
 issue's own review.
 
@@ -160,9 +161,13 @@ queue, so in a running fix loop the suite runs when someone starts it.
 
 On the integration branch,
 [`main-sentinel.sh`](../plugins/autocoder/scripts/main-sentinel.sh) tests the tip after merges
-land. When the tip is red, it finds the push that broke it, reverts that push with an
-`Autocoder-Reverts` trailer, and files the regression against the issue that made it. Those
-trailers are what `/retro` counts as the revert rate.
+land; it runs once per call, or on a timer with `--loop`. When the tip is red, it bisects the
+recorded pushes to name the one that broke it and files or updates a P0 `test-failure` issue
+against the issue that made it. By default it is report-only: the fix rolls forward as a normal
+gated change. With `--auto-revert` (or `AUTOCODER_SENTINEL_AUTO_REVERT=1`), which the script says
+to use only where everyone pushing to the branch has agreed to it, the sentinel also reverts the
+culprit push with an `Autocoder-Reverts` trailer. Those trailers are what `/retro` counts as the
+revert rate, so the rate reads zero where auto-revert is off.
 
 When an agent fixes a bug, the `/fix` skill mapping asks for a test-driven fix (`pstack:tdd` or
 `superpowers:test-driven-development`, when installed), so the fix brings a test that fails
@@ -203,8 +208,11 @@ Design: [`docs/specs/2026-11-25-failure-traces-design.md`](specs/2026-11-25-fail
 5. **One change.** `/propose-fix` makes one harness change for one finding, in a worktree with the
    held-out cases removed. It runs the dev cases before and after; then the held-out cases run on
    both commits. [`eval-decide.py`](../plugins/autocoder/scripts/eval-decide.py) accepts the
-   change only when the dev pass rate rose and the held-out pass rate did not fall. Too few runs
-   is `inconclusive`, never `accept`. An accepted change is checked on a separate confirmation
+   change when the dev pass rate rose and the held-out pass rate did not fall (and rose, if it
+   was below 1), or when both rates are unchanged and the mean number of tool calls fell. It
+   rejects a change under which any single held-out case regresses, even if the totals improve.
+   Too few runs, or runs whose settings differ between the two commits, is `inconclusive`, never
+   `accept`. An accepted change is checked on a separate confirmation
    suite ([`eval-confirm.py`](../plugins/autocoder/scripts/eval-confirm.py)) and, unless that
    suite rejects it, pushed as a pull request on the plugin.
 6. **Follow-through.** [`eval-track.py`](../plugins/autocoder/scripts/eval-track.py) records when
@@ -224,12 +232,12 @@ deployed (only the operator knows that). The decision to keep or drop a change i
 
 **Automatic, with no approval step:**
 
-- Every `/fix` landing is reviewed by fresh reviewers against `REVIEW.md`, and an Important
-  finding blocks it.
+- Every `/fix` landing is reviewed by fresh reviewers against `REVIEW.md` (unless the review
+  setting turns it off), and an Important finding blocks it.
 - Checks already in the suite, such as the magic-strings ratchet, fail any change that breaks
   them.
-- The post-merge sentinel reverts a push that turns the integration branch red and files the
-  regression.
+- The post-merge sentinel, while it runs, names the push that turned the integration branch red
+  and files a P0 issue for it. It reverts the push only where `--auto-revert` is on.
 - `/full-regression-test`, once started, files or updates an issue per failing test, and the fix
   loop works those issues.
 - Event logs, the history log and the landing ledger are written as the loop works, so the
