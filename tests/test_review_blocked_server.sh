@@ -118,6 +118,8 @@ PY
 }
 eq "a GET whose path urlsplit rejects is answered 400" "$(bad_target GET)" "HTTP/1.0 400 Bad Request"
 eq "a POST whose path urlsplit rejects is answered 400" "$(bad_target POST)" "HTTP/1.0 400 Bad Request"
+eq "a POST with a body to a path urlsplit rejects reads the body, then answers 400" \
+  "$(half_body 'http://[x/' '')" "waited|HTTP/1.0 400 Bad Request"
 eq "the token works as a query parameter" "$(code "$BASE/api/issues?token=$TOKEN")" 200
 eq "GET / serves a page without the token" "$(code "$BASE/")" 200
 curl -s "$BASE/" | grep -q "Review blocked issues" && ok "GET / falls back to the placeholder page" \
