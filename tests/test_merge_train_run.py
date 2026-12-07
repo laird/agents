@@ -1934,14 +1934,16 @@ def test_a_lockfile_sync_regeneration_failure_tries_the_lockfile_members_first_a
 
 def test_a_lockfile_sync_failure_on_a_base_that_fails_alone_blames_nobody(fx):
     """#547: the lockfile-first shortcut stops early only when the base alone passes; a regeneration the base fails too
-    is the regeneration's own failure, as before: every member is tried and nobody is returned."""
+    is the regeneration's own failure: nobody is returned, and no search follows."""
     issues = [fx.member(0), fx.member(1, extra=STALE_LOCK)]
     fx.train["lockfileChecks"] = {}
-    fx.train["hooks"] = {"regenerate": "echo 'npm error Missing: left-pad@1.3.0 from lock file'; exit 1"}
+    fx.train["hooks"] = {"regenerate": 'echo run >> "$FX_STATE/regen-runs"; echo "npm error Missing: left-pad@1.3.0 from lock file"; exit 1'}
     fx.write_config()
     code, cyc = fx.run()
     assert code == 0 and fx.gates() == [] and cyc.returned_total == []
     assert [fx.state_of(i) for i in issues] == ["OPEN", "OPEN"]
+    # assembled, the lockfile member alone, the base alone: the base failing too ends it, with no search after
+    assert len((fx.state / "regen-runs").read_text().split()) == 3
 
 
 def test_a_lockfile_check_that_fails_for_another_reason_admits_the_member(fx):

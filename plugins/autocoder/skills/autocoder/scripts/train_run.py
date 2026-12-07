@@ -919,6 +919,7 @@ class Cycle:
         self._prepare_each_pass = False   # #557: prepareScratch leaves what a pass's reset undoes
         self._attribution_passes = 0
         self._last_regen_out = ""     # #547: the last attribution pass's hook output, for the lockfile-sync test
+        self.lockfile_synced = set()  # #547: issues whose tree alone failed the regeneration on a lockfile-sync error
         self.lockfile_ok = set()      # #547: (tip, base) pairs whose lockfile checks passed: a bisection's re-assembly skips them
         self.attribution_notes = []   # #538: what the last attribute() said about the hook, for the cycle report
         self.gates = 0
@@ -1771,12 +1772,16 @@ class Cycle:
             self.log("regeneration attribution: prepareScratch leaves changes a reset undoes "
                      f"({_one_line(left, 120)}); preparing the toolchain for every pass")
         search = self.rc.attribute_search
-        failed = []
+        self.lockfile_synced = set()
         try:
             failed = self._attribute_lockfile_first(hook, scratch, base, [m for m in members if m in first]) if first else []
-            if not failed and search == "serial":
+            if failed is None:
+                search, failed = "lockfile-first", []   # the base alone fails too: the regeneration's own failure
+            elif failed:
+                search = "lockfile-first"
+            elif search == "serial":
                 failed = self._attribute_serial(hook, scratch, base, members)
-            elif not failed:
+            else:
                 failed = self._attribute_halving(hook, scratch, base, members)
         except _ToolchainBroken as e:
             # never read as a member that does not merge: that would skew the serial all-fail rule
@@ -1812,8 +1817,9 @@ class Cycle:
         return r.returncode != 0, None
 
     def _attribute_lockfile_first(self, hook, scratch, base, lead):
-        """#547: each lockfile member alone; the members that failed alone when one of them failed on a lockfile-sync
-        error and the base alone passes, else [] (the search then runs over every member)."""
+        """#547: each lockfile member alone. The members that failed alone when one of them failed on a lockfile-sync
+        error and the base alone passes (all of them, if all failed: the base passing shows the regeneration works);
+        None when the base alone fails too (nobody is named); else [] (the search then runs over every member)."""
         failed, synced = [], False
         for m in lead:
             fails, why = self._regeneration_pass(hook, scratch, base, [m])
@@ -1821,13 +1827,15 @@ class Cycle:
                 self.log(f"regeneration attribution: #{m['issue']} does not merge alone ({why.split(': ', 1)[1]}); not this failure's")
             elif fails:
                 failed.append(m)
-                synced = synced or bool(LOCKFILE_SYNC_RE.search(self._last_regen_out))
+                if LOCKFILE_SYNC_RE.search(self._last_regen_out):
+                    synced = True
+                    self.lockfile_synced.add(m["issue"])
         if not synced:
             return []
         base_fails, _ = self._regeneration_pass(hook, scratch, base, [])
         if base_fails:
-            self.log("regeneration attribution: the base alone does not pass the regeneration; searching every member")
-            return []
+            self.log("regeneration attribution: the base alone fails the regeneration too; naming nobody")
+            return None
         self.log(f"regeneration attribution: a lockfile-sync failure, {' '.join('#' + m['issue'] for m in failed)} "
                  f"fail(s) it alone and the base alone passes; the other members are not searched")
         return failed
@@ -1939,7 +1947,7 @@ class Cycle:
                 if alone:
                     for m in alone:
                         self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {r.returncode}: {last}), and it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)", cause="regen", log_path=None,
-                                              note=self.bot_note(m, "lockfile") if sync and m in first else "")
+                                              note=self.bot_note(m, "lockfile") if m["issue"] in self.lockfile_synced else "")
                     self.regen_returned = list(alone)   # #546: the cycle goes on with the members that passed alone
                     raise FaultError(f"regeneration failed (exit {r.returncode}): {last}; it fails alone for {', '.join('#' + m['issue'] for m in alone)}, returned to their owners; the rest are gated without them")
             raise FaultError(f"regeneration failed (exit {r.returncode}): {last}"
