@@ -428,6 +428,15 @@ class _ToolchainBroken(Exception):
     """#557: prepareScratch failed during an attribution pass; the attribution stops and names nobody."""
 
 
+def _number_setting(raw, key, default, kind, floor):
+    """#561: a numeric `train` key, at least `floor`; a value that is not a number is warned about and read as the default."""
+    try:
+        return max(floor, kind(raw.get(key) or default))
+    except (TypeError, ValueError):
+        print(f"merge-train-run: train.{key} must be a number, not {raw.get(key)!r}; using {default}", file=sys.stderr)
+        return default
+
+
 def load_run_config(repo, config_file=None, env=None) -> RunConfig:
     """Slice 1's Config plus the keys this slice reads from the same `train` object:
     gate, gateIssue, testCmd, batchStart, batchMin, batchMax, maxGates, infraRegates, flakyRegates, infraPattern,
@@ -458,9 +467,9 @@ def load_run_config(repo, config_file=None, env=None) -> RunConfig:
         timings_cmd=env.get("AUTOCODER_TRAIN_TIMINGS_CMD") or raw.get("timingsCmd") or "",
         hooks=dict(raw.get("hooks") or {}),
         attribute_search=str(raw.get("attributeSearch") or "halving").strip().lower(),
-        attribute_parallel=max(1, int(raw.get("attributeParallel") or 1)),
-        attribute_max_load=max(0.0, float(raw.get("attributeMaxLoad") or 0)),
-        regen_paths=[str(g) for g in (raw.get("regenPaths") or [])],
+        attribute_parallel=_number_setting(raw, "attributeParallel", 1, int, 1),
+        attribute_max_load=_number_setting(raw, "attributeMaxLoad", 0.0, float, 0.0),
+        regen_paths=[str(g) for g in ([raw["regenPaths"]] if isinstance(raw.get("regenPaths"), str) else raw.get("regenPaths") or [])],
         gate_log_dir=Path(env.get("AUTOCODER_TRAIN_LOG_DIR") or raw.get("gateLogDir") or cfg.state_dir / "logs"),
         tick_cmd=env.get("AUTOCODER_TRAIN_TICK_CMD") or raw.get("tickCmd") or "",
         tick_cmd_every=int(raw.get("tickCmdEverySeconds") if raw.get("tickCmdEverySeconds") is not None else 900),
@@ -1826,8 +1835,9 @@ class Cycle:
         return failed
 
     def _regeneration_pass(self, hook, scratch, base, subset):
-        """One attribution pass: the scratch reset to the base, `subset` merged onto it in plan order (none: the
-        base alone), the hook run. Returns (fails, None), or (None, why) when the subset does not merge."""
+        """One attribution pass: the scratch reset to the base, `subset` merged onto it in the order the attribution
+        searches them (#561: likeliest culprit first; none: the base alone), the hook run. Returns (fails, None),
+        or (None, why) when the subset does not merge."""
         started = time.monotonic()
         T.scratch_prepare(self.cfg, base, scratch)
         if self._prepare_each_pass:
@@ -1926,7 +1936,9 @@ class Cycle:
     def _passes_alone(self, hook, scratch, base, batch):
         """#561: each member of `batch` regenerated alone, at once, worker j in its own scratch; the results in order.
         A worker scratch is created and its toolchain prepared once per attribution, one at a time (`git worktree
-        add` is not run concurrently). A stop unwinds at once: the workers' hooks are not waited for."""
+        add` is not run concurrently). A stop or a failed pass cancels the members not yet started and waits for the
+        hooks already running (at most one regeneration), so no hook outlives the attribution in a scratch the
+        next pass or the next cycle resets."""
         if len(batch) == 1:
             return [self._regeneration_pass(hook, scratch, base, batch)]
         for j in range(1, len(batch)):
@@ -1943,7 +1955,7 @@ class Cycle:
             return list(pool.map(lambda jm: self._regeneration_pass(hook, self.attribution_scratch(jm[0]), base, [jm[1]]),
                                  enumerate(batch)))
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+            pool.shutdown(wait=True, cancel_futures=True)
 
     def _attribute_halving(self, hook, scratch, base, members):
         """One member whose tree fails alone, found by halving. The suspects are the members that merge alone

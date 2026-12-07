@@ -3684,3 +3684,47 @@ def test_the_likely_culprit_pattern_skips_tests_and_docs_about_generators(fx):
     cyc = R.Cycle(fx.rc(), log=lambda m: None)
     assert all(cyc.regen_likely(p) for p in ["web/package-lock.json", "src/generated/api.ts", "scripts/generate_api.py", "gen/x.go"])
     assert not any(cyc.regen_likely(p) for p in ["tests/test_generator.py", "docs/generating-reports.md", "src/general.py"])
+
+
+def test_a_worker_hook_never_outlives_the_attribution(fx):
+    """#561 review: a pass that fails in one worker waits for the hooks the others are running, so none of them
+    writes into a scratch the next pass resets."""
+    import threading as th
+    fx.members(3)
+    fx.train.update({"attributeSearch": "serial", "attributeParallel": 3})
+    fx.write_config()
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc._passes_lock, cyc._worker_ready, cyc._prepare_each_pass, cyc._attribution_passes = th.Lock(), set(), False, 0
+    done = []
+
+    def slow_or_broken(hook, scratch, base, subset):
+        if scratch == cyc.cfg.scratch:
+            raise R._ToolchainBroken("prep failed")
+        time.sleep(0.5)
+        done.append(scratch)
+        return False, None
+
+    cyc._regeneration_pass = slow_or_broken
+    c = cyc.cfg
+    T.git(c.repo, "fetch", "-q", c.remote)
+    base = T.git(c.repo, "rev-parse", c.ref, check=True).stdout.strip()
+    batch = [{"issue": str(k), "tip": base} for k in range(3)]
+    with pytest.raises(R._ToolchainBroken):
+        cyc._passes_alone("true", c.scratch, base, batch)
+    assert len(done) == 2                                   # both workers finished before the call returned
+
+
+def test_a_setting_that_is_not_a_number_warns_and_falls_back(fx, capsys):
+    fx.train.update({"attributeParallel": "auto", "regenPaths": "schema/**"})
+    fx.write_config()
+    rc = fx.rc()
+    assert rc.attribute_parallel == 1 and rc.regen_paths == ["schema/**"]
+    assert "train.attributeParallel must be a number, not 'auto'; using 1" in capsys.readouterr().err
+
+
+def test_each_worker_scratch_prepares_its_toolchain_once_per_attribution(fx):
+    """#561 review: the main scratch once and each worker scratch once, however many batches run."""
+    fx.train["attributeParallel"] = 3
+    returned, logs, issues, runs = attribute_directly(fx, 5, "[ -f files/m4.txt ]", search="serial")
+    assert returned == [issues[4]] and runs == 5
+    assert (fx.state / "preps").read_text().split() == ["prep"] * 3, logs
