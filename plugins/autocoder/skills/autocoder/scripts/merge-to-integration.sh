@@ -1831,6 +1831,7 @@ _gate_integrated_tree() {
 for _helper in _path_is_gate_cmd _resync_docs_only is_docs_path; do
   declare -F "$_helper" >/dev/null || _fail 1 "internal error: ${_helper} is not defined when the gate phase runs (#539)"
 done
+unset _helper
 _gate_integrated_tree
 
 # Prints why $1 obliges a re-gate whatever this change touched (rc 0), or nothing (rc 1).
