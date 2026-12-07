@@ -365,7 +365,10 @@ def load_run_config(repo, config_file=None, env=None) -> RunConfig:
         fill_poll=max(1, int(raw.get("fillPollSeconds") or 30)),
     )
     if rc.attribute_search not in ATTRIBUTE_SEARCHES:
-        raise ValueError(f"train.attributeSearch must be one of {', '.join(ATTRIBUTE_SEARCHES)}, not {rc.attribute_search!r}")
+        # a warning, not an error: the same config serves --status, --stop and --pause, which a typo must not block
+        print(f"merge-train-run: train.attributeSearch must be one of {', '.join(ATTRIBUTE_SEARCHES)}, not "
+              f"{rc.attribute_search!r}; using {ATTRIBUTE_SEARCHES[0]}", file=sys.stderr)
+        rc.attribute_search = ATTRIBUTE_SEARCHES[0]
     rc.batch_min = max(1, rc.batch_min)
     rc.batch_max = max(rc.batch_min, rc.batch_max)
     rc.batch_start = min(max(rc.batch_start, rc.batch_min), rc.batch_max)
@@ -1493,14 +1496,15 @@ class Cycle:
         """The members whose tree ALONE fails the regeneration. A member is blamed only once its own tree,
         merged onto the base by itself (a chain merge under the train switch, in the scratch the failed
         assembly no longer needs), has been seen to fail the hook. A member that does not merge alone is not
-        this failure's. A failure the base reproduces with no member, or every member reproduces alone, names
-        nobody (the regeneration itself is broken, as a path every member touches names nobody in
-        named_members). The rare path (#364): the per-candidate generation the planner used to pay for a
+        this failure's. A broken regeneration names nobody (as a path every member touches names nobody in
+        named_members): `serial` sees it as every member failing alone, `halving` as the base failing alone. The rare path (#364): the per-candidate generation the planner used to pay for a
         `generator-failed` verdict on every plan is gone, so the verdict is found here, once, only when an
         assembled regeneration fails.
 
-        #557: the toolchain is prepared once per attribution, not once per pass (the base, so the toolchain,
-        is the same for every pass; each pass only resets the scratch to the base and merges onto it). The
+        #557: the toolchain is prepared once per attribution, not once per pass: every pass starts from the same
+        base, so it needs the same toolchain, and each pass only resets the scratch to the base and merges onto it.
+        That reset (`git clean -fd`) keeps ignored files but removes untracked ones, so when `prepareScratch`
+        leaves files git neither tracks nor ignores (or edits tracked ones), every pass prepares it again. The
         search is `attributeSearch`: `halving` (the default) regenerates half the suspects assembled and
         follows the half that fails, about log2(N) + 2 regenerations for one culprit among N; `serial`
         regenerates every member alone, N regenerations, and returns every member that fails alone. Every
@@ -1512,6 +1516,11 @@ class Cycle:
         if not ok:
             self.log(f"regeneration attribution stopped: the scratch toolchain is not working ({why})")
             return []
+        left = T.git(scratch, "status", "--porcelain").stdout.strip()
+        self._prepare_each_pass = bool(left)
+        if left:
+            self.log("regeneration attribution: prepareScratch leaves files a reset removes "
+                     f"({_one_line(left, 120)}); preparing the toolchain for every pass")
         search = self.rc.attribute_search
         failed = []
         try:
@@ -1530,6 +1539,10 @@ class Cycle:
         base alone), the hook run. Returns (fails, None), or (None, why) when the subset does not merge."""
         started = time.monotonic()
         T.scratch_prepare(self.cfg, base)
+        if self._prepare_each_pass:
+            ok, why = T.prepare_toolchain(self.cfg, scratch)
+            if not ok:
+                return None, f"the toolchain: {why}"
         alone = len(subset) == 1
         for m in subset:
             verdict, detail = T.merge_into(self.cfg, scratch, m["tip"], message=f"member #{m['issue']}{' alone' if alone else ''}", phase="attribute")
@@ -1580,8 +1593,11 @@ class Cycle:
             half = suspects[:len(suspects) // 2]
             fails, why = self._regeneration_pass(hook, scratch, base, half)
             if fails is None:
+                # a half that does not merge together cannot be judged; the culprit may be in it, so the
+                # remaining suspects are each tried alone rather than the half being passed over
                 self.log(f"regeneration attribution: {' '.join('#' + m['issue'] for m in half)} do not merge together "
-                         f"(at {why}); searching the other half")
+                         f"(at {why}); trying the remaining {len(suspects)} alone")
+                return self._attribute_serial(hook, scratch, base, suspects)
             if fails:
                 suspects, known = half, True
             else:

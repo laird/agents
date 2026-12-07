@@ -1696,12 +1696,16 @@ def regens(fx):
 
 
 def attribute_directly(fx, n, fail_when, search="halving"):
+    return attribute_directly_with(fx, n, fail_when, search=search)
+
+
+def attribute_directly_with(fx, n, fail_when, search="halving", prepare='echo prep >> "$FX_STATE/preps"', regen_needs=None):
     """attribute_regeneration on n members, called as regenerate() calls it after a failed assembly: the scratch
     already prepared, every member's tip in the repo. `fail_when` is the hook's failing test. Returns (the
     returned issues, the log lines, the issues, the hook runs)."""
     issues = fx.members(n)
     fx.train["attributeSearch"] = search
-    fx.train["hooks"] = {"prepareScratch": 'echo prep >> "$FX_STATE/preps"'}
+    fx.train["hooks"] = {"prepareScratch": prepare}
     fx.write_config()
     logs = []
     cyc = R.Cycle(fx.rc(), log=logs.append)
@@ -1710,7 +1714,8 @@ def attribute_directly(fx, n, fail_when, search="halving"):
     scratch = T.scratch_prepare(c)
     base = T.git(c.repo, "rev-parse", c.ref, check=True).stdout.strip()
     members = [{"issue": str(i), "tip": t, "branch": f"feature/m{k}"} for k, (i, t) in enumerate(zip(issues, tips(fx, n)))]
-    hook = COUNTING_REGEN + f"if {fail_when}; then echo 'generator exploded'; exit 3; fi; true"
+    hook = COUNTING_REGEN + (f"if ! {regen_needs}; then echo 'no toolchain'; exit 9; fi; " if regen_needs else "") \
+        + f"if {fail_when}; then echo 'generator exploded'; exit 3; fi; true"
     returned = cyc.attribute_regeneration(hook, scratch, base, members)
     return [m["issue"] for m in returned], logs, [str(i) for i in issues], regens(fx)
 
@@ -1796,15 +1801,49 @@ def test_halving_and_serial_return_the_same_member_for_one_culprit(fx, culprit):
     assert found["serial"][1] == 6 and found["halving"][1] < 6, found
 
 
-def test_the_attribution_search_is_a_setting_and_a_wrong_value_is_refused(fx):
+def test_the_attribution_search_is_a_setting_and_a_wrong_value_falls_back_with_a_warning(fx, capsys):
     assert fx.rc().attribute_search == "halving"
     fx.train["attributeSearch"] = "Serial"
     fx.write_config()
     assert fx.rc().attribute_search == "serial"
     fx.train["attributeSearch"] = "parallel"
     fx.write_config()
-    with pytest.raises(ValueError, match="attributeSearch"):
-        fx.rc()
+    assert fx.rc().attribute_search == "halving"      # --stop and --status still load the config
+    assert "train.attributeSearch must be one of halving, serial, not 'parallel'" in capsys.readouterr().err
+
+
+def test_a_half_that_does_not_merge_together_falls_back_to_each_member_alone(fx, monkeypatch):
+    """The culprit m0 sits in the first half, whose members merge alone but not together: the search must not
+    pass that half over and name nobody."""
+    real = T.merge_into
+    tip = {}
+
+    def merge_into(cfg, scratch, t, *a, **kw):
+        if t == tip.get(1) and (Path(scratch) / "files/m0.txt").exists():   # m1 onto a tree that holds m0
+            return "conflict", "files/shared.txt"
+        return real(cfg, scratch, t, *a, **kw)
+
+    real_members = Fx.members
+
+    def members(self, n, bad=()):
+        out = real_members(self, n, bad)
+        tip.update(enumerate(tips(self, n)))
+        return out
+
+    monkeypatch.setattr(T, "merge_into", merge_into)
+    monkeypatch.setattr(Fx, "members", members)
+    returned, logs, issues, _ = attribute_directly(fx, 4, "[ -f files/m0.txt ]")
+    assert returned == [issues[0]], logs
+    assert any("do not merge together" in ln and "trying the remaining 4 alone" in ln for ln in logs), logs
+
+
+def test_a_prepare_hook_whose_output_a_reset_removes_is_run_for_every_pass(fx):
+    _, logs, _, runs = attribute_directly_with(fx, 4, "[ -f files/m3.txt ]",
+                                               prepare='echo prep >> "$FX_STATE/preps"; echo tool > toolchain.out',
+                                               regen_needs="[ -f toolchain.out ]")
+    assert any("prepareScratch leaves files a reset removes" in ln for ln in logs), logs
+    assert len((fx.state / "preps").read_text().split()) == 1 + runs
+    assert not any("no toolchain" in ln for ln in logs)
 
 
 def test_a_six_member_train_returns_the_culprit_by_halving_and_lands_the_rest(fx):
