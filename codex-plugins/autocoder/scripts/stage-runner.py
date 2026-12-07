@@ -89,6 +89,8 @@ runs only the failed stages and their prerequisites, as --only would. A barrier 
 among those prerequisites that passed on the first run is not run again: it already held on this
 tree, and repeating a host check after the first run filled the disk refused a retest that would
 otherwise have reached a verdict. Its block says so, and it counts as passed for the stages after it.
+The stages declared before it are not brought along for it either: they passed before it on that
+run, and running them beside the stages after it would drop the order the barrier gave them.
 A list naming a stage the manifest does not have runs the whole manifest, with a line saying why.
 Both variables are removed from every stage's environment, so a nested run never inherits them.
 """
@@ -664,7 +666,9 @@ class Runner:
             for s in self.stages}}
 
 
-def select(stages: list[Stage], only: str | None, manifest_name: str) -> list[Stage]:
+def select(stages: list[Stage], only: str | None, manifest_name: str, done: set[str] = frozenset()) -> list[Stage]:
+    """The --only stages and their prerequisites. A stage in `done` (a barrier that passed on the first run of
+    this tree, #560) is kept, but its own prerequisites are not brought for it: they ran before it and passed."""
     if not only:
         return stages
     want = [n for n in only.split(",") if n]
@@ -676,7 +680,7 @@ def select(stages: list[Stage], only: str | None, manifest_name: str) -> list[St
     while grew:  # a selected stage brings its declared and barrier prerequisites
         grew = False
         for s in stages:
-            if s.name in keep and not s.deps <= keep:
+            if s.name in keep and s.name not in done and not s.deps <= keep:
                 keep |= s.deps
                 grew = True
     return [s for s in stages if s.name in keep]
@@ -703,9 +707,10 @@ def retest_selection(stages: list[Stage], cwd: str, manifest_name: str) -> tuple
     if missing:
         return None, set(), (f"stage runner: the retest names stage(s) {', '.join(missing)} that {manifest_name} "
                              f"does not have; running every stage")
-    keep = {s.name for s in select(stages, ",".join(want), manifest_name)}
     passed = set(_names(os.environ.get("AUTOCODER_GATE_RETEST_PASSED")))
-    earlier = {s.name for s in stages if s.name in keep and s.exclusive and s.name in passed and s.name not in want}
+    done = {s.name for s in stages if s.exclusive and s.name in passed and s.name not in want}
+    keep = {s.name for s in select(stages, ",".join(want), manifest_name, done)}
+    earlier = done & keep
     line = f"stage runner: retest of the stage(s) that failed on the first run of this tree: {', '.join(want)}"
     if earlier:
         line += (f"; barrier stage(s) {', '.join(n for n in (s.name for s in stages) if n in earlier)} "
@@ -761,7 +766,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.only and not args.group and not (args.list or args.list_commands):
             retest_only, earlier, retest_line = retest_selection(stages, args.cwd, args.manifest)
             only = retest_only or only
-        stages = select(stages, only, args.manifest)
+        stages = select(stages, only, args.manifest, earlier)
         for s in stages:
             if s.name in earlier:
                 s.status, s.earlier = "pass", True

@@ -1166,6 +1166,12 @@ runs still count as gate paths for the scoped re-gate. Full manifest reference: 
 - **Timings.** `--timings out.json` (or `AUTOCODER_STAGE_TIMINGS_FILE`) records seconds, status and
   start offset per stage; `stage-runner.py --stage-args out.json` prints the `--stage name=secs`
   words `landing-timings-lib.sh`'s `landing_batch` takes.
+- **Retest of the failed stages (#560).** When the merge gate re-runs a red tree's failed files on
+  the same tree, it reads the first run's timings and exports `AUTOCODER_GATE_RETEST_STAGES` (the
+  stages that failed or were cancelled) and `AUTOCODER_GATE_RETEST_PASSED`. A run in
+  `AUTOCODER_GATE_RETEST_DIR` with no `--only` then runs only those stages and their prerequisites.
+  It does not repeat a barrier stage, such as a disk check, that passed on the first run, nor the
+  stages declared before that barrier. `--stage-status out.json` prints each stage and its status.
 - **Host load.** Every stage records the host's 1-minute load average when it starts and ends
   (`load1_start`, `load1_end`; `load 3.10->41.20` in the summary; `AUTOCODER_LOADAVG_FILE` is the seam),
   and `--stage-args` adds `--stage-load name=start:end` words, which the batch row keeps as

@@ -533,7 +533,9 @@ _stage_timings_end() {  # sets RUN_STAGE_ARGS from the run's timings file; nothi
   RUN_STAGE_ARGS=$(python3 "${_MTI_DIR}/stage-runner.py" --stage-args "$AUTOCODER_STAGE_TIMINGS_FILE" 2>/dev/null || true)
   local status
   status=$(python3 "${_MTI_DIR}/stage-runner.py" --stage-status "$AUTOCODER_STAGE_TIMINGS_FILE" 2>/dev/null || true)
-  RUN_STAGE_FAILED=$(awk -F'\t' '$2 == "fail" { print $1 }' <<<"$status" | paste -sd, -)
+  # A stage cancelled when another failed (on_failure cancel) may have printed failures of its own before it was
+  # stopped: it is retested with the failed ones, or its files would be judged on a retest that never ran them.
+  RUN_STAGE_FAILED=$(awk -F'\t' '$2 == "fail" || $2 == "cancelled" { print $1 }' <<<"$status" | paste -sd, -)
   RUN_STAGE_PASSED=$(awk -F'\t' '$2 == "pass" { print $1 }' <<<"$status" | paste -sd, -)
   [ -n "${_STAGE_TIMINGS_CALLER:-}" ] || rm -f "$AUTOCODER_STAGE_TIMINGS_FILE" 2>/dev/null || true
 }
@@ -1433,17 +1435,18 @@ SCOPED_DOCS_TREE=""      # the tree a documents-only re-sync made of the scoped-
 # recorded for those trees, say why in the shape a train's classifier reads
 # (`::error::<stage>: INFRASTRUCTURE -- ...`), and stop before anything is pushed.
 # <failed>, when given, is the files the integrated tree's first run failed in (#560): a refusal of a later run
-# (the same-tree retest, the base) leaves that red neither confirmed nor cleared, and says so instead of
-# dropping it.
+# (the same-tree retest, the base) names them instead of dropping that red. <state> says what is known of it:
+# by default neither confirmed nor cleared (the retest was refused); after a reproduced retest, the base run
+# is the one left undecided.
 _refuse_infrastructure() {
-  local where="$1" started="$2" left="$3" line="$4" failed="${5:-}" first="" first_reason=""
+  local where="$1" started="$2" left="$3" line="$4" failed="${5:-}" state="${6:-}" first="" first_reason=""
   if [ -n "$failed" ]; then
     failed=$(printf '%s\n' $failed | paste -sd' ' -)
     first=" (the integrated tree's first run failed in ${failed})"
-    first_reason=" The integrated tree's first run failed in \`$(printf '%s\n' $failed | _join_lines)\`; that red was neither confirmed nor cleared."
+    first_reason=" The integrated tree's first run failed in \`$(printf '%s\n' $failed | _join_lines)\`; ${state:-that red was neither confirmed nor cleared}."
   fi
   echo "::error::merge-to-integration: INFRASTRUCTURE -- the gate did not reach a verdict on ${where}${first}: ${line}"
-  [ -z "$failed" ] || echo "   The integrated tree's first run failed in ${failed}: that red is neither confirmed nor cleared by this run, so it is reported, not dropped."
+  [ -z "$failed" ] || echo "   The integrated tree's first run failed in ${failed}: ${state:-that red is neither confirmed nor cleared by this run}, so it is reported, not dropped."
   echo "   That is a host condition, not a test failure, so nothing is known about origin/${INTEGRATION_BRANCH} or this change. NOT pushing."
   echo "   Branch '${FEATURE}' is untouched; relaunch the merge once the host is fixed."
   gate_cache_forget "$started" "$TEST_CMD"
@@ -1649,6 +1652,7 @@ _gate_integrated_tree() {
   # identical tree: a flake, nobody's. It is refused as FLAKY (never landed over, never charged to the
   # change, never bisected by a train), so the flaky file is filed instead of a member being returned for it.
   # AUTOCODER_GATE_FLAKY_RETEST=0 turns the retest off (the old behaviour: straight to the base run).
+  local base_state=""
   if [ -n "$retest_files" ] && [ "${AUTOCODER_GATE_FLAKY_RETEST:-1}" != 0 ]; then
     local flaky_at
     echo "❌ Tests fail on the integrated tree ${tree:0:8} (${#integrated_failures[@]} named failure(s))."
@@ -1684,6 +1688,7 @@ _gate_integrated_tree() {
       _fail 3 "FLAKY: \`$(printf '%s\n' $retest_files | _join_lines)\` failed on the integrated tree ${tree:0:8} and passed on a second run of the same tree. The failure did not reproduce, so nothing about this change is in doubt and nothing landed; file the flake, then relaunch the merge; branch \`${FEATURE}\` is intact"
     else
       echo "   The failure reproduced on the same tree; judging it against origin/${INTEGRATION_BRANCH} alone."
+      base_state="it reproduced on a second run of the same tree; whether origin/${INTEGRATION_BRANCH} fails it too is what is left undecided"
     fi
   fi
   base_tree=$(git rev-parse "${base_sha}^{tree}")
@@ -1722,7 +1727,7 @@ _gate_integrated_tree() {
     _retest_clear
     # A host condition on the base run is the host's, not this change's: refused as before.
     if [ "$_base_green" -eq 0 ] && infra=$(_gate_infra_line "$base_at"); then
-      _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra" "$retest_files"
+      _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra" "$retest_files" "$base_state"
     fi
     _retest_leak_no_verdict "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$leak" "$retest_files"
     echo "❌ Tests fail on the integrated tree ${tree:0:8}, and origin/${INTEGRATION_BRANCH} alone reached no verdict, so the integrated tree's red stands against this change. NOT pushing."
@@ -1740,7 +1745,7 @@ _gate_integrated_tree() {
   base_left=$(git -C "$BASE_WORKTREE_DIR" rev-parse "HEAD^{tree}" 2>/dev/null || echo "$base_tree")
   _remove_worktree "$BASE_WORKTREE_DIR"
   if infra=$(_gate_infra_line "$base_at"); then
-    _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra" "$retest_files"
+    _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra" "$retest_files" "$base_state"
   fi
   _retest_clear
   # The base failed alone, as tests, on the same command: whatever follows (refused,

@@ -470,6 +470,7 @@ echo "$OUT" | grep -q "second run of the integrated tree" && bad "(v) the retest
 [ "$RC" -eq 3 ] && ok "(v) the base run's disk refusal exits 3" || bad "(v) rc=$RC: $OUT"
 echo "$OUT" | grep -q "^::error::merge-to-integration: INFRASTRUCTURE -- the gate did not reach a verdict on origin/master alone (tree [0-9a-f]*) (the integrated tree's first run failed in tests/app.test.sh): ::error::check-disk-space" && ok "(v) the base refusal names the first run's failed file and the refusal" || bad "(v) base refusal wording: $OUT"
 [ "$(origin_master)" = "$BEFORE" ] && ok "(v) nothing pushed" || bad "(v) master moved"
+echo "$OUT" | grep -q "first run failed in tests/app.test.sh: it reproduced on a second run of the same tree; whether origin/master fails it too is what is left undecided" && ok "(v) the base refusal says the red reproduced and only the base is undecided" || bad "(v) base-state wording: $OUT"
 
 # ── (w) #560: the same gate on a healthy host reaches the ordinary verdict ────────────────
 # The base passes alone (no src/app.sh there), so this change broke it: exit 2, with the disk
@@ -479,6 +480,21 @@ OUT=$(run "$RECORD; $STAGE_RUNNER"); RC=$?
 [ "$RC" -eq 2 ] && echo "$OUT" | grep -q "so this change broke it" && ok "(w) the retest's reproduced red is judged against the base: this change's (exit 2)" || bad "(w) rc=$RC: $OUT"
 [ "$(disk_runs)" -eq 2 ] && [ "$(stage_runs unit)" -eq 3 ] && [ "$(stage_runs lint)" -eq 2 ] && ok "(w) the retest ran unit alone; the base ran the whole manifest" || bad "(w) disk $(disk_runs), unit $(stage_runs unit), lint $(stage_runs lint): $OUT"
 echo "$OUT" | grep -c "^stage runner: retest of the stage" | grep -qx 1 && ok "(w) only the same-tree retest selects stages (the base run does not)" || bad "(w) selection lines: $OUT"
+
+# ── (x) #560: a stage cancelled when another failed is retested with it ───────────────────
+# on_failure cancel: `unit` fails at once; `journey` has already printed a failure and is cancelled.
+# Its file is in the retest's list, so its stage must be too, or a retest that never ran it reads
+# as FLAKY. Both fail again on the retest: the red reproduces, and the base (no src/app.sh) passes.
+setup; rm -f "$TMP/stage-runs"
+cat > "$TMP/stages.json" <<JSON
+{"version": 1, "stages": [
+ {"name": "unit", "cmd": "echo unit >> $TMP/stage-runs; if [ -f src/app.sh ]; then sleep 0.5; echo 'FAIL  tests/app.test.sh > the app'; false; fi"},
+ {"name": "journey", "cmd": "echo journey >> $TMP/stage-runs; if [ -f src/app.sh ]; then echo 'FAIL  tests/journey.test.sh > the journey'; sleep 30; false; fi"}]}
+JSON
+OUT=$(run "$RECORD; $STAGE_RUNNER"); RC=$?
+echo "$OUT" | grep -q "The stage runner re-runs only the stage(s) that failed: unit,journey" && ok "(x) the cancelled stage is handed to the retest with the failed one" || bad "(x) stages handed over: $OUT"
+echo "$OUT" | grep -q "FLAKY" && bad "(x) read as a flake: $OUT" || ok "(x) never FLAKY"
+[ "$RC" -eq 2 ] && ok "(x) the reproduced red is this change's (exit 2)" || bad "(x) rc=$RC: $OUT"
 
 TOTAL=$((PASS + FAIL))
 echo "$PASS passed / $FAIL failed / $TOTAL total"

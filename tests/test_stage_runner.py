@@ -465,3 +465,15 @@ def test_stage_status_prints_each_stage_and_its_status(tmp_path):
     out = subprocess.run([sys.executable, str(RUNNER), "--stage-status", str(tmp_path / "t.json")],
                          capture_output=True, text=True, check=True).stdout
     assert out.splitlines() == ["a\tpass", "b\tfail"]
+
+
+def test_retest_does_not_bring_the_stages_before_a_passed_barrier(tmp_path):
+    # [build, gate(exclusive), unit]: unit needs gate, gate needs build. Bringing build without the barrier
+    # running would start build beside unit, dropping the order the barrier gave them.
+    log = tmp_path / "runs"
+    stages = [st("build", f"echo build >> {log}"), st("gate", f"echo gate >> {log}", exclusive=True),
+              st("unit", f"echo unit >> {log}")]
+    env = {"AUTOCODER_GATE_RETEST_STAGES": "unit", "AUTOCODER_GATE_RETEST_PASSED": "build,gate",
+           "AUTOCODER_GATE_RETEST_DIR": str(tmp_path)}
+    p = run(tmp_path, stages, env=env, expect_rc=0)
+    assert log.read_text().split() == ["unit"], p.stdout
