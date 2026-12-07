@@ -211,7 +211,7 @@ Autonomous issue resolution (GitHub, Jira, Azure DevOps, or file-backed trackers
 | Job | Commands |
 |---|---|
 | Set up | `/install`, `/set-issue-source` (GitHub, file, Jira or Azure DevOps), `/migrate-issues-layout` (old flat `.issues/` to the four-folder layout) |
-| Work issues | `/fix` (one issue), `/fix-loop` and `/stop-loop` (run continuously), `/gate` and `/dispatch` (the loop's per-tick check; `/dispatch` puts the check on a cheaper model) |
+| Work issues | `/fix` (one issue by number, or the priority queue without one), `/fix-loop` and `/stop-loop` (run continuously), `/gate` and `/dispatch` (the loop's per-tick check; `/dispatch` puts the check on a cheaper model) |
 | Run a swarm | `/monitor-workers`, `/monitor-loop`, `/manager-handoff`, `/manager-resume` |
 | Manage issues | `/list-issues`, `/show-issue`, `/record-issue`, `/update-issue`, `/close-issue`, `/brainstorm-issue` |
 | Decisions for a person | `/review-blocked`, `/review-blocked-gui` (the same review in a local web page), `/list-needs-design`, `/list-needs-feedback`, `/list-proposals`, `/approve-proposal`, `/spot-check` (look over a sample of auto-merged work) |
@@ -317,8 +317,8 @@ See [`skills/improve/SKILL.md`](skills/improve/SKILL.md) for the full loop proto
 
 The agents get better with use. When a failure keeps happening, the goal is to turn it into something permanent, such as a test, a review rule or a protocol step, so the same mistake is caught every time after.
 
-- **`/improve`** (the `improve` skill): runs a platform's real end-to-end cycle again and again, grades each run against a contract, fixes the root cause of each failure, and stops after a set number of clean runs in a row.
-- **`/retro`**: reads the project's history, git log, issue tracker and event logs, and recommends a few specific changes to the commands and scripts. Both plugins have it.
+- **The `improve` skill** (`/autocoder:improve`): runs a platform's real end-to-end cycle again and again, grades each run against a contract, fixes the root cause of each failure, and stops after a set number of clean runs in a row.
+- **`/retro`**: reads the project's history, git log and issue tracker (and the event logs, with `--label`), and recommends a few specific changes to the commands and scripts. Modernize's `/retro` runs the same collection scoped to the migration and adds ADR outcomes and phase-gate results.
 - **`/retro-apply`**: applies the recommendations you accept.
 - **Harness evals:** `/analyze-traces` finds failures that repeat across issue attempts. `/author-evals` and `/run-evals` turn them into test cases. `/propose-fix` tries one change to the `/fix` protocol and keeps it only if the evals improve.
 
