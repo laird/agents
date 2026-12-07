@@ -163,7 +163,7 @@ On the integration branch,
 [`main-sentinel.sh`](../plugins/autocoder/scripts/main-sentinel.sh) tests the tip after merges
 land; it runs once per call, or on a timer with `--loop`. When the tip is red, it bisects the
 recorded pushes to name the one that broke it and files or updates a P0 `test-failure` issue
-against the issue that made it. By default it is report-only: the fix rolls forward as a normal
+that names the push and the issue it came from. By default it is report-only: the fix rolls forward as a normal
 gated change. With `--auto-revert` (or `AUTOCODER_SENTINEL_AUTO_REVERT=1`), which the script says
 to use only where everyone pushing to the branch has agreed to it, the sentinel also reverts the
 culprit push with an `Autocoder-Reverts` trailer. Those trailers are what `/retro` counts as the
