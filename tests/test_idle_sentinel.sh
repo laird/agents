@@ -712,9 +712,9 @@ esac
 #     pid 1 is never taken for a manager.
 # start_pane_agent <cwd> <herdr pane id> — an "agent CLI" (sleep run as claude)
 # in a pane, without the manager marker. Sets PANE_AGENT_PID.
-start_pane_agent() {
-  mkdir -p "$TMP/agentbin"; ln -sf "$(command -v sleep)" "$TMP/agentbin/claude"
-  bash -c 'cd "$1" && exec env -u AUTOCODER_MANAGER HERDR_PANE_ID="$2" "$3" 300' _ "$1" "$2" "$TMP/agentbin/claude" \
+start_pane_agent() {  # [name] runs it as another command name (default claude)
+  mkdir -p "$TMP/agentbin"; ln -sf "$(command -v sleep)" "$TMP/agentbin/${3:-claude}"
+  bash -c 'cd "$1" && exec env -u AUTOCODER_MANAGER HERDR_PANE_ID="$2" "$3" 300' _ "$1" "$2" "$TMP/agentbin/${3:-claude}" \
     </dev/null >/dev/null 2>&1 &
   PANE_AGENT_PID=$!
   CLEANUP_PIDS+=("$PANE_AGENT_PID")
@@ -735,7 +735,8 @@ if [ -d /proc/self ]; then
   PANE="t577-$$:p1"
   start_pane_agent "$P" "$PANE"; APID=$PANE_AGENT_PID
   MF=$(write_pane_manifest "$P" "$SESSION" "$DEADPID" "1" "$PANE")
-  touch "$P/.autocoder/manager-heartbeat"
+  # The heartbeat is as old as the restart outage.
+  mkdir -p "$P/.autocoder"; touch -d '2 hours ago' "$P/.autocoder/manager-heartbeat"
   run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
   [ "$(manifest_manager_field "$MF" pid)" = "$APID" ] \
     && [ "$(manifest_manager_field "$MF" pid_start_time)" = "$(process_start_time "$APID")" ] \
@@ -746,6 +747,9 @@ if [ -d /proc/self ]; then
     || bad "the restored manager was killed"
   grep -q "ADOPT manager pid=$APID in its recorded pane (HERDR_PANE_ID=$PANE)" "$P/.autocoder/sentinel.log" \
     && ok "the adoption was logged" || bad "no ADOPT log line"
+  [ $(( $(date +%s) - $(stat -c %Y "$P/.autocoder/manager-heartbeat") )) -lt 60 ] \
+    && ok "adoption restarts the heartbeat clock, so the wedge check does not kill the adopted manager" \
+    || bad "the stale heartbeat was left stale at adoption"
   # Next tick: the adopted pid still lacks the marker, and stays adopted without a rewrite.
   run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
   [ "$(manifest_manager_field "$MF" pid)" = "$APID" ] \
@@ -763,6 +767,33 @@ if [ -d /proc/self ]; then
     && ok "an agent in another pane is not adopted; the dead entry is cleared" \
     || bad "other pane: manifest pid=$(manifest_manager_field "$MF" pid), wanted cleared"
   kill "$OAPID" 2>/dev/null
+
+  # A bare node process in the pane (a dev server) is not an agent; and two
+  # agents in the pane are ambiguous, so neither is adopted.
+  P=$(new_project nodepane file)
+  SESSION="claude-$(basename "$P")"
+  start_pane_agent "$P" "t577-$$:p3" node; NPID=$PANE_AGENT_PID
+  MF=$(write_pane_manifest "$P" "$SESSION" "$DEADPID" "1" "t577-$$:p3")
+  run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
+  [ -z "$(manifest_manager_field "$MF" pid)" ] \
+    && ok "a node process that runs no agent CLI is not adopted (#577)" \
+    || bad "node in the pane was adopted: pid=$(manifest_manager_field "$MF" pid)"
+  start_pane_agent "$P" "t577-$$:p3"; A1=$PANE_AGENT_PID
+  start_pane_agent "$P" "t577-$$:p3" codex; A2=$PANE_AGENT_PID
+  MF=$(write_pane_manifest "$P" "$SESSION" "$DEADPID" "1" "t577-$$:p3")
+  run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
+  [ -z "$(manifest_manager_field "$MF" pid)" ] \
+    && grep -q "ADOPT skipped: 2 agents in the manager's pane" "$P/.autocoder/sentinel.log" \
+    && ok "two agents in the manager's pane are ambiguous: neither is adopted" \
+    || bad "two agents: pid=$(manifest_manager_field "$MF" pid)"
+  # A pane id that is not one token is never matched.
+  MF=$(write_pane_manifest "$P" "$SESSION" "$DEADPID" "1" "t577-$$:p3
+X=1")
+  run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
+  [ -z "$(manifest_manager_field "$MF" pid)" ] \
+    && ok "a pane id with a newline in it is not matched" \
+    || bad "multi-line pane id matched: pid=$(manifest_manager_field "$MF" pid)"
+  kill "$NPID" "$A1" "$A2" 2>/dev/null
 
   # A recorded pid 1 is not a live manager: with an agent in the pane it is
   # replaced by that agent's pid, and with none it is cleared.

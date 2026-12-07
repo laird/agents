@@ -812,20 +812,45 @@ manager_alive() {
 # session:window target). Prints nothing when no pane is recorded.
 manager_pane_env() {
   local pane
+  # A pane id is one token: anything else (a newline would make grep -F match
+  # several lines, and forge log lines) is not matched at all.
   pane=$(manifest_manager_field "$MANIFEST_PATH" herdrPane)
-  if [ -n "$pane" ]; then printf 'HERDR_PANE_ID=%s\n' "$pane"; return 0; fi
+  if [ -n "$pane" ]; then
+    [[ "$pane" =~ ^[A-Za-z0-9_.:@%-]+$ ]] && printf 'HERDR_PANE_ID=%s\n' "$pane"
+    return 0
+  fi
   pane=$(manifest_manager_field "$MANIFEST_PATH" tmuxTarget)
-  case "$pane" in %[0-9]*) printf 'TMUX_PANE=%s\n' "$pane" ;; esac
+  [[ "$pane" =~ ^%[0-9]+$ ]] && printf 'TMUX_PANE=%s\n' "$pane"
+  return 0
+}
+
+# pid_is_pane_agent <pid>: an agent CLI by its command name. node counts only
+# when it runs an agent CLI script (node .../codex.js), never on its own: a dev
+# server or test runner left in the manager's pane is not the manager.
+pid_is_pane_agent() {
+  local comm arg
+  comm=$(cat "/proc/$1/comm" 2>/dev/null)
+  case "$comm" in
+    claude|codex|gemini|droid|pi|grok|claude-*) return 0 ;;
+    node) ;;
+    *) return 1 ;;
+  esac
+  while IFS= read -r arg; do
+    arg="${arg##*/}"; arg="${arg%.*}"
+    case "$arg" in claude|codex|gemini|droid|pi|grok) return 0 ;; esac
+  done < <(tr '\0' '\n' 2>/dev/null < "/proc/$1/cmdline" | sed -n '2,3p')
+  return 1
 }
 
 # manager_pid_by_pane: the agent CLI running in the manager's recorded pane,
 # whether or not it carries AUTOCODER_MANAGER (#577). A multiplexer that restores
 # its panes after a restart (herdr does) restarts the agent without the marker
-# the launcher exported. Topmost agent in the pane, oldest as the tiebreak; never
-# a daemon (#534) or a sentinel, and its cwd must be in this project. Linux only
-# (the pane variable is read from /proc environ); prints one pid or returns 1.
+# the launcher exported. The one topmost agent in the pane: never a daemon (#534)
+# or a sentinel, its cwd in this project, and two topmost agents in one pane are
+# ambiguous, so neither is taken. Linux only (the pane variable is read from
+# /proc environ); prints one pid or returns 1.
 manager_pid_by_pane() {
-  local pane_env dir pid comm candidates=""
+  local pane_env dir pid candidates=""
   pane_env=$(manager_pane_env)
   [ -n "$pane_env" ] && [ -d /proc/self ] || return 1
   for dir in /proc/[0-9]*; do
@@ -833,28 +858,28 @@ manager_pid_by_pane() {
     [ "$pid" = "$$" ] && continue
     [ -r "$dir/environ" ] || continue
     tr '\0' '\n' 2>/dev/null < "$dir/environ" | grep -Fxq "$pane_env" || continue
-    comm=$(cat "$dir/comm" 2>/dev/null)
-    case "$comm" in claude|codex|gemini|droid|pi|grok|node|claude-*) ;; *) continue ;; esac
+    pid_is_pane_agent "$pid" || continue
     pid_is_agent_daemon "$pid" && continue
     pid_is_sentinel "$pid" && continue
     pid_cwd_in_root "$pid" || continue
     candidates="$candidates $pid"
   done
   [ -n "$candidates" ] || return 1
-  local best="" best_start="" start other under
+  local roots="" other under
   for pid in $candidates; do
     under=false
     for other in $candidates; do
       [ "$other" != "$pid" ] && pid_has_ancestor "$pid" "$other" && { under=true; break; }
     done
-    [ "$under" = true ] && continue   # a child agent (node under codex), not the manager
-    start=$(process_start_time "$pid") || continue
-    if [ -z "$best" ] || [ "$start" -lt "$best_start" ] 2>/dev/null; then
-      best="$pid"; best_start="$start"
-    fi
+    [ "$under" = true ] || roots="$roots $pid"   # a child agent is not the manager
   done
-  [ -n "$best" ] || return 1
-  printf '%s\n' "$best"
+  set -- $roots
+  if [ "$#" -gt 1 ]; then
+    log_event "ADOPT skipped: $# agents in the manager's pane ($*); none is taken for the manager"
+    return 1
+  fi
+  [ "$#" -eq 1 ] || return 1
+  printf '%s\n' "$1"
 }
 
 # Adopt the agent in the manager's pane as the manager (#577), so a restored
@@ -868,6 +893,9 @@ adopt_manager_by_pane() {
      || [ "$cur" != "$(manifest_manager_field "$MANIFEST_PATH" pid_start_time)" ]; then
     log_event "ADOPT manager pid=$probed in its recorded pane ($(manager_pane_env)) without the $MANAGER_MARKER marker"
     refresh_manifest_manager_identity "$probed" "$cur"
+    # The heartbeat is as old as the restart outage: start the adopted manager's
+    # clock now, so the wedge check does not kill it on the tick that adopts it.
+    [ "$DRY_RUN" = true ] || touch "$HEARTBEAT_FILE" 2>/dev/null || true
   fi
   MANAGER_PID="$probed"
   MANAGER_PID_START="$cur"
