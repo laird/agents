@@ -542,12 +542,20 @@ def test_loops_file_stands_in_for_the_config(tmp_path, corpus):
     assert found[("claim-bounced", None)]["fileAs"] == "[claim-loop] claim-bounced"
 
 
-@pytest.mark.parametrize("loops", [
-    {"scripts/claim-issue.sh": {"labels": ["x"]}},                          # no titlePrefix
-    {"scripts/claim-issue.sh": {"titlePrefix": "[x]", "labels": "bug"}},    # labels not a list
-    ["scripts/claim-issue.sh"],                                              # not a map
+@pytest.mark.parametrize("config", [
+    {"traces": {"loops": {"scripts/claim-issue.sh": {"labels": ["x"]}}}},                       # no titlePrefix
+    {"traces": {"loops": {"scripts/claim-issue.sh": {"titlePrefix": " ", "labels": []}}}},      # blank titlePrefix
+    {"traces": {"loops": {"scripts/claim-issue.sh": {"titlePrefix": "[x]", "labels": "bug"}}}}, # labels not a list
+    {"traces": {"loops": ["scripts/claim-issue.sh"]}},                                          # not a map
+    [1],                                                                                        # top level not an object
 ])
-def test_a_malformed_loops_map_is_an_error_not_a_silent_skip(tmp_path, corpus, loops):
-    (tmp_path / ".autocoder.json").write_text(json.dumps({"traces": {"loops": loops}}))
+def test_a_malformed_loops_map_is_an_error_not_a_silent_skip(tmp_path, corpus, config):
+    (tmp_path / ".autocoder.json").write_text(json.dumps(config))
     r = analyze(tmp_path, corpus)
     assert r.returncode == 2 and "cannot read the loops map" in r.stderr
+    assert not any(line.startswith("Traceback (most recent call last)") for line in r.stderr.splitlines())
+
+
+def test_config_and_loops_are_exclusive(tmp_path, corpus):
+    r = analyze(tmp_path, corpus, "--config", str(tmp_path / "a.json"), "--loops", str(tmp_path / "b.json"))
+    assert r.returncode == 2 and "not allowed with argument" in r.stderr

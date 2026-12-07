@@ -424,7 +424,10 @@ def read_loops(config: Path, loops_file: Path | None) -> dict[str, dict]:
         if not config.is_file():
             return {}
         source = config
-        traces = (json.loads(config.read_text()) or {}).get("traces") or {}
+        cfg = json.loads(config.read_text()) or {}
+        if not isinstance(cfg, dict):
+            raise ValueError(f"{config}: the top level must be an object")
+        traces = cfg.get("traces") or {}
         if not isinstance(traces, dict):
             raise ValueError(f"{config}: `traces` must be an object")
         raw = traces.get("loops") or {}
@@ -434,8 +437,8 @@ def read_loops(config: Path, loops_file: Path | None) -> dict[str, dict]:
     for pattern, entry in raw.items():
         prefix = entry.get("titlePrefix") if isinstance(entry, dict) else None
         labels = entry.get("labels") if isinstance(entry, dict) else None
-        if not isinstance(prefix, str) or not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):
-            raise ValueError(f"{source}: loop {pattern!r} needs a string titlePrefix and a list of string labels")
+        if not isinstance(prefix, str) or not prefix.strip() or not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):
+            raise ValueError(f"{source}: loop {pattern!r} needs a non-empty string titlePrefix and a list of string labels")
         loops[pattern] = {"titlePrefix": prefix, "labels": labels}
     return loops
 
@@ -592,9 +595,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tool-error-share", type=float, default=DEFAULT_TOOL_ERROR_SHARE)
     p.add_argument("--decisions", type=Path, default=default_decisions_path(),
                    help="eval-decide.py's ledger; its rows become each finding's attempts")
-    p.add_argument("--config", type=Path, default=Path(".autocoder.json"),
-                   help="the project config whose `traces.loops` names each loop's title prefix and labels")
-    p.add_argument("--loops", type=Path, help="a file holding the loops map itself, in place of --config")
+    loops_from = p.add_mutually_exclusive_group()
+    loops_from.add_argument("--config", type=Path, default=Path(".autocoder.json"),
+                            help="the project config whose `traces.loops` names each loop's title prefix and labels")
+    loops_from.add_argument("--loops", type=Path, help="a file holding the loops map itself, in place of --config")
     p.add_argument("--judge", metavar="CMD", help="judge command; reads the prompt on stdin, prints a JSON array")
     p.add_argument("--judge-all", action="store_true", help="judge every trace, not only unmatched ones")
     p.add_argument("--spec", type=Path, default=PLUGIN_ROOT / "BEHAVIOR.md")
