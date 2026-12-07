@@ -1375,10 +1375,11 @@ def merge_into(cfg: Config, scratch, ref, message=None, phase="plan"):
 
 
 # ── the scratch tree ────────────────────────────────────────────────────────────────────
-def scratch_prepare(cfg: Config, ref=None):
-    """A detached worktree of the repo at <ref>, reset and cleaned; created on first use."""
+def scratch_prepare(cfg: Config, ref=None, path=None):
+    """A detached worktree of the repo at <ref>, reset and cleaned; created on first use. `path` names another
+    scratch than the train's own (#561: one per parallel regeneration-attribution worker)."""
     ref = ref or cfg.ref
-    s = cfg.scratch
+    s = Path(path) if path else cfg.scratch
     if not (s / ".git").exists():
         shutil.rmtree(s, ignore_errors=True)
         git(cfg.repo, "worktree", "prune")

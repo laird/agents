@@ -3592,3 +3592,95 @@ def test_the_nudge_text_fills_train_nudgeText_and_falls_back_on_a_bad_template(f
     for bad in ("{nope}", "-x {issue}", "{", "{issue.real}", "{files[x]}", "Enter", "  "):
         said.clear()
         assert R.nudge_text(dataclasses.replace(rc, nudge_text=bad), row, said.append) == default and len(said) == 1
+
+# ── #561: regeneration attribution, likeliest culprit first, serial in parallel scratches ───────
+def _add_to_member(fx, n, files):
+    """Add `files` to member n's branch (one more commit, pushed): the READY names the branch, so the plan takes it."""
+    name = f"feature/m{n}"
+    sh("git", "checkout", "-q", name, cwd=fx.work)
+    sh("git", "reset", "-q", "--hard", f"origin/{name}", cwd=fx.work)
+    for p, c in files.items():
+        (fx.work / p).parent.mkdir(parents=True, exist_ok=True)
+        (fx.work / p).write_text(c)
+    sh("git", "add", "-A", cwd=fx.work)
+    sh("git", "commit", "-q", "-m", f"more {n}", cwd=fx.work)
+    sh("git", "push", "-q", "-f", "origin", name, cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+
+
+def _regen_cycle(fx):
+    logs = []
+    return R.Cycle(fx.rc(), log=logs.append), logs
+
+
+def test_halving_searches_a_lockfile_member_first_and_skips_the_confirming_pass(fx):
+    """#561: the lockfile member, last in plan order, is put in the first half, which halving knows fails, so
+    the culprit is found without the pass that confirms one found in a second half."""
+    issues = fx.members(4)
+    _add_to_member(fx, 3, {"package-lock.json": "{}\n"})
+    fx.train["hooks"] = {"regenerate": COUNTING_REGEN + "if [ -f package-lock.json ]; then echo 'lock drift'; exit 3; fi; true"}
+    fx.write_config()
+    cyc, logs = _regen_cycle(fx)
+    assert cyc.run()[0] == 0
+    assert any(ln.endswith(f"a generated path: #{issues[3]}") for ln in logs), logs
+    took = [ln for ln in logs if ln.startswith("regeneration attribution (halving) took ")]
+    # #m3 #m0 together fails, #m3 alone fails, the base alone passes: three passes, none confirming
+    assert took and "over 3 regeneration(s) for 4 member(s); returned #" + str(issues[3]) in took[0], took
+    assert [str(i) for i in cyc.returned_total] == [str(issues[3])]
+    assert len(fx.gates()) == 1 and [fx.on_master(i) for i in range(4)] == [True, True, True, False]
+
+
+def test_a_project_regen_path_counts_as_a_likely_culprit(fx):
+    issues = fx.members(3)
+    _add_to_member(fx, 2, {"schema/api.graphql": "type Q { a: Int }\n"})
+    fx.train["regenPaths"] = ["schema/**"]
+    fx.train["hooks"] = {"regenerate": "if [ -d schema ]; then exit 3; fi; true"}
+    fx.write_config()
+    cyc, logs = _regen_cycle(fx)
+    assert cyc.run()[0] == 0
+    assert any(ln.endswith(f"a generated path: #{issues[2]}") for ln in logs), logs
+    assert [str(i) for i in cyc.returned_total] == [str(issues[2])]
+
+
+def test_serial_runs_members_in_parallel_scratches_and_returns_every_culprit(fx):
+    """#561: `attributeParallel` workers, each in its own scratch with its toolchain prepared once, return what
+    the one-at-a-time search returns."""
+    issues = fx.members(4)
+    fx.train.update({"attributeSearch": "serial", "attributeParallel": 3})
+    fx.train["hooks"] = {"prepareScratch": 'echo prep >> "$FX_STATE/preps"',
+                         "regenerate": f'pwd >> "{fx.state}/regen-dirs"; '
+                                       "if [ -f files/m1.txt ] || [ -f files/m3.txt ]; then exit 3; fi; true"}
+    fx.write_config()
+    cyc, logs = _regen_cycle(fx)
+    assert cyc.run()[0] == 0
+    scratch = str(fx.rc().cfg.scratch)
+    assert {f"{scratch}-attr1", f"{scratch}-attr2"} <= set((fx.state / "regen-dirs").read_text().split())
+    assert sorted(str(i) for i in cyc.returned_total) == sorted([str(issues[1]), str(issues[3])])
+    assert fx.on_master(0) and fx.on_master(2) and not fx.on_master(1) and not fx.on_master(3)
+
+
+def test_serial_runs_one_member_at_a_time_at_the_load_cap(fx, monkeypatch):
+    fx.members(3)
+    fx.train.update({"attributeSearch": "serial", "attributeParallel": 3, "attributeMaxLoad": 2})
+    fx.train["hooks"] = {"regenerate": f'pwd >> "{fx.state}/regen-dirs"; if [ -f files/m1.txt ]; then exit 3; fi; true'}
+    fx.write_config()
+    monkeypatch.setattr(R.os, "getloadavg", lambda: (5.0, 5.0, 5.0))
+    cyc, logs = _regen_cycle(fx)
+    assert cyc.run()[0] == 0
+    assert any("host load 5.0 is at the cap (2); one member at a time" in ln for ln in logs), logs
+    assert not any(d.endswith("-attr1") for d in (fx.state / "regen-dirs").read_text().split())
+
+
+def test_the_attribution_config_keys_are_read_with_their_defaults(fx):
+    rc = fx.rc()
+    assert (rc.attribute_parallel, rc.attribute_max_load, rc.regen_paths) == (1, 0.0, [])
+    fx.train.update({"attributeParallel": 4, "attributeMaxLoad": 12.5, "regenPaths": ["db/schema.*"]})
+    fx.write_config()
+    rc = fx.rc()
+    assert (rc.attribute_parallel, rc.attribute_max_load, rc.regen_paths) == (4, 12.5, ["db/schema.*"])
+
+
+def test_the_likely_culprit_pattern_skips_tests_and_docs_about_generators(fx):
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    assert all(cyc.regen_likely(p) for p in ["web/package-lock.json", "src/generated/api.ts", "scripts/generate_api.py", "gen/x.go"])
+    assert not any(cyc.regen_likely(p) for p in ["tests/test_generator.py", "docs/generating-reports.md", "src/general.py"])

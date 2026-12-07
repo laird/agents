@@ -52,6 +52,7 @@ Project tuning is only the `train` object of `.autocoder.json` (keys below), nev
 from __future__ import annotations
 
 import fcntl
+import fnmatch
 import json
 import os
 import re
@@ -60,7 +61,9 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -321,6 +324,9 @@ class RunConfig:
     timings_cmd: str = ""          # default: landing-timings.py beside this file, when present
     hooks: dict = field(default_factory=dict)   # preflight, regenerate, attribute, landed (plus slice 1's)
     attribute_search: str = "halving"   # #557: how a regeneration failure that names nobody is attributed: halving | serial
+    attribute_parallel: int = 1    # #561: serial: members tried alone at once, each in its own scratch
+    attribute_max_load: float = 0  # #561: at or above this 1-minute load the serial search runs one at a time (0: no cap)
+    regen_paths: list = field(default_factory=list)   # #561: globs of generator / generated paths whose members go first
     gate_log_dir: Path = None
     tick_cmd: str = ""             # a project command the daemon runs on a tick (a queue pass: bot PRs, a lane), never fatal
     tick_cmd_every: int = 900      # seconds between two runs of tick_cmd (a tick is 60 s; a queue pass is minutes)
@@ -426,7 +432,8 @@ def load_run_config(repo, config_file=None, env=None) -> RunConfig:
     """Slice 1's Config plus the keys this slice reads from the same `train` object:
     gate, gateIssue, testCmd, batchStart, batchMin, batchMax, maxGates, infraRegates, flakyRegates, infraPattern,
     emptyPattern, reportIssue, swarm, timingsCmd, gateLogDir, tickCmd, tickCmdEverySeconds, tickCmdTimeoutSeconds,
-    fillCmd, fillWaitSeconds, fillPollSeconds, attributeSearch, nudge, nudgeText, hooks.{preflight, regenerate, attribute, landed}."""
+    fillCmd, fillWaitSeconds, fillPollSeconds, attributeSearch, attributeParallel, attributeMaxLoad, regenPaths,
+    nudge, nudgeText, hooks.{preflight, regenerate, attribute, landed}."""
     env = os.environ if env is None else env
     cfg = T.load_config(repo, config_file, env)
     path = Path(config_file) if config_file else T._main_worktree(cfg.repo) / ".autocoder.json"
@@ -451,6 +458,9 @@ def load_run_config(repo, config_file=None, env=None) -> RunConfig:
         timings_cmd=env.get("AUTOCODER_TRAIN_TIMINGS_CMD") or raw.get("timingsCmd") or "",
         hooks=dict(raw.get("hooks") or {}),
         attribute_search=str(raw.get("attributeSearch") or "halving").strip().lower(),
+        attribute_parallel=max(1, int(raw.get("attributeParallel") or 1)),
+        attribute_max_load=max(0.0, float(raw.get("attributeMaxLoad") or 0)),
+        regen_paths=[str(g) for g in (raw.get("regenPaths") or [])],
         gate_log_dir=Path(env.get("AUTOCODER_TRAIN_LOG_DIR") or raw.get("gateLogDir") or cfg.state_dir / "logs"),
         tick_cmd=env.get("AUTOCODER_TRAIN_TICK_CMD") or raw.get("tickCmd") or "",
         tick_cmd_every=int(raw.get("tickCmdEverySeconds") if raw.get("tickCmdEverySeconds") is not None else 900),
@@ -1768,9 +1778,21 @@ class Cycle:
         #547: the members in <first> (the lockfile-changing ones, when the failure is a lockfile-sync error) are
         tried alone before the search. When one fails alone on a lockfile-sync error and the base alone passes,
         the members that failed alone are returned and the search is not run, so the common case costs a
-        regeneration per lockfile member plus one for the base rather than a search over every member."""
+        regeneration per lockfile member plus one for the base rather than a search over every member.
+
+        #561: the search takes the likeliest culprits first (a diff that touches a lockfile, a generator, a
+        generated path or a `regenPaths` glob): halving then finds such a culprit in the first half, which it
+        knows fails, and skips the pass that confirms a culprit found in a second half. `serial` tries
+        `attributeParallel` members at a time, each in its own scratch (`<scratch>-attrN`, its toolchain prepared
+        once), one at a time while the host's 1-minute load is at `attributeMaxLoad` or above."""
         started = time.monotonic()
         self._attribution_passes = 0
+        self._passes_lock = threading.Lock()
+        self._worker_ready = set()
+        members, likely = self.likely_culprits_first(base, members)
+        if likely and len(likely) < len(members):
+            self.log("regeneration attribution: searching first the member(s) whose diff touches a lockfile, a generator "
+                     "or a generated path: " + " ".join("#" + m["issue"] for m in likely))
         T.scratch_prepare(self.cfg, base)
         ok, why = T.prepare_toolchain(self.cfg, scratch)
         if not ok:
@@ -1807,7 +1829,7 @@ class Cycle:
         """One attribution pass: the scratch reset to the base, `subset` merged onto it in plan order (none: the
         base alone), the hook run. Returns (fails, None), or (None, why) when the subset does not merge."""
         started = time.monotonic()
-        T.scratch_prepare(self.cfg, base)
+        T.scratch_prepare(self.cfg, base, scratch)
         if self._prepare_each_pass:
             ok, why = T.prepare_toolchain(self.cfg, scratch)
             if not ok:
@@ -1818,8 +1840,9 @@ class Cycle:
             if verdict != "clean":
                 return None, f"#{m['issue']}: {verdict}: {detail[:120]}"
         r = self._run_regenerate_hook(hook, scratch, base)
-        self._last_regen_out = r.stdout + r.stderr
-        self._attribution_passes += 1
+        with self._passes_lock:
+            self._last_regen_out = r.stdout + r.stderr
+            self._attribution_passes += 1
         what = (f"#{subset[0]['issue']} alone" if alone else
                 " ".join("#" + m["issue"] for m in subset) + " together" if subset else "the base alone")
         self.log(f"regeneration attribution: {what} {'fails' if r.returncode else 'passes'} the regeneration "
@@ -1852,15 +1875,75 @@ class Cycle:
 
     def _attribute_serial(self, hook, scratch, base, members):
         """Each member merged onto the base by itself and regenerated; every member that fails alone, unless
-        they all do."""
-        failed = []
-        for m in members:
-            fails, why = self._regeneration_pass(hook, scratch, base, [m])
-            if fails is None:
-                self.log(f"regeneration attribution: #{m['issue']} does not merge alone ({why.split(': ', 1)[1]}); not this failure's")
-            elif fails:
-                failed.append(m)
+        they all do. #561: `attributeParallel` members at a time, each in its own scratch."""
+        failed, i = [], 0
+        while i < len(members):
+            batch = members[i:i + self.attribution_width(len(members) - i)]
+            i += len(batch)
+            for m, (fails, why) in zip(batch, self._passes_alone(hook, scratch, base, batch)):
+                if fails is None:
+                    self.log(f"regeneration attribution: #{m['issue']} does not merge alone ({why.split(': ', 1)[1]}); not this failure's")
+                elif fails:
+                    failed.append(m)
         return failed if len(failed) < len(members) else []
+
+    # #561: the files a member's diff touches that most often break a regeneration on their own: lockfiles, the
+    # generators and their output. `train.regenPaths` adds the project's own globs.
+    REGEN_LIKELY_NAMES = {"package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb",
+                          "Cargo.lock", "poetry.lock", "uv.lock", "Pipfile.lock", "Gemfile.lock", "go.sum",
+                          "composer.lock", "flake.lock"}
+    REGEN_LIKELY_RE = re.compile(r"(^|/)(generated|gen|codegen|__generated__)(/|$)|(^|/)(generate|codegen)[^/]*$", re.I)
+
+    def regen_likely(self, path):
+        name = path.rsplit("/", 1)[-1]
+        return (name in self.REGEN_LIKELY_NAMES or bool(self.REGEN_LIKELY_RE.search(path))
+                or any(fnmatch.fnmatch(path, g) for g in self.rc.regen_paths))
+
+    def likely_culprits_first(self, base, members):
+        """#561: the members whose diff touches a lockfile, a generator or a generated path first, each group in
+        plan order. Returns (ordered members, the likely ones)."""
+        likely = [m for m in members if any(self.regen_likely(f) for f in changed_files(self.cfg, base, m["tip"]))]
+        return likely + [m for m in members if m not in likely], likely
+
+    def attribution_width(self, n):
+        """#561: how many members the serial search tries alone at once: `train.attributeParallel`, one when the
+        host's 1-minute load is at `train.attributeMaxLoad` or above, never more than the members left."""
+        width = min(self.rc.attribute_parallel, n)
+        if width > 1 and self.rc.attribute_max_load:
+            try:
+                load = os.getloadavg()[0]
+            except OSError:
+                load = 0.0
+            if load >= self.rc.attribute_max_load:
+                self.log(f"regeneration attribution: host load {load:.1f} is at the cap ({self.rc.attribute_max_load:g}); one member at a time")
+                return 1
+        return max(1, width)
+
+    def attribution_scratch(self, i):
+        """The scratch of attribution worker `i`: the train's own for the first, a sibling worktree for each other."""
+        return self.cfg.scratch if i == 0 else Path(f"{self.cfg.scratch}-attr{i}")
+
+    def _passes_alone(self, hook, scratch, base, batch):
+        """#561: each member of `batch` regenerated alone, at once, worker j in its own scratch; the results in order.
+        A worker scratch is created and its toolchain prepared once per attribution, one at a time (`git worktree
+        add` is not run concurrently). A stop unwinds at once: the workers' hooks are not waited for."""
+        if len(batch) == 1:
+            return [self._regeneration_pass(hook, scratch, base, batch)]
+        for j in range(1, len(batch)):
+            path = self.attribution_scratch(j)
+            if path in self._worker_ready:
+                continue
+            T.scratch_prepare(self.cfg, base, path)
+            ok, why = T.prepare_toolchain(self.cfg, path)
+            if not ok:
+                raise _ToolchainBroken(why)
+            self._worker_ready.add(path)
+        pool = ThreadPoolExecutor(max_workers=len(batch))
+        try:
+            return list(pool.map(lambda jm: self._regeneration_pass(hook, self.attribution_scratch(jm[0]), base, [jm[1]]),
+                                 enumerate(batch)))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def _attribute_halving(self, hook, scratch, base, members):
         """One member whose tree fails alone, found by halving. The suspects are the members that merge alone
