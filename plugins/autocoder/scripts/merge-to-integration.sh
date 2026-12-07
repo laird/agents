@@ -1509,6 +1509,21 @@ _retest_report() {  # <base-offset> <green> <files>
   done
 }
 
+# rc 0 when $1 is a path the gate command runs, or lies under a directory it runs. Defined here,
+# before _resync_docs_only and the gate phase that calls it (#539): defined after
+# _gate_integrated_tree, it was "command not found" when a red was judged under a moved tip,
+# and since the call is `_path_is_gate_cmd "$f" && return 1`, the 127 short-circuited the
+# exemption and a documents-shaped file the gate command runs was read as documents-only.
+_path_is_gate_cmd() {
+  local path="$1" k
+  for k in "${!TEST_CMD_PATHS[@]}"; do
+    if [[ "$path" == "$k" || "$path" == "$k"/* ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 # (#390) Defined before _gate_integrated_tree: the gate phase reads it to tell a documents-only
 # move of the integration tip from a code delta when it judges a red, and bash binds a function
 # only once execution has passed its definition.
@@ -1810,18 +1825,13 @@ _gate_integrated_tree() {
   RED_BASE_TREE="$base_tree"
   PUBLISH_BASIS=red-base
 }
+# (#539) The gate phase judges a red with these helpers. One bound only later in the file is
+# "command not found" (rc 127), which a `helper && return 1` call reads as "no" and walks on
+# past, so a missing helper fails the job by name instead of silently taking a wrong branch.
+for _helper in _path_is_gate_cmd _resync_docs_only is_docs_path; do
+  declare -F "$_helper" >/dev/null || _fail 1 "internal error: ${_helper} is not defined when the gate phase runs (#539)"
+done
 _gate_integrated_tree
-
-# rc 0 when $1 is a path the gate command runs, or lies under a directory it runs.
-_path_is_gate_cmd() {
-  local path="$1" k
-  for k in "${!TEST_CMD_PATHS[@]}"; do
-    if [[ "$path" == "$k" || "$path" == "$k"/* ]]; then
-      return 0
-    fi
-  done
-  return 1
-}
 
 # Prints why $1 obliges a re-gate whatever this change touched (rc 0), or nothing (rc 1).
 _path_is_global() {
