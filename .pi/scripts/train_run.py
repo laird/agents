@@ -109,6 +109,12 @@ def _one_line(s, limit=200):
     s = s.replace("`", "'").replace("@", "@\u200b").replace("#", "#\u200b")
     return s if len(s) <= limit else s[:limit - 1] + "…"
 NOTHING_LANDED = "landed nothing (regenerate-only or already on the integration branch)"
+# #547: a regeneration's output that says a lockfile does not match its manifest (npm's "not in sync" / "Missing: ... from lock
+# file", pnpm's ERR_PNPM_OUTDATED_LOCKFILE, cargo's "Cargo.lock needs to be updated", and "lockfile is out of date"-style
+# wording). Error words only, never command-line flags (`--frozen-lockfile` echoed in a command line is not a sync error).
+LOCKFILE_SYNC_RE = re.compile(r"(are not in sync|Missing: \S+ from lock ?file|lock ?file\b.*\b(is out of date|is outdated|is not up to date|needs to be updated|"
+                              r"is not in sync)|ERR_PNPM_OUTDATED_LOCKFILE|Cargo\.lock needs to be updated)", re.I)
+LOCKFILE_CHECK_TIMEOUT = 300   # seconds; a check that runs longer is not the cheap check it is meant to be: the member is admitted
 RED_BASE_RE = re.compile(r"^merge-to-integration: RED-BASE -- .*$", re.M)
 # The gate re-ran the failing files on the same tree and they passed: the red did not reproduce (nobody's).
 FLAKY_RE = re.compile(r"^merge-to-integration: FLAKY -- .*$", re.M)
@@ -912,6 +918,8 @@ class Cycle:
         self.regen_returned = []      # #546: members a failed assembled regeneration returned (fail alone)
         self._prepare_each_pass = False   # #557: prepareScratch leaves what a pass's reset undoes
         self._attribution_passes = 0
+        self._last_regen_out = ""     # #547: the last attribution pass's hook output, for the lockfile-sync test
+        self.lockfile_ok = set()      # #547: (tip, base) pairs whose lockfile checks passed: a bisection's re-assembly skips them
         self.attribution_notes = []   # #538: what the last attribute() said about the hook, for the cycle report
         self.gates = 0
         self.abandoned = ""   # #523: the line of a gate this cycle abandoned; it ends the cycle
@@ -1596,6 +1604,7 @@ class Cycle:
             raise FaultError(f"the scratch toolchain is not working ({why}); fix the scratch at {scratch}")
         base = T.git(c.repo, "rev-parse", c.ref, check=True).stdout.strip()
         self.record["base"] = base
+        members = self.check_lockfiles(scratch, base, members)
         self.seq += 1
         train = f"train/{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{self.seq}"
         assembled, conflicted = [], []
@@ -1614,7 +1623,8 @@ class Cycle:
             else:
                 conflicted.append((m, f"{verdict}: {detail}"))
         for m, why in conflicted:
-            self._return_to_owner(m, f"conflicts with the integration branch plus the earlier members when the train is assembled ({why}). Rebase onto `{c.ref}`, push with lease, post READY; it rejoins the next train at its new tip.", cause="conflict", log_path=None)
+            self._return_to_owner(m, f"conflicts with the integration branch plus the earlier members when the train is assembled ({why}). Rebase onto `{c.ref}`, push with lease, post READY; it rejoins the next train at its new tip.", cause="conflict", log_path=None,
+                                  note=self.bot_note(m, "conflict"))
         if not assembled:
             return None, None, [], conflicted
         self.regenerate(scratch, base, assembled)
@@ -1625,11 +1635,108 @@ class Cycle:
         self.record.setdefault("trainBranches", []).append(train)
         return train, sha, assembled, [m for m, _ in conflicted]
 
+    def lockfile_paths(self, base, m, names):
+        """The paths among <m>'s changes whose basename is one of <names> (a lockfile)."""
+        if T.git(self.cfg.repo, "cat-file", "-e", m["tip"] + "^{commit}").returncode != 0:
+            T.git(self.cfg.repo, "fetch", "-q", self.cfg.remote, m["branch"])
+        return sorted(p for p in changed_files(self.cfg, base, m["tip"]) if Path(p).name in names)
+
+    def check_lockfiles(self, scratch, base, members):
+        """#547: before assembly, each member whose diff changes a lockfile with a `lockfileChecks` entry is merged onto
+        the base ALONE and that check is run in the lockfile's directory (npm: `npm ci --ignore-scripts --dry-run`,
+        seconds, writes nothing). A failure returns the member with the check's own words (the missing packages) before
+        the others are merged, so it never costs them an assembled regeneration and a solo attribution pass each. A
+        member that does not merge alone, a check that is not installed (exit 127) or runs past LOCKFILE_CHECK_TIMEOUT
+        is admitted as before. Returns the members admitted; the scratch is left at the base."""
+        checks = self.cfg.lockfile_checks
+        if not checks:
+            return members
+        kept, ran = [], False
+        for m in members:
+            paths = [] if (m["tip"], base) in self.lockfile_ok else self.lockfile_paths(base, m, checks)
+            if not paths:
+                kept.append(m)
+                continue
+            ran = True
+            T.scratch_prepare(self.cfg, base)
+            ok, why = T.prepare_toolchain(self.cfg, scratch)
+            if not ok:
+                raise FaultError(f"the scratch toolchain is not working for the lockfile checks ({why}); fix the scratch at {scratch}")
+            verdict, _ = T.merge_into(self.cfg, scratch, m["tip"], message=f"member #{m['issue']} alone", phase="attribute")
+            failure = None
+            for p in paths if verdict == "clean" else []:
+                if not (scratch / p).is_file():
+                    continue   # the member deletes this lockfile
+                failure = self._run_lockfile_check(scratch, m, p, checks[Path(p).name])
+                if failure:
+                    break
+            if not failure:
+                self.lockfile_ok.add((m["tip"], base))
+            if failure:
+                self._return_to_owner(m, failure, cause="regen", log_path=None, note=self.bot_note(m, "lockfile"))   # a regeneration-class defect (landing-timings CAUSES)
+            else:
+                kept.append(m)
+        if ran:
+            T.scratch_prepare(self.cfg, base)
+            ok, why = T.prepare_toolchain(self.cfg, scratch)
+            if not ok:
+                raise FaultError(f"the scratch toolchain is not working after the lockfile checks ({why}); fix the scratch at {scratch}")
+        return kept
+
+    def _run_lockfile_check(self, scratch, m, path, cmd):
+        """One check of one lockfile; the return sentence when it fails, else None."""
+        d = str(Path(path).parent)
+        cwd = scratch / d
+        t0 = time.time()
+        p = subprocess.Popen(["bash", "-c", cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=str(cwd),
+                             env={**os.environ, "AUTOCODER_TRAIN_SCRATCH": str(scratch)}, start_new_session=True)
+        try:
+            out, err = p.communicate(timeout=LOCKFILE_CHECK_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)   # the whole group: a check's children must not hold the pipes open
+            except ProcessLookupError:
+                pass
+            p.communicate()
+            self.log(f"lockfile check: `{cmd}` for #{m['issue']}'s {path} ran past {LOCKFILE_CHECK_TIMEOUT}s; admitted unchecked")
+            return None
+        took = int(time.time() - t0)
+        if p.returncode == 127:
+            self.log(f"lockfile check: `{cmd}` is not available here (exit 127); #{m['issue']}'s {path} admitted unchecked")
+            return None
+        lines = [ln.strip() for ln in (out + "\n" + err).splitlines() if ln.strip()]
+        said = [ln for ln in lines if LOCKFILE_SYNC_RE.search(ln)]
+        self.log(f"lockfile check: #{m['issue']} alone, {path}: `{cmd}` {'passes' if p.returncode == 0 else 'fails' if said else 'fails, not on a lockfile-sync error'} ({took}s)"
+                 + (f": {_one_line(lines[-1], 160)}" if p.returncode and not said and lines else ""))
+        if p.returncode == 0 or not said:
+            return None   # a failure that does not say the lockfile is out of sync (no registry, auth, engines) is not the member's
+        said += [ln for ln in lines if ln not in said and re.search(r"\bMissing:", ln)]
+        detail = "; ".join(_one_line(ln, 160) for ln in said[:6])
+        path, d = _one_line(path, 160), _one_line(d, 160)
+        where = f" in `{d}`" if d != "." else ""
+        return (f"its lockfile `{path}` does not install the tree it makes when merged onto `{self.cfg.ref}` alone: "
+                f"`{cmd}`{where} exited {p.returncode}: {detail}. Returned before the train was assembled, so no other member paid for it.")
+
+    def bot_note(self, m, kind):
+        """#547: a dependency-bot branch's return says whether the bot's own recreate can fix it. A stale tip (a conflict)
+        it can; a lockfile the bot regenerates from the registry cannot be fixed by regenerating it again. "" for any
+        other branch, and when the depbot pass is off (no tracker read)."""
+        if not self.depbot.enabled:
+            return ""
+        pr = D.tracked_pr(self.cfg, m["issue"])
+        if not pr:
+            return ""
+        if kind == "lockfile":
+            return (f" This is dependency-bot PR #{pr}: a recreate of the PR regenerates the same lockfile and cannot fix this. "
+                    "It needs a hand re-bank (the lockfile regenerated by hand on the branch, pushed, READY posted) or a manifest change.")
+        return (f" This is dependency-bot PR #{pr} at a stale tip: a recreate of the PR rebases it onto `{self.cfg.ref}`, "
+                "and the dependency-bot pass posts READY at the new tip.")
+
     def _run_regenerate_hook(self, hook, scratch, base):
         env = {**os.environ, "AUTOCODER_TRAIN_BASE": base, "AUTOCODER_TRAIN_SCRATCH": str(scratch)}
         return subprocess.run(["bash", "-c", hook], capture_output=True, text=True, cwd=str(scratch), env=env)
 
-    def attribute_regeneration(self, hook, scratch, base, members):
+    def attribute_regeneration(self, hook, scratch, base, members, first=()):
         """The members whose tree ALONE fails the regeneration. A member is blamed only once its own tree,
         merged onto the base by itself (a chain merge under the train switch, in the scratch the failed
         assembly no longer needs), has been seen to fail the hook. A member that does not merge alone is not
@@ -1645,7 +1752,12 @@ class Cycle:
         search is `attributeSearch`: `halving` (the default) regenerates half the suspects assembled and
         follows the half that fails, about log2(N) + 2 regenerations for one culprit among N; `serial`
         regenerates every member alone, N regenerations, and returns every member that fails alone. Every
-        pass logs its elapsed time and the attribution logs its total."""
+        pass logs its elapsed time and the attribution logs its total.
+
+        #547: the members in <first> (the lockfile-changing ones, when the failure is a lockfile-sync error) are
+        tried alone before the search. When one fails alone on a lockfile-sync error and the base alone passes,
+        the members that failed alone are returned and the search is not run, so the common case costs a
+        regeneration per lockfile member plus one for the base rather than a search over every member."""
         started = time.monotonic()
         self._attribution_passes = 0
         T.scratch_prepare(self.cfg, base)
@@ -1661,9 +1773,10 @@ class Cycle:
         search = self.rc.attribute_search
         failed = []
         try:
-            if search == "serial":
+            failed = self._attribute_lockfile_first(hook, scratch, base, [m for m in members if m in first]) if first else []
+            if not failed and search == "serial":
                 failed = self._attribute_serial(hook, scratch, base, members)
-            else:
+            elif not failed:
                 failed = self._attribute_halving(hook, scratch, base, members)
         except _ToolchainBroken as e:
             # never read as a member that does not merge: that would skew the serial all-fail rule
@@ -1690,12 +1803,34 @@ class Cycle:
             if verdict != "clean":
                 return None, f"#{m['issue']}: {verdict}: {detail[:120]}"
         r = self._run_regenerate_hook(hook, scratch, base)
+        self._last_regen_out = r.stdout + r.stderr
         self._attribution_passes += 1
         what = (f"#{subset[0]['issue']} alone" if alone else
                 " ".join("#" + m["issue"] for m in subset) + " together" if subset else "the base alone")
         self.log(f"regeneration attribution: {what} {'fails' if r.returncode else 'passes'} the regeneration "
                  f"({time.monotonic() - started:.0f}s)")
         return r.returncode != 0, None
+
+    def _attribute_lockfile_first(self, hook, scratch, base, lead):
+        """#547: each lockfile member alone; the members that failed alone when one of them failed on a lockfile-sync
+        error and the base alone passes, else [] (the search then runs over every member)."""
+        failed, synced = [], False
+        for m in lead:
+            fails, why = self._regeneration_pass(hook, scratch, base, [m])
+            if fails is None:
+                self.log(f"regeneration attribution: #{m['issue']} does not merge alone ({why.split(': ', 1)[1]}); not this failure's")
+            elif fails:
+                failed.append(m)
+                synced = synced or bool(LOCKFILE_SYNC_RE.search(self._last_regen_out))
+        if not synced:
+            return []
+        base_fails, _ = self._regeneration_pass(hook, scratch, base, [])
+        if base_fails:
+            self.log("regeneration attribution: the base alone does not pass the regeneration; searching every member")
+            return []
+        self.log(f"regeneration attribution: a lockfile-sync failure, {' '.join('#' + m['issue'] for m in failed)} "
+                 f"fail(s) it alone and the base alone passes; the other members are not searched")
+        return failed
 
     def _attribute_serial(self, hook, scratch, base, members):
         """Each member merged onto the base by itself and regenerated; every member that fails alone, unless
@@ -1797,10 +1932,14 @@ class Cycle:
             last = tail.splitlines()[-1][:200] if tail else "(no output)"
             blamed = self.named_members(base, assembled, tail)
             if not blamed and len(assembled) > 1:
-                alone = self.attribute_regeneration(hook, scratch, base, assembled)
+                sync = bool(LOCKFILE_SYNC_RE.search(tail))
+                names = set(T.LOCKFILE_NAMES) | set(self.cfg.lockfile_checks)
+                first = [m for m in assembled if self.lockfile_paths(base, m, names)] if sync else []
+                alone = self.attribute_regeneration(hook, scratch, base, assembled, first=first)
                 if alone:
                     for m in alone:
-                        self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {r.returncode}: {last}), and it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)", cause="regen", log_path=None)
+                        self._return_to_owner(m, f"the regeneration on the assembled tree failed (exit {r.returncode}: {last}), and it fails on this member's tree alone (merged onto `{self.cfg.ref}` by itself, then regenerated)", cause="regen", log_path=None,
+                                              note=self.bot_note(m, "lockfile") if sync and m in first else "")
                     self.regen_returned = list(alone)   # #546: the cycle goes on with the members that passed alone
                     raise FaultError(f"regeneration failed (exit {r.returncode}): {last}; it fails alone for {', '.join('#' + m['issue'] for m in alone)}, returned to their owners; the rest are gated without them")
             raise FaultError(f"regeneration failed (exit {r.returncode}): {last}"
@@ -2512,7 +2651,7 @@ class Cycle:
             if r.returncode != 0 and args[0] == "--add-label":
                 self.log(f"could not park kept-open #{issue} under awaiting-integration; label it by hand so no worker claims it")
 
-    def _return_to_owner(self, m, why, cause, log_path, drop=True):
+    def _return_to_owner(self, m, why, cause, log_path, drop=True, note=""):
         self._set_status([m], "returned", why[:200])
         self.returned_total.append(m["issue"])
         if drop:
@@ -2525,7 +2664,7 @@ class Cycle:
         then = (f" Reproduce on the branch merged with `{self.cfg.ref}`, fix, push with lease, post READY; the next train takes it at its new tip." if drop else
                 " Named by the path scan only, so it is not dropped at this tip: the next train offers it once more as it is. If the "
                 "failure is this branch's, fix, push with lease and post READY; a second path-scan return at this tip drops it.")
-        self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep}{then}")
+        self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep}{then}{note}")
         self.log(f"returned #{m['issue']} ({m['branch']} @ {m['tip'][:10]}): {why[:160]}")
 
 

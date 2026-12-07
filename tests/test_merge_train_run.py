@@ -174,11 +174,12 @@ class Fx:
     def rc(self):
         return R.load_run_config(self.work)
 
-    def member(self, n, bad=False, labels=(), title=None, message=None):
-        """A READY issue whose branch adds files/m<n>.txt (and bad/m<n>.txt when bad); `labels` beside ready-for-review."""
+    def member(self, n, bad=False, labels=(), title=None, message=None, extra=None, body=""):
+        """A READY issue whose branch adds files/m<n>.txt (and bad/m<n>.txt when bad, and the paths of `extra`);
+        `labels` beside ready-for-review; `body` is the issue's."""
         name = f"feature/m{n}"
         sh("git", "checkout", "-q", "-B", name, "origin/master", cwd=self.work)
-        files = {f"files/m{n}.txt": f"{n}\n", **({f"bad/m{n}.txt": "x\n"} if bad else {})}
+        files = {f"files/m{n}.txt": f"{n}\n", **({f"bad/m{n}.txt": "x\n"} if bad else {}), **(extra or {})}
         for p, c in files.items():
             (self.work / p).parent.mkdir(parents=True, exist_ok=True)
             (self.work / p).write_text(c)
@@ -186,7 +187,7 @@ class Fx:
         sh("git", "commit", "-q", "-m", message or f"work {n}", cwd=self.work)
         sh("git", "push", "-q", "-f", "origin", name, cwd=self.work)
         sh("git", "checkout", "-q", "master", cwd=self.work)
-        r = sh(sys.executable, str(ISSUES_FILE), "create", "--title", title or f"m{n}", "--body", "", "--label", "ready-for-review", *[x for lb in labels for x in ("--label", lb)], cwd=self.work)
+        r = sh(sys.executable, str(ISSUES_FILE), "create", "--title", title or f"m{n}", "--body", body, "--label", "ready-for-review", *[x for lb in labels for x in ("--label", lb)], cwd=self.work)
         issue = json.loads(r.stdout)["number"]
         sh(sys.executable, str(ISSUES_FILE), "comment", str(issue), "--body", f"READY on `{name}`", cwd=self.work)
         return issue
@@ -1867,6 +1868,116 @@ def test_a_six_member_train_returns_the_culprit_by_halving_and_lands_the_rest(fx
     assert [str(i) for i in cyc.returned_total] == [str(issues[4])]
     assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 4 + ["OPEN", "CLOSED"]
     assert regens(fx) == 1 + 4 + 1   # the assembled tree, the attribution's 4, the re-assembly without #4
+
+
+# ── #547: a lockfile that does not install the tree ─────────────────────────────────────
+STALE_LOCK = {"package-lock.json": '{"stale": true}\n'}
+SYNCED_LOCK = {"package-lock.json": '{"synced": true}\n'}
+# a stand-in for `npm ci --ignore-scripts --dry-run`: fails, in npm's words, on a lockfile that is not in sync
+LOCK_CHECK = ("grep -q synced package-lock.json || { echo 'npm error `npm ci` can only install packages when your package.json and "
+              "package-lock.json are in sync.'; echo 'npm error Missing: left-pad@1.3.0 from lock file'; exit 1; }")
+
+
+def test_a_member_whose_lockfile_check_fails_alone_is_returned_before_the_train_is_assembled(fx):
+    """#547: the check runs on the member merged onto the base alone, before assembly; the member goes back with the
+    check's own words and the rest are assembled, regenerated once and gated, with no attribution pass."""
+    issues = [fx.member(0), fx.member(1, extra=STALE_LOCK), fx.member(2)]
+    fx.train["lockfileChecks"] = {"package-lock.json": LOCK_CHECK}
+    fx.train["hooks"] = {"regenerate": 'echo run >> "$FX_STATE/regen-runs"; if grep -qs stale package-lock.json; then exit 1; fi; true'}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1 and sorted(fx.gates()[0]) == ["files/m0.txt", "files/m2.txt"]
+    assert [str(i) for i in cyc.returned_total] == [str(issues[1])]
+    assert [d[0] for d in fx.dropped()] == [str(issues[1])]
+    said = fx.comments(issues[1])
+    assert "Missing: left-pad@1.3.0 from lock file" in said and "before the train was assembled" in said
+    assert "dependency-bot" not in said                                # no bot note for a worker's branch
+    assert (fx.state / "regen-runs").read_text().split() == ["run"]    # one regeneration, on the assembled tree
+    assert [fx.state_of(i) for i in issues] == ["CLOSED", "OPEN", "CLOSED"]
+
+
+def test_a_lockfile_check_runs_in_the_lockfiles_own_directory_and_a_passing_member_lands(fx):
+    issues = [fx.member(0, extra={"web/package-lock.json": '{"synced": true}\n'})]
+    fx.train["lockfileChecks"] = {"package-lock.json": f'pwd >> "$FX_STATE/check-cwd"; {LOCK_CHECK}'}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1 and cyc.returned_total == []
+    assert (fx.state / "check-cwd").read_text().strip().endswith("/web")
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"]
+
+
+def test_a_lockfile_check_that_is_not_installed_admits_the_member(fx):
+    issues = [fx.member(0, extra=STALE_LOCK)]
+    fx.train["lockfileChecks"] = {"package-lock.json": "no-such-package-manager-547 ci --dry-run"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1 and cyc.returned_total == []
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"]
+
+
+def test_a_lockfile_sync_regeneration_failure_tries_the_lockfile_members_first_and_alone(fx):
+    """#547: with no check configured, the assembled regeneration fails naming a lockfile-sync error; the member that
+    changes a lockfile is tried alone FIRST and, failing, is returned without a solo run for each other member."""
+    issues = [fx.member(0), fx.member(1), fx.member(2, extra=STALE_LOCK), fx.member(3)]
+    fx.train["lockfileChecks"] = {}
+    fx.train["hooks"] = {"regenerate": 'echo run >> "$FX_STATE/regen-runs"; if grep -qs stale package-lock.json; then '
+                                       "echo 'npm error Missing: left-pad@1.3.0 from lock file'; exit 1; fi; true"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1 and sorted(fx.gates()[0]) == ["files/m0.txt", "files/m1.txt", "files/m3.txt"]
+    assert [str(i) for i in cyc.returned_total] == [str(issues[2])]
+    # assembled (fails), the lockfile member alone (fails), the base alone (passes), the rest re-assembled (passes):
+    # 4, not 1 + 4 + 1
+    assert len((fx.state / "regen-runs").read_text().split()) == 4
+    assert [fx.state_of(i) for i in issues] == ["CLOSED", "CLOSED", "OPEN", "CLOSED"]
+
+
+def test_a_lockfile_sync_failure_on_a_base_that_fails_alone_blames_nobody(fx):
+    """#547: the lockfile-first shortcut stops early only when the base alone passes; a regeneration the base fails too
+    is the regeneration's own failure, as before: every member is tried and nobody is returned."""
+    issues = [fx.member(0), fx.member(1, extra=STALE_LOCK)]
+    fx.train["lockfileChecks"] = {}
+    fx.train["hooks"] = {"regenerate": "echo 'npm error Missing: left-pad@1.3.0 from lock file'; exit 1"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and fx.gates() == [] and cyc.returned_total == []
+    assert [fx.state_of(i) for i in issues] == ["OPEN", "OPEN"]
+
+
+def test_a_lockfile_check_that_fails_for_another_reason_admits_the_member(fx):
+    """#547: no registry, no auth, an engines mismatch: a check failing without saying the lockfile is out of sync is
+    not the member's, so the member is admitted unchecked."""
+    issues = [fx.member(0, extra=STALE_LOCK)]
+    fx.train["lockfileChecks"] = {"package-lock.json": "echo 'npm error code ENOTFOUND registry.npmjs.org'; exit 1"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1 and cyc.returned_total == []
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"]
+
+
+def test_a_dependency_bot_branch_whose_lockfile_cannot_install_is_told_a_recreate_will_not_fix_it(fx):
+    """#547: the bot regenerates the lockfile from the registry, so a recreate makes the same lockfile; the return says
+    so, unlike a stale tip, which a recreate does fix."""
+    issues = [fx.member(0), fx.member(1, extra=STALE_LOCK, body="Dependency update\n<!-- depbot-pr 41 -->\n")]
+    fx.train["lockfileChecks"] = {"package-lock.json": LOCK_CHECK}
+    fx.train["depbot"] = {"enabled": True}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and [str(i) for i in cyc.returned_total] == [str(issues[1])]
+    said = fx.comments(issues[1])
+    assert "dependency-bot PR #41" in said and "cannot fix this" in said and "hand re-bank" in said
+    assert fx.state_of(issues[0]) == "CLOSED"
+
+
+def test_the_default_lockfile_check_is_npms_and_an_empty_object_turns_it_off(fx):
+    assert fx.rc().cfg.lockfile_checks == {"package-lock.json": "npm ci --ignore-scripts --dry-run"}
+    fx.train["lockfileChecks"] = {}
+    fx.write_config()
+    assert fx.rc().cfg.lockfile_checks == {}
+    fx.train["lockfileChecks"] = {"sub/package-lock.json": "x"}
+    fx.write_config()
+    with pytest.raises(SystemExit, match="lockfileChecks"):
+        fx.rc()
 
 
 def tips(fx, n):

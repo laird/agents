@@ -35,6 +35,13 @@ ISSUE_FNS = SCRIPTS / "issue-fns.sh"
 TEST_CMD_FNS = SCRIPTS / "test-cmd-fns.sh"   # is_docs_only_diff: the one documents rule (merge-to-integration.sh applies the same)
 
 DEFAULT_READY_RE = r"(^|[^A-Za-z])READY([^A-Za-z]|$)"
+# #547: a lockfile's cheap consistency check (seconds, writes nothing). npm's fails when package.json and
+# package-lock.json are not in sync ("Missing: <pkg> from lock file") before it would install anything.
+DEFAULT_LOCKFILE_CHECKS = {"package-lock.json": "npm ci --ignore-scripts --dry-run"}
+# The lockfiles of the common package managers: a member changing one is tried first when a regeneration fails
+# on a lockfile-sync error (#547), whether or not it has a check of its own.
+LOCKFILE_NAMES = ("package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lockb", "Cargo.lock",
+                  "poetry.lock", "uv.lock", "Pipfile.lock", "Gemfile.lock", "composer.lock", "go.sum")
 # The block enqueue.sh prints: a READY carrying it was preflighted on a host that does not gate, never
 # pre-checked, so the batch gate is its first full test. The queue takes it like any other READY and says so.
 DEFAULT_PREFLIGHT_RE = r"=== preflight \(enqueue\.sh\): PASS ==="
@@ -129,6 +136,9 @@ class Config:
     regenerated_advice: str = ""    # appended to a regenerate-only item's note and comment (the project's remedy)
     gate_dirs: list = field(default_factory=list)   # where live gates leave `autocoder-merge-*.pid` (default: the launcher's tmp root and the temp dir)
     depbot: dict = None                             # the dependency-bot pass (train_depbot.py reads it): None = no object = off
+    # `lockfileChecks` (#547): lockfile basename -> a cheap consistency check run in that lockfile's directory, on a
+    # member merged onto the integration branch alone, before the member is assembled into a train. `{}` turns it off.
+    lockfile_checks: dict = field(default_factory=lambda: dict(DEFAULT_LOCKFILE_CHECKS))
     # `.autocoder.json` top-level `keepOpenOnLandLabels` (#532): a member carrying any of these labels is landed but not
     # closed, because a second half (an environment apply, an approval) happens after the landing. Empty = always close.
     keep_open_labels: list = field(default_factory=list)
@@ -262,6 +272,16 @@ def _gate_dirs(env_value, raw, env) -> list:
     return default_gate_dirs(env)
 
 
+def _lockfile_checks(value, path) -> dict:
+    """`lockfileChecks` (#547): absent is the default (npm's); an object of lockfile basename -> shell command."""
+    if value is None:
+        return dict(DEFAULT_LOCKFILE_CHECKS)
+    if not isinstance(value, dict) or not all(isinstance(k, str) and k and "/" not in k and isinstance(v, str) and v.strip()
+                                              for k, v in value.items()):
+        raise SystemExit(f"merge-train: train.lockfileChecks in {path} must map lockfile basenames to commands, got {value!r}")
+    return dict(value)
+
+
 def _keep_open_labels(value, path) -> list:
     """`keepOpenOnLandLabels` (#532, top level of `.autocoder.json`): absent is an empty list."""
     if value is None:
@@ -294,7 +314,7 @@ def load_config(repo, config_file=None, env=None) -> Config:
     keys: readyLabels, anyLabels, readyStates, readyTip, branchOwnership, swarm, priorityLabels, laneLabels, redMaster{label, titlePrefix}, redHold{releaseOn}, gateLogDir, readyPattern, notePattern, preflightPattern, size,
     staleDays, classifyLimit, integration, remote, stateDir, overridesFile, launchedFile, scratch,
     seedDirs, seedMarker, regeneratedMergeDrivers, regeneratedAdvice, gateDirs, hooks{preflight, prepareScratch, mergeFault, regenerate, attribute, landed, redBase},
-    depbot{enabled, authors, labels, priority, everySeconds, titlePrefix, limit} (train_depbot.py);
+    depbot{enabled, authors, labels, priority, everySeconds, titlePrefix, limit} (train_depbot.py), lockfileChecks (#547);
     `enqueue` is enqueue.sh's (see there). One top-level key is read too: keepOpenOnLandLabels (#532).
     """
     env = os.environ if env is None else env
@@ -344,6 +364,7 @@ def load_config(repo, config_file=None, env=None) -> Config:
         regenerated_advice=str(raw.get("regeneratedAdvice") or ""),
         gate_dirs=_gate_dirs(env.get("AUTOCODER_TRAIN_GATE_DIRS"), raw.get("gateDirs"), env),
         depbot=dict(raw["depbot"]) if isinstance(raw.get("depbot"), dict) else None,
+        lockfile_checks=_lockfile_checks(raw.get("lockfileChecks"), path),
         keep_open_labels=_keep_open_labels(top.get("keepOpenOnLandLabels") if isinstance(top, dict) else None, path),
     )
     if cfg.size < 1:

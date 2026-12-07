@@ -961,6 +961,7 @@ object or with `enabled: false`.
              "seedDirs": ["app/node_modules"], "seedMarker": ".package-lock.json",
              "regeneratedMergeDrivers": ["regenerate", "keep-ours"], "regeneratedAdvice": "Change the source and regenerate.",
              "gateDirs": ["/tmp", "~/.local/state/autocoder/merge"],
+             "lockfileChecks": { "package-lock.json": "npm ci --ignore-scripts --dry-run" },
              "depbot": { "enabled": true, "authors": ["dependabot[bot]"], "labels": ["ready-for-review", "host:linux-a"],
                          "priority": "first", "everySeconds": 900, "titlePrefix": "Dependency update PR", "limit": 100 },
              "hooks": { "prepareScratch": "make toolchain", "mergeFault": "./classify-merge.sh", "redBase": "./file-red-integration.sh" } } }
@@ -970,6 +971,16 @@ object or with `enabled: false`.
 `.gitattributes`, read with `git check-attr --source`) of the files a landing regenerates from their sources;
 a branch whose every changed path has one is `regenerate-only`. A branch that also edits a source, or
 `.gitattributes` itself, is not. `regeneratedAdvice` is the project's remedy, appended to the note and the comment.
+
+`lockfileChecks` (#547) maps a lockfile's basename to a cheap consistency check. Before a train is
+assembled, each member whose diff changes such a lockfile is merged onto the integration branch alone and the
+check runs in that lockfile's directory. A failure that reports a lockfile-sync error returns the member with
+the check's own output (npm names the missing packages), so a lockfile that cannot install the tree costs
+seconds, not an assembled regeneration plus a solo regeneration per member. A check that is not installed
+(exit 127), runs over 300 s, or fails for another reason (no registry, auth) admits the member unchecked. The default is the npm entry above; `{}` turns the checks off. Independently, when an
+assembled regeneration fails with a lockfile-sync error, the members that change a lockfile are tried alone
+first; once one fails alone with that error and the base alone passes, the others are not tried. On a dependency-bot branch the return says whether
+the bot's recreate can fix it: it can rebase a stale tip, but it regenerates the same lockfile.
 
 **Every train chain merge carries `AUTOCODER_TRAIN_MERGE=1` and `AUTOCODER_TRAIN_PHASE=plan|assemble|attribute`**
 in its environment (the planner's per-candidate verify, the run's assembly, a regeneration failure's per-member
