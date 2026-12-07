@@ -2629,6 +2629,21 @@ def test_a_tip_that_conflicts_with_the_integration_branch_is_told_once_and_plann
     assert code == 0 and fx.state_of(issue) == "CLOSED" and fx.comments(issue).count("`conflict`") == 1
 
 
+def test_a_lone_conflict_is_told_by_an_idle_daemon_tick_once_per_tip(fx):
+    """#575: with nothing else launchable the daemon idles before any cycle runs, and the cycle was the only teller,
+    so a READY whose tip conflicts with the integration branch was never told. The idle tick tells it, once per tip."""
+    issue, old = named_member(fx, 0)
+    land_sibling(fx, path="files/m0.txt", text="master wrote this first\n")   # the sibling took m0's file
+    tick = lambda: R.Daemon(fx.rc(), log=lambda m: None, interval=0, once=True, sleep=lambda s: None).tick()
+    assert tick() == "idle" and fx.gates() == []
+    told = fx.comments(issue)
+    assert told.count("`conflict`") == 1 and "files/m0.txt" in told and f"`{old}`" in told and "Rebase onto" in told
+    assert tick() == "idle" and fx.comments(issue).count("`conflict`") == 1    # a second idle tick tells nothing more
+    fx.member(1)                                                               # a later cycle does not tell it again
+    fx.run()
+    assert fx.comments(issue).count("`conflict`") == 1 and fx.state_of(issue) == "OPEN"
+
+
 def test_the_plan_reads_a_tip_pushed_while_the_preflight_ran(fx):
     """The cycle fetches once when it opens, then runs the project's preflight, which can take minutes. A
     push in that window (the worker's rebase after a sibling landed) must be the tip the plan classifies,

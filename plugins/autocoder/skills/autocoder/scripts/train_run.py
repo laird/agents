@@ -909,6 +909,81 @@ def remote_tip(cfg: T.Config, branch):
 
 
 # ── the cycle ───────────────────────────────────────────────────────────────────────────
+def tell_queue_verdicts(rc, state, say, log, rows):
+    """Six queue verdicts are told to the issue ONCE per tip (a `<kind>.tsv` record in the state dir), so
+    the owner learns them without a train slot and never twice:
+      regenerate-only  which files it changes and why no train takes it; never planned at that tip
+      tip-moved        the tip carries work the READY did not name; not READY until one names it
+      foreign-branch   the READY names a branch that does not belong to the issue; never planned at that tip
+      conflict         the tip conflicts with the integration branch before any train (the merge-tree
+                       prefilter); never planned at that tip; a rebased tip is judged, and told, afresh
+      followed         a rebased or fast-forwarded tip was taken in the named sha's place (same patches)
+      no-branch        the READY names no branch on the remote (#531); it has no tip, so once per READY
+    `held` (a red master) and `dep-held` (an open dependency, #458) are told once per tip and red or
+    dependency set.
+    The queue state keeps the first four out of the plan; the record only stops a second comment.
+    Every tell writes a `hold-told` lifecycle event (#564), and a `conflict` tell nudges the owner's pane
+    (nudge_conflicts; the daemon's tick retries a busy pane).
+    A cycle tells them before it plans; a daemon tick with nothing launchable tells them before it idles (#575),
+    so a lone hold (a `conflict` with nothing else READY) is told without waiting for another branch."""
+    told_conflict = set()
+    for r in rows:
+        issue, tip = r["issue"], r["tip"]
+        if r["state"] == "foreign-branch" and not state.told("foreign-branch", issue, tip):
+            say.say(issue, f"not trained, `foreign-branch`: {r['note']}.")
+            _tell_hold(rc, state, "foreign-branch", issue, tip, branch=r.get("branch") or "")
+            log(f"#{issue} ({r['branch']} @ {tip}) is foreign-branch: told once, never planned at this tip")
+        elif r["state"] == "no-branch" and not state.told("no-branch", issue, r.get("readyAt") or "-"):
+            # #531: no tip to key on, so once per READY (its time): a new READY that still names nothing is told again.
+            say.say(issue, f"not trained, `no-branch`: no branch the READY names exists on the remote ({r['note']}).")
+            _tell_hold(rc, state, "no-branch", issue, r.get("readyAt") or "-", branch=r.get("branch") or "")
+            log(f"#{issue} is no-branch: told once for this READY, not planned until a READY names a branch on the remote")
+        elif r["state"] == "regenerate-only" and not state.told("regenerate-only", issue, tip):
+            say.say(issue, f"not trained, `regenerate-only`: `{r['branch']}` @ `{tip}` {r['note']} "
+                         f"No train takes this tip; a tip that also changes a source rejoins the queue with a new READY.")
+            _tell_hold(rc, state, "regenerate-only", issue, tip, branch=r.get("branch") or "")
+            log(f"#{issue} ({r['branch']} @ {tip}) is regenerate-only: told once, never planned at this tip")
+        elif r["state"] == "tip-moved" and not state.told("tip-moved", issue, tip):
+            say.say(issue, f"not trained, `tip-moved`: `{r['branch']}` @ `{tip}`: {r['note']}.")
+            _tell_hold(rc, state, "tip-moved", issue, tip, branch=r.get("branch") or "")
+            log(f"#{issue} ({r['branch']} @ {tip}) is tip-moved: told once, not READY until a READY names this tip")
+        elif r["state"] == "conflict" and not state.told("conflict", issue, tip):
+            say.say(issue, f"not trained, `conflict`: `{r['branch']}` @ `{tip}` {r['note']}. "
+                         f"Rebase onto the integration branch, push with lease, post READY at the new tip; "
+                         f"it rejoins the next train there.")
+            _tell_hold(rc, state, "conflict", issue, tip, branch=r.get("branch") or "")
+            told_conflict.add(str(issue))
+            log(f"#{issue} ({r['branch']} @ {tip}) is conflict: told once, never planned at this tip")
+        elif r["state"] == "held" and not state.told(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip):
+            # #7179: once per tip AND red set, so a later red tells the same tip again and a closed red costs no comment.
+            say.say(issue, f"held: red master {', '.join('#' + str(n) for n in r.get('red') or [])}: `{r['branch']}` @ `{tip}` {r['note']}.")
+            _tell_hold(rc, state, f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip, event="held", branch=r.get("branch") or "")
+            log(f"#{issue} ({r['branch']} @ {tip}) is held: told once, not planned while the red is open")
+        elif r["state"] == "dep-held" and not state.told(dep_key := (
+                f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}"
+                # #544: a hold on an unreadable dependency is told apart, so the hold that follows once the
+                # tracker reads it again (open) is told too.
+                + ("-unreadable" if "state unreadable" in (r.get("note") or "") else "")), issue, tip):
+            # #458: once per tip AND dependency set, like `held`: a READY with an open dependency is listed, never planned.
+            say.say(issue, f"held: `{r['branch']}` @ `{tip}` {r['note']}.")
+            _tell_hold(rc, state, dep_key, issue, tip, event="dep-held", branch=r.get("branch") or "")
+            log(f"#{issue} ({r['branch']} @ {tip}) is dep-held: told once, not planned while its dependency is open or unreadable")
+        elif r.get("followed") and not state.told("followed-tip", issue, tip):
+            say.say(issue, f"`{r['branch']}`: {r['followed']}. No new READY is needed for a rebase or fast-forward of the same work.")
+            _tell_hold(rc, state, "followed-tip", issue, tip, event="followed", branch=r.get("branch") or "")
+            log(f"#{issue} ({r['branch']} @ {tip}): {r['followed']}")
+    if told_conflict:
+        nudge_conflicts(rc, state, rows, log, only=told_conflict)
+
+
+def _tell_hold(rc, state, kind, issue, tip, key=None, event=None, branch=""):
+    """Record a told hold (State.tell) and write its `hold-told` lifecycle event (#564): `kind` (the record's,
+    or `event` where the record's name carries a key) and the tip, plus the blocking members of a train-conflict,
+    so a report can count holds by kind."""
+    state.tell(kind, issue, tip, key)
+    issue_event(rc, "hold-told", issue, branch=branch, kind=event or kind, tip=tip, **({"members": key} if key else {}))
+
+
 class Cycle:
     def __init__(self, rc: RunConfig, log=None):
         self.rc, self.cfg = rc, rc.cfg
@@ -1452,75 +1527,10 @@ class Cycle:
         return full if full.startswith(tip) else (full or tip)
 
     def tell_queue_verdicts(self, rows):
-        """Six queue verdicts are told to the issue ONCE per tip (a `<kind>.tsv` record in the state dir), so
-        the owner learns them without a train slot and never twice:
-          regenerate-only  which files it changes and why no train takes it; never planned at that tip
-          tip-moved        the tip carries work the READY did not name; not READY until one names it
-          foreign-branch   the READY names a branch that does not belong to the issue; never planned at that tip
-          conflict         the tip conflicts with the integration branch before any train (the merge-tree
-                           prefilter); never planned at that tip; a rebased tip is judged, and told, afresh
-          followed         a rebased or fast-forwarded tip was taken in the named sha's place (same patches)
-          no-branch        the READY names no branch on the remote (#531); it has no tip, so once per READY
-        `held` (a red master) and `dep-held` (an open dependency, #458) are told once per tip and red or
-        dependency set.
-        The queue state keeps the first four out of the plan; the record only stops a second comment.
-        Every tell writes a `hold-told` lifecycle event (#564), and a `conflict` tell nudges the owner's pane
-        (nudge_conflicts; the daemon's tick retries a busy pane)."""
-        told_conflict = set()
-        for r in rows:
-            issue, tip = r["issue"], r["tip"]
-            if r["state"] == "foreign-branch" and not self.state.told("foreign-branch", issue, tip):
-                self.say.say(issue, f"not trained, `foreign-branch`: {r['note']}.")
-                self._tell("foreign-branch", issue, tip, branch=r.get("branch") or "")
-                self.log(f"#{issue} ({r['branch']} @ {tip}) is foreign-branch: told once, never planned at this tip")
-            elif r["state"] == "no-branch" and not self.state.told("no-branch", issue, r.get("readyAt") or "-"):
-                # #531: no tip to key on, so once per READY (its time): a new READY that still names nothing is told again.
-                self.say.say(issue, f"not trained, `no-branch`: no branch the READY names exists on the remote ({r['note']}).")
-                self._tell("no-branch", issue, r.get("readyAt") or "-", branch=r.get("branch") or "")
-                self.log(f"#{issue} is no-branch: told once for this READY, not planned until a READY names a branch on the remote")
-            elif r["state"] == "regenerate-only" and not self.state.told("regenerate-only", issue, tip):
-                self.say.say(issue, f"not trained, `regenerate-only`: `{r['branch']}` @ `{tip}` {r['note']} "
-                             f"No train takes this tip; a tip that also changes a source rejoins the queue with a new READY.")
-                self._tell("regenerate-only", issue, tip, branch=r.get("branch") or "")
-                self.log(f"#{issue} ({r['branch']} @ {tip}) is regenerate-only: told once, never planned at this tip")
-            elif r["state"] == "tip-moved" and not self.state.told("tip-moved", issue, tip):
-                self.say.say(issue, f"not trained, `tip-moved`: `{r['branch']}` @ `{tip}`: {r['note']}.")
-                self._tell("tip-moved", issue, tip, branch=r.get("branch") or "")
-                self.log(f"#{issue} ({r['branch']} @ {tip}) is tip-moved: told once, not READY until a READY names this tip")
-            elif r["state"] == "conflict" and not self.state.told("conflict", issue, tip):
-                self.say.say(issue, f"not trained, `conflict`: `{r['branch']}` @ `{tip}` {r['note']}. "
-                             f"Rebase onto the integration branch, push with lease, post READY at the new tip; "
-                             f"it rejoins the next train there.")
-                self._tell("conflict", issue, tip, branch=r.get("branch") or "")
-                told_conflict.add(str(issue))
-                self.log(f"#{issue} ({r['branch']} @ {tip}) is conflict: told once, never planned at this tip")
-            elif r["state"] == "held" and not self.state.told(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip):
-                # #7179: once per tip AND red set, so a later red tells the same tip again and a closed red costs no comment.
-                self.say.say(issue, f"held: red master {', '.join('#' + str(n) for n in r.get('red') or [])}: `{r['branch']}` @ `{tip}` {r['note']}.")
-                self._tell(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip, event="held", branch=r.get("branch") or "")
-                self.log(f"#{issue} ({r['branch']} @ {tip}) is held: told once, not planned while the red is open")
-            elif r["state"] == "dep-held" and not self.state.told(dep_key := (
-                    f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}"
-                    # #544: a hold on an unreadable dependency is told apart, so the hold that follows once the
-                    # tracker reads it again (open) is told too.
-                    + ("-unreadable" if "state unreadable" in (r.get("note") or "") else "")), issue, tip):
-                # #458: once per tip AND dependency set, like `held`: a READY with an open dependency is listed, never planned.
-                self.say.say(issue, f"held: `{r['branch']}` @ `{tip}` {r['note']}.")
-                self._tell(dep_key, issue, tip, event="dep-held", branch=r.get("branch") or "")
-                self.log(f"#{issue} ({r['branch']} @ {tip}) is dep-held: told once, not planned while its dependency is open or unreadable")
-            elif r.get("followed") and not self.state.told("followed-tip", issue, tip):
-                self.say.say(issue, f"`{r['branch']}`: {r['followed']}. No new READY is needed for a rebase or fast-forward of the same work.")
-                self._tell("followed-tip", issue, tip, event="followed", branch=r.get("branch") or "")
-                self.log(f"#{issue} ({r['branch']} @ {tip}): {r['followed']}")
-        if told_conflict:
-            nudge_conflicts(self.rc, self.state, rows, self.log, only=told_conflict)
+        tell_queue_verdicts(self.rc, self.state, self.say, self.log, rows)
 
     def _tell(self, kind, issue, tip, key=None, event=None, branch=""):
-        """Record a told hold (State.tell) and write its `hold-told` lifecycle event (#564): `kind` (the record's,
-        or `event` where the record's name carries a key) and the tip, plus the blocking members of a train-conflict,
-        so a report can count holds by kind."""
-        self.state.tell(kind, issue, tip, key)
-        issue_event(self.rc, "hold-told", issue, branch=branch, kind=event or kind, tip=tip, **({"members": key} if key else {}))
+        _tell_hold(self.rc, self.state, kind, issue, tip, key, event, branch)
 
     def tell_train_conflicts(self, rows, skips, members):
         """A candidate the plan skipped because it conflicts with the integration branch plus the train so far
@@ -3136,6 +3146,9 @@ class Daemon:
         launchable = [r for r in rows if r["state"] == "queue"]
         held = [r for r in rows if r["state"] == "held"]
         if not launchable:
+            # #575: a hold with nothing launchable (a lone `conflict`, a `dep-held`) is told here, as a cycle would; the
+            # record is once per tip, so the cycle that later plans the queue does not tell it again.
+            tell_queue_verdicts(self.rc, self.state, Reporter(self.rc, self.state, self.log), self.log, rows)
             # A lift with nothing else launchable is still told: the hold ended (#428). A cycle logs its own.
             for sha in _lifted_shas(rows):
                 line = _lift_pending_line(c, sha)
