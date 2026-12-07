@@ -40,6 +40,14 @@ fi
 TMPROOT=$(mktemp -d /tmp/wmark.XXXXXX)
 export TMUX_TMPDIR="$TMPROOT/s"
 unset TMUX
+# Nothing from the caller's identity may reach the private server (#565). A
+# worker running the suite exports AUTOCODER_WORKER=<its session>:<N>; the tmux
+# server started below copies it into every pane, so the manager pane would
+# report the caller's marker. The stub agent below is gemini, so keep gemini even
+# where the host's gemini is logged out or out of quota (the launcher would
+# otherwise fall back to claude and no stub would ever start).
+unset AUTOCODER_WORKER AUTOCODER_WORKER_ID
+export AUTOCODER_STRICT_AGENT=1
 mkdir -p "$TMUX_TMPDIR" "$TMPROOT/bin" "$TMPROOT/proj" "$TMPROOT/env"
 cleanup() {
   local sock
@@ -100,13 +108,20 @@ for n in 1 2; do
   fi
 done
 
-# The manager is not a worker: it must not inherit a worker marker.
-if wait_for_agent "$TMPROOT/proj"; then
-  got=$(marker_for "$TMPROOT/proj")
-  [ -z "$got" ] && ok "manager carries no worker marker" \
-    || bad "manager carries AUTOCODER_WORKER='$got'"
+# The manager is not a worker: it must not inherit a worker marker. A paused
+# swarm never launches the manager agent, so ask the manager pane's own shell,
+# which is the environment a later manager launch inherits (#565).
+MGR_FILE="$TMPROOT/manager-env"
+tmux send-keys -t "$SESSION:review" \
+  "printf '%s|%s\\n' \"\$PWD\" \"\${AUTOCODER_WORKER:-}\" > $(printf '%q' "$MGR_FILE")" C-m 2>/dev/null
+n=0
+until [ -s "$MGR_FILE" ] || [ "$n" -gt 40 ]; do n=$((n + 1)); sleep 0.25; done
+if [ -s "$MGR_FILE" ]; then
+  IFS='|' read -r mcwd got < "$MGR_FILE"
+  [ "$mcwd" = "$TMPROOT/proj" ] && [ -z "$got" ] && ok "manager pane in $mcwd carries no worker marker" \
+    || bad "manager pane in '$mcwd' carries AUTOCODER_WORKER='$got' (want $TMPROOT/proj and none)"
 else
-  echo "NOTE: manager agent not started in this mode; manager check skipped"
+  bad "manager pane never answered (window $SESSION:review)"
 fi
 
 # ── 3. add-worker: the new worker gets the next number ─────────────────────
