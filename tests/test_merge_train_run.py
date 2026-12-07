@@ -2966,3 +2966,16 @@ def test_the_daemon_re_attaches_to_a_live_gate_even_with_nothing_launchable(fx):
         assert json.loads((state.dir / "daemon.json").read_text())["note"] == "re-attached"
     finally:
         p.kill()
+
+
+def test_a_re_attached_gate_whose_log_is_gone_is_abandoned_and_its_cycle_closed(fx):
+    issue = fx.member(0)
+
+    def gone(log, proc):
+        log.unlink()
+        proc.kill()
+    state, cyc, logs, proc = _reattach_fixture(fx, [issue], gone)
+    assert cyc.run()[0] == 0
+    assert fx.gates() == [] and any("the re-attached gate's verdict: abandoned" in m for m in logs)
+    assert fx.state_of(issue) == "OPEN" and state.cycle() == {}
+    assert sum("--verdict aborted" in r for r in _batch_rows(fx)) == 1

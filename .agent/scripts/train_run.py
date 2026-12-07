@@ -1138,6 +1138,9 @@ class Cycle:
         age = _iso_age(started)
         self.gate_t0 = time.time() - age if age is not None else 0.0   # a stop marker written since the gate began judges it
         self.gate_ident = (train, sha)
+        # any way out of the wait but the gate's end leaves it live: run()'s lane drain must not land beside it (a
+        # Ctrl-C of a hand `run` is a KeyboardInterrupt, not FollowerStopped)
+        self.orphan_gate = True
         try:
             while gate_alive(gate):
                 self.sleep(self.reattach_poll)
@@ -1146,20 +1149,29 @@ class Cycle:
             self.state.save_cycle(self.record)
             self.log(f"{e.name}: stopped following the re-attached gate and left it running ({describe_gate(gate)})")
             raise
+        self.orphan_gate = False
         pidfile = self.state.dir / GATE_PID
         if _read_gate_pid(pidfile) == (gate.get("pid"), str(gate.get("start") or "")):
             pidfile.unlink(missing_ok=True)
         self.record.pop("gate", None)
         self.state.save_cycle(self.record)
         gate_s = _iso_age(started) or 0
-        if log_path.is_file():
-            code = 0 if LANDED_RE.search(log_path.read_text(errors="replace")) else 1
-            verdict, line = self.judge(code, log_path, members)
-        else:
-            verdict, line = "abandoned", f"the re-attached gate's log {log_path} is missing"
+        if not gate.get("log") or not log_path.is_file():
+            # the log is gone (a cleanup ran under the gate): a log saying so is judged instead (no verdict line of
+            # its own: abandoned, nobody blamed), so the close-out, which keeps the log, runs as for any gate
+            missing = gate.get("log") or "(none recorded)"
+            self.rc.gate_log_dir.mkdir(parents=True, exist_ok=True)
+            log_path = self.rc.gate_log_dir / f"{train.replace('/', '-')}-{tag}-reattached.log"
+            log_path.write_text(f"merge-train-run: the re-attached gate's log {missing} is missing\n")
+        code = 0 if LANDED_RE.search(log_path.read_text(errors="replace")) else 1
+        verdict, line = self.judge(code, log_path, members)
+        # the batch limit moves for a cycle's first set only (as finish() counts it): the gated set is every member
+        # of the record, none decided yet; a bisection's gate is not
+        first_set = ids == {str(m["issue"]) for m in self.record.get("members", [])} and not any(
+            m.get("status") in ("landed", "returned", "nothing") for m in self.record.get("members", []))
         verdict = self.settle(train, members, verdict, line, log_path, gate_s, started or now_iso(), 0, {"infra": 0, "flaky": 0})
         self.log(f"the re-attached gate's verdict: {verdict}")
-        self.finish(verdict, self.still_in(members), count=(tag == "g1"))
+        self.finish(verdict, self.still_in(members), count=first_set)
         return 0, []
 
     def remember_undecided(self, left, verdict):
