@@ -14,6 +14,7 @@ lists paths left out of that commit (a landing that did not carry a member's wor
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -3346,3 +3347,105 @@ def test_conflict_skip_reads_the_files_and_members_judge_candidate_writes():
     assert T.conflict_skip("conflicts with master plus the train so far in a.txt (merge-tree prefilter; no merge driver owns the path)") == (["a.txt"], [])
     assert T.conflict_skip("does not merge clean onto master plus the train so far (a.txt)") is None
     assert T.conflict_skip("queue-held: x") is None
+
+
+# ── #564: a told `conflict` hold nudges the owner's pane; every tell writes a `hold-told` event ─────────
+NUDGE_STUB = """#!/bin/bash
+# records its arguments, one call per line, and exits with the next code in $FX_STATE/nudge.codes (default 0)
+printf '%s\\n' "$*" >> "$FX_STATE/nudge.calls"
+code=0
+if [ -s "$FX_STATE/nudge.codes" ]; then code=$(head -1 "$FX_STATE/nudge.codes"); sed -i 1d "$FX_STATE/nudge.codes"; fi
+exit "$code"
+"""
+
+
+def _fake_nudge(fx, codes=()):
+    stub = fx.root / "nudge.sh"
+    stub.write_text(NUDGE_STUB)
+    (fx.state / "nudge.codes").write_text("".join(f"{c}\n" for c in codes))
+    os.environ["AUTOCODER_TRAIN_NUDGE_CMD"] = str(stub)
+    return lambda: (fx.state / "nudge.calls").read_text().splitlines() if (fx.state / "nudge.calls").exists() else []
+
+
+@pytest.fixture
+def nudge_env():
+    yield
+    os.environ.pop("AUTOCODER_TRAIN_NUDGE_CMD", None)
+
+
+def _held_conflict(fx):
+    issue, old = named_member(fx, 0)
+    fx.member(1)
+    land_sibling(fx, path="files/m0.txt", text="master wrote this first\n")   # m0 now conflicts with master
+    return issue, old
+
+
+def _events(kind):
+    p = Path(os.environ["AUTOCODER_ISSUE_EVENTS"])
+    rows = [json.loads(ln) for ln in p.read_text().splitlines()] if p.exists() else []
+    return [e for e in rows if e.get("event") == kind]
+
+
+def test_a_conflict_tell_nudges_the_owner_once_and_a_busy_pane_is_retried_on_the_next_tick(fx, nudge_env):
+    calls = _fake_nudge(fx, codes=[1, 0])                                   # busy at the tell, idle a tick later
+    issue, old = _held_conflict(fx)
+    code, _ = fx.run()
+    assert code == 0 and fx.comments(issue).count("`conflict`") == 1
+    assert len(calls()) == 1
+    first = calls()[0]
+    assert f"--issue {issue} " in first and "files/m0.txt" in first and f"`{old}`" in first and "Rebase onto `master`" in first
+    assert "--repo " in first
+    tick = lambda: R.Daemon(fx.rc(), log=lambda m: None, interval=0, once=True, sleep=lambda s: None).tick()
+    tick()                                                                   # the busy pane is tried again: sent
+    assert len(calls()) == 2
+    rows = [ln.split("\t") for ln in (fx.rc().cfg.state_dir / "nudged.tsv").read_text().splitlines()]
+    assert [r[:3] for r in rows] == [[str(issue), old, "sent"]]
+    tick()
+    fx.run()                                                                 # neither a tick nor a cycle nudges this tip again
+    assert len(calls()) == 2 and fx.comments(issue).count("`conflict`") == 1
+    told = [e for e in _events("hold-told") if e["issue"] == issue]
+    assert [(e["detail"]["kind"], e["detail"]["tip"]) for e in told] == [("conflict", old)]
+
+
+def test_a_missing_pane_is_final_for_the_tip_and_never_retried(fx, nudge_env):
+    calls = _fake_nudge(fx, codes=[2])
+    issue, old = _held_conflict(fx)
+    fx.run()
+    R.Daemon(fx.rc(), log=lambda m: None, interval=0, once=True, sleep=lambda s: None).tick()
+    assert len(calls()) == 1
+    assert (fx.rc().cfg.state_dir / "nudged.tsv").read_text().split("\t")[:3] == [str(issue), old, "no-pane"]
+
+
+def test_train_nudge_off_sends_nothing_and_still_tells_once(fx, nudge_env):
+    calls = _fake_nudge(fx)
+    fx.train["nudge"] = "off"
+    fx.write_config()
+    issue, old = _held_conflict(fx)
+    fx.run()
+    R.Daemon(fx.rc(), log=lambda m: None, interval=0, once=True, sleep=lambda s: None).tick()
+    assert calls() == [] and fx.comments(issue).count("`conflict`") == 1
+    assert [e["detail"]["kind"] for e in _events("hold-told") if e["issue"] == issue] == ["conflict"]
+
+
+def test_a_train_conflict_tell_writes_its_event_and_nudges_nobody(fx, nudge_env):
+    calls = _fake_nudge(fx)
+    a = _ready_branch(fx, "feature/ta", {"shared.txt": "a\n"}, "a")
+    b = _ready_branch(fx, "feature/tb", {"shared.txt": "b\n"}, "b")
+    (fx.state / "infra.script").write_text("infra\ninfra\n")
+    fx.run()
+    assert fx.comments(b).count("`train-conflict`") == 1 and calls() == []
+    told = [e["detail"] for e in _events("hold-told") if e["issue"] == b]
+    assert [(d["kind"], d["members"]) for d in told] == [("train-conflict", str(a))] and told[0]["tip"]
+
+
+def test_the_nudge_text_fills_train_nudgeText_and_falls_back_on_a_bad_template(fx):
+    rc = fx.rc()
+    row = {"issue": "7", "branch": "feature/x", "tip": "abc1234567", "note": "needs rebase (conflicts in a.txt,b/c.txt; merge-tree prefilter)"}
+    said = []
+    default = R.nudge_text(rc, row, said.append)
+    assert "`feature/x` @ `abc1234567`" in default and "a.txt, b/c.txt" in default and said == []
+    rc = dataclasses.replace(rc, nudge_text="#{issue} {branch} {tip} {integration}: {files}")
+    assert R.nudge_text(rc, row, said.append) == "#7 feature/x abc1234567 master: a.txt, b/c.txt"
+    for bad in ("{nope}", "-x {issue}", "{"):
+        said.clear()
+        assert R.nudge_text(dataclasses.replace(rc, nudge_text=bad), row, said.append) == default and len(said) == 1
