@@ -3695,11 +3695,12 @@ def test_a_worker_hook_never_outlives_the_attribution(fx):
     fx.write_config()
     cyc = R.Cycle(fx.rc(), log=lambda m: None)
     cyc._passes_lock, cyc._worker_ready, cyc._prepare_each_pass, cyc._attribution_passes = th.Lock(), set(), False, 0
-    done = []
+    started, done = [], []
 
     def slow_or_broken(hook, scratch, base, subset):
         if scratch == cyc.cfg.scratch:
             raise R._ToolchainBroken("prep failed")
+        started.append(scratch)
         time.sleep(0.5)
         done.append(scratch)
         return False, None
@@ -3711,7 +3712,10 @@ def test_a_worker_hook_never_outlives_the_attribution(fx):
     batch = [{"issue": str(k), "tip": base} for k in range(3)]
     with pytest.raises(R._ToolchainBroken):
         cyc._passes_alone("true", c.scratch, base, batch)
-    assert len(done) == 2                                   # both workers finished before the call returned
+    # a worker not yet started is cancelled; every worker that started had finished before the call returned
+    assert sorted(map(str, done)) == sorted(map(str, started))
+    time.sleep(0.6)
+    assert sorted(map(str, done)) == sorted(map(str, started))     # and none started afterwards
 
 
 def test_a_setting_that_is_not_a_number_warns_and_falls_back(fx, capsys):
