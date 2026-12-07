@@ -72,6 +72,37 @@ eq "GET /api/issues with a wrong token is 403" "$(code -H 'X-Review-Token: nope'
 eq "POST /api/decision without the token is 403" \
   "$(code -X POST --data '{"issue":1,"action":"skip"}' "$BASE/api/decision")" 403
 eq "an unknown /api path without the token is 403, not 404" "$(code "$BASE/api/whatever")" 403
+# An error answer is sent only after the request body is read (#568). Answering
+# over unread request data ends in a reset when the socket closes, and a browser
+# then reports "Failed to fetch" instead of the 403/404. The client sends half
+# the declared body and waits: the server must still be reading, so no answer
+# yet. Then the client sends the rest and must get the error.
+half_body() {  # half_body <path> <extra header line or ""> -> "<early>|<status line>"
+  python3 - "$PORT" "$1" "$2" <<'PY'
+import socket, sys
+port, path, extra = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+body = b'{"issue":1,"action":"skip","pad":"' + b"x" * 20000 + b'"}'
+s = socket.create_connection(("127.0.0.1", port), timeout=5)
+s.sendall(("POST %s HTTP/1.1\r\nHost: x\r\n%sContent-Type: application/json\r\n"
+           "Content-Length: %d\r\n\r\n" % (path, extra, len(body))).encode() + body[:len(body) // 2])
+s.settimeout(0.7)
+try:
+    early = "answered-early" if s.recv(64) else "closed-early"
+except socket.timeout:
+    early = "waited"
+s.settimeout(5)
+try:
+    s.sendall(body[len(body) // 2:])
+    status = s.makefile("rb").readline().decode().strip()
+except OSError as e:
+    status = type(e).__name__
+print(early + "|" + status)
+PY
+}
+eq "a POST with no token reads the whole body, then answers 403" \
+  "$(half_body /api/decision '')" "waited|HTTP/1.0 403 Forbidden"
+eq "a POST to an unknown /api path reads the whole body, then answers 404" \
+  "$(half_body /api/whatever "X-Review-Token: $TOKEN"$'\r\n')" "waited|HTTP/1.0 404 Not Found"
 eq "the token works as a query parameter" "$(code "$BASE/api/issues?token=$TOKEN")" 200
 eq "GET / serves a page without the token" "$(code "$BASE/")" 200
 curl -s "$BASE/" | grep -q "Review blocked issues" && ok "GET / falls back to the placeholder page" \

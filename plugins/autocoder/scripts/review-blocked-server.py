@@ -345,6 +345,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(502, {"error": f"cannot list blocked issues: {e}"})
 
     def do_POST(self):
+        # Read the declared body (up to MAX_BODY) before any answer, the 403, 404
+        # and 400 answers and a repeat included (#566, #568): closing a socket over
+        # unread request data resets it, and the browser reports "Failed to fetch"
+        # instead of the answer.
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = -1
+        raw = self.rfile.read(min(length, MAX_BODY)) if length > 0 else b""
         path = urlsplit(self.path).path
         if not path.startswith("/api/"):
             return self._send(404, {"error": "not found"})
@@ -352,16 +361,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "missing or wrong token"})
         if path != "/api/decision":
             return self._send(404, {"error": "not found"})
-        # Read the body before answering a request with a valid length, a repeat
-        # included: closing a socket with unread data resets it, and the browser
-        # reports that as "Failed to fetch".
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = -1
         if not 0 < length <= MAX_BODY:
             return self._send(400, {"error": "a JSON body of at most 1 MiB is required"})
-        raw = self.rfile.read(length)
         rid = self.headers.get("X-Request-Id") or ""
         if len(rid) > MAX_REQUEST_ID:
             return self._send(400, {"error": f"X-Request-Id is longer than {MAX_REQUEST_ID} characters"})
