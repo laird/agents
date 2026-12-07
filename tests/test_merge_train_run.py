@@ -3404,7 +3404,18 @@ def test_a_conflict_tell_nudges_the_owner_once_and_a_busy_pane_is_retried_on_the
     fx.run()                                                                 # neither a tick nor a cycle nudges this tip again
     assert len(calls()) == 2 and fx.comments(issue).count("`conflict`") == 1
     told = [e for e in _events("hold-told") if e["issue"] == issue]
-    assert [(e["detail"]["kind"], e["detail"]["tip"]) for e in told] == [("conflict", old)]
+    assert [(e["detail"]["kind"], e["detail"]["tip"], e["branch"]) for e in told] == [("conflict", old, "feature/m0")]
+
+
+def test_a_nudge_that_raises_is_logged_and_never_fails_the_tick(fx, nudge_env, monkeypatch):
+    _fake_nudge(fx)
+    _held_conflict(fx)
+    monkeypatch.setattr(R, "_nudge_one", lambda *a: (_ for _ in ()).throw(RuntimeError("boom")))
+    said = []
+    code, _ = R.Cycle(fx.rc(), log=said.append).run()
+    assert code == 0 and any("conflict nudge failed (RuntimeError: boom)" in m for m in said)
+    d = R.Daemon(fx.rc(), log=said.append, interval=0, once=True, sleep=lambda s: None)
+    assert d.tick() == "idle"
 
 
 def test_a_missing_pane_is_final_for_the_tip_and_never_retried(fx, nudge_env):
@@ -3446,6 +3457,6 @@ def test_the_nudge_text_fills_train_nudgeText_and_falls_back_on_a_bad_template(f
     assert "`feature/x` @ `abc1234567`" in default and "a.txt, b/c.txt" in default and said == []
     rc = dataclasses.replace(rc, nudge_text="#{issue} {branch} {tip} {integration}: {files}")
     assert R.nudge_text(rc, row, said.append) == "#7 feature/x abc1234567 master: a.txt, b/c.txt"
-    for bad in ("{nope}", "-x {issue}", "{"):
+    for bad in ("{nope}", "-x {issue}", "{", "{issue.real}", "{files[x]}", "Enter", "  "):
         said.clear()
         assert R.nudge_text(dataclasses.replace(rc, nudge_text=bad), row, said.append) == default and len(said) == 1

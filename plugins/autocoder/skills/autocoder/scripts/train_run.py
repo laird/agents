@@ -335,35 +335,40 @@ NUDGE_TEXT_DEFAULT = ("Merge train: #{issue} `{branch}` @ `{tip}` conflicts with
                       "Rebase onto `{integration}`, push with lease, and post READY at the new tip.")
 
 
-def issue_event(rc, event, issue, **fields):
-    """One row in the lifecycle ledger (issue-events-lib.sh's issue_event) under the train's swarm name. Best effort."""
+def issue_event(rc, event, issue, branch="", **fields):
+    """One row in the lifecycle ledger (issue-events-lib.sh's issue_event) under the train's swarm name, naming the
+    issue's branch when given. Best effort, bounded."""
     lib = SCRIPTS / "issue-events-lib.sh"
     if not lib.is_file():
         return
-    env = {**os.environ, "AUTOCODER_WORKER": rc.swarm}
+    env = {**os.environ, "AUTOCODER_WORKER": rc.swarm, **({"AUTOCODER_EVENT_BRANCH": branch} if branch else {})}
     try:
         subprocess.run(["bash", "-c", 'source "$1" && { [ ! -f "$2" ] || source "$2"; } && cd "$3" && shift 3 && issue_event "$@"',
                         "_", str(lib), str(SCRIPTS / "repo-id-fns.sh"), str(rc.cfg.repo), event, str(issue),
                         *[f"{k}={v}" for k, v in fields.items()]],
-                       capture_output=True, text=True, env=env)
-    except OSError:
+                       capture_output=True, text=True, env=env, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
         pass
 
 
 def nudge_text(rc, row, log):
     """The text a `conflict` hold sends to the owner's pane (#564): `train.nudgeText` with its fields filled in, or the
-    default. A template that does not fill, or that starts with `-` (tmux send-keys would read it as a flag), falls
-    back to the default, logged."""
+    default. A template that does not fill (any error: `{issue.x}` raises AttributeError), that starts with `-` (tmux
+    send-keys would read it as a flag), or that is empty or one word (a bare key name such as `Enter`), falls back
+    to the default, logged."""
     m = re.search(r"conflicts in ([^;)]+)", row.get("note") or "")
     fields = {"issue": row["issue"], "branch": row.get("branch") or "", "tip": row.get("tip") or "",
               "integration": rc.cfg.integration, "files": ", ".join(f for f in (m.group(1).split(",") if m else []) if f) or "?"}
     if rc.nudge_text:
         try:
-            text = rc.nudge_text.format(**fields)
-            if not text.strip().startswith("-"):
-                return " ".join(text.split())
-            log(f"train.nudgeText starts with `-`, which tmux would read as a flag; the default nudge text is sent")
-        except (KeyError, IndexError, ValueError) as e:
+            text = " ".join(rc.nudge_text.format(**fields).split())
+            if text.startswith("-"):
+                log("train.nudgeText starts with `-`, which tmux would read as a flag; the default nudge text is sent")
+            elif len(text.split()) < 2:
+                log(f"train.nudgeText fills to `{text}`, empty or one word (tmux may send it as a key); the default nudge text is sent")
+            else:
+                return text
+        except Exception as e:   # an operator's template must never stop a tick
             log(f"train.nudgeText does not fill ({type(e).__name__}: {e}); the default nudge text is sent")
     return NUDGE_TEXT_DEFAULT.format(**fields)
 
@@ -383,18 +388,28 @@ def nudge_conflicts(rc, state, rows, log, only=None):
             continue
         if not state.told("conflict", issue, tip) or state.told("nudged", issue, tip):
             continue
+        if rc.nudge not in NUDGES:
+            log(f"train.nudge `{rc.nudge}` is not one of {', '.join(NUDGES)}; read as `conflict`")
         try:
-            p = subprocess.run(["bash", cmd, "--issue", issue, "--text", nudge_text(rc, r, log), "--repo", str(rc.cfg.repo)],
-                               capture_output=True, text=True, timeout=120)
-            code, said = p.returncode, " ".join((p.stdout + p.stderr).split())[:200]
-        except (OSError, subprocess.TimeoutExpired) as e:
-            code, said = 1, f"{type(e).__name__}: {e}"
-        if code == 1:
-            log(f"#{issue} ({r.get('branch')} @ {tip}) conflict nudge not sent, the pane is busy or unprobed ({said}); retried next tick")
-            continue
-        result = {0: "sent", 2: "no-pane"}.get(code, "withheld")
-        state.tell("nudged", issue, tip, result)
-        log(f"#{issue} ({r.get('branch')} @ {tip}) conflict nudge {result} (exit {code}): {said}; not sent again for this tip")
+            _nudge_one(rc, state, r, issue, tip, cmd, log)
+        except Exception as e:   # a nudge is best effort: it never fails a cycle or a tick
+            log(f"#{issue} conflict nudge failed ({type(e).__name__}: {str(e)[:200]}); retried next tick")
+
+
+def _nudge_one(rc, state, r, issue, tip, cmd, log):
+    """One worker-nudge.sh call for a told `conflict` row; records a final result in `nudged.tsv`."""
+    try:
+        p = subprocess.run(["bash", cmd, "--issue", issue, "--text", nudge_text(rc, r, log), "--repo", str(rc.cfg.repo)],
+                           capture_output=True, text=True, timeout=120)
+        code, said = p.returncode, " ".join((p.stdout + p.stderr).split())[:200]
+    except (OSError, subprocess.TimeoutExpired) as e:
+        code, said = 1, f"{type(e).__name__}: {e}"
+    if code == 1:
+        log(f"#{issue} ({r.get('branch')} @ {tip}) conflict nudge not sent, the pane is busy or unprobed ({said}); retried next tick")
+        return
+    result = {0: "sent", 2: "no-pane"}.get(code, "withheld")
+    state.tell("nudged", issue, tip, result)
+    log(f"#{issue} ({r.get('branch')} @ {tip}) conflict nudge {result} (exit {code}): {said}; not sent again for this tip")
 
 
 class _ToolchainBroken(Exception):
@@ -1447,33 +1462,33 @@ class Cycle:
             issue, tip = r["issue"], r["tip"]
             if r["state"] == "foreign-branch" and not self.state.told("foreign-branch", issue, tip):
                 self.say.say(issue, f"not trained, `foreign-branch`: {r['note']}.")
-                self._tell("foreign-branch", issue, tip)
+                self._tell("foreign-branch", issue, tip, branch=r.get("branch") or "")
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is foreign-branch: told once, never planned at this tip")
             elif r["state"] == "no-branch" and not self.state.told("no-branch", issue, r.get("readyAt") or "-"):
                 # #531: no tip to key on, so once per READY (its time): a new READY that still names nothing is told again.
                 self.say.say(issue, f"not trained, `no-branch`: no branch the READY names exists on the remote ({r['note']}).")
-                self._tell("no-branch", issue, r.get("readyAt") or "-")
+                self._tell("no-branch", issue, r.get("readyAt") or "-", branch=r.get("branch") or "")
                 self.log(f"#{issue} is no-branch: told once for this READY, not planned until a READY names a branch on the remote")
             elif r["state"] == "regenerate-only" and not self.state.told("regenerate-only", issue, tip):
                 self.say.say(issue, f"not trained, `regenerate-only`: `{r['branch']}` @ `{tip}` {r['note']} "
                              f"No train takes this tip; a tip that also changes a source rejoins the queue with a new READY.")
-                self._tell("regenerate-only", issue, tip)
+                self._tell("regenerate-only", issue, tip, branch=r.get("branch") or "")
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is regenerate-only: told once, never planned at this tip")
             elif r["state"] == "tip-moved" and not self.state.told("tip-moved", issue, tip):
                 self.say.say(issue, f"not trained, `tip-moved`: `{r['branch']}` @ `{tip}`: {r['note']}.")
-                self._tell("tip-moved", issue, tip)
+                self._tell("tip-moved", issue, tip, branch=r.get("branch") or "")
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is tip-moved: told once, not READY until a READY names this tip")
             elif r["state"] == "conflict" and not self.state.told("conflict", issue, tip):
                 self.say.say(issue, f"not trained, `conflict`: `{r['branch']}` @ `{tip}` {r['note']}. "
                              f"Rebase onto the integration branch, push with lease, post READY at the new tip; "
                              f"it rejoins the next train there.")
-                self._tell("conflict", issue, tip)
+                self._tell("conflict", issue, tip, branch=r.get("branch") or "")
                 told_conflict.add(str(issue))
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is conflict: told once, never planned at this tip")
             elif r["state"] == "held" and not self.state.told(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip):
                 # #7179: once per tip AND red set, so a later red tells the same tip again and a closed red costs no comment.
                 self.say.say(issue, f"held: red master {', '.join('#' + str(n) for n in r.get('red') or [])}: `{r['branch']}` @ `{tip}` {r['note']}.")
-                self._tell(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip, event="held")
+                self._tell(f"held-{'-'.join(str(n) for n in r.get('red') or [])}", issue, tip, event="held", branch=r.get("branch") or "")
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is held: told once, not planned while the red is open")
             elif r["state"] == "dep-held" and not self.state.told(dep_key := (
                     f"dep-held-{'-'.join(str(n) for n in r.get('deps') or [])}"
@@ -1482,21 +1497,21 @@ class Cycle:
                     + ("-unreadable" if "state unreadable" in (r.get("note") or "") else "")), issue, tip):
                 # #458: once per tip AND dependency set, like `held`: a READY with an open dependency is listed, never planned.
                 self.say.say(issue, f"held: `{r['branch']}` @ `{tip}` {r['note']}.")
-                self._tell(dep_key, issue, tip, event="dep-held")
+                self._tell(dep_key, issue, tip, event="dep-held", branch=r.get("branch") or "")
                 self.log(f"#{issue} ({r['branch']} @ {tip}) is dep-held: told once, not planned while its dependency is open or unreadable")
             elif r.get("followed") and not self.state.told("followed-tip", issue, tip):
                 self.say.say(issue, f"`{r['branch']}`: {r['followed']}. No new READY is needed for a rebase or fast-forward of the same work.")
-                self._tell("followed-tip", issue, tip, event="followed")
+                self._tell("followed-tip", issue, tip, event="followed", branch=r.get("branch") or "")
                 self.log(f"#{issue} ({r['branch']} @ {tip}): {r['followed']}")
         if told_conflict:
             nudge_conflicts(self.rc, self.state, rows, self.log, only=told_conflict)
 
-    def _tell(self, kind, issue, tip, key=None, event=None):
+    def _tell(self, kind, issue, tip, key=None, event=None, branch=""):
         """Record a told hold (State.tell) and write its `hold-told` lifecycle event (#564): `kind` (the record's,
         or `event` where the record's name carries a key) and the tip, plus the blocking members of a train-conflict,
         so a report can count holds by kind."""
         self.state.tell(kind, issue, tip, key)
-        issue_event(self.rc, "hold-told", issue, kind=event or kind, tip=tip, **({"members": key} if key else {}))
+        issue_event(self.rc, "hold-told", issue, branch=branch, kind=event or kind, tip=tip, **({"members": key} if key else {}))
 
     def tell_train_conflicts(self, rows, skips, members):
         """A candidate the plan skipped because it conflicts with the integration branch plus the train so far
@@ -1522,7 +1537,7 @@ class Cycle:
                          f"this tip conflicts with `{self.cfg.integration}` in the same files: rebase onto it, push with lease, "
                          f"post READY at the new tip (the queue will say `conflict` until then). If the train returns, "
                          f"this tip is judged again at the next plan.")
-            self._tell("train-conflict", issue, tip, key)
+            self._tell("train-conflict", issue, tip, key, branch=sk.get("branch") or "")
             self.log(f"#{issue} ({sk['branch']} @ {tip}) is train-conflict with {by} in {', '.join(files)}: told once for this tip and these members")
 
     # ----- preflight and reconcile -----
