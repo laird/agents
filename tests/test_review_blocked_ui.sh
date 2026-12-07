@@ -9,8 +9,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 # repo on the file backend, the page in headless Chromium driven over the
 # DevTools protocol, and each decision (approve, reject, ask, skip, batch)
 # checked on the issues themselves. A reject whose request, or whose answer, the
-# browser loses is sent once more and applied once (#566). A browser that exits or never answers DevTools
-# reports SKIP (#336): an environment gap, not a page bug.
+# browser loses is sent once more and applied once (#566). A browser that exits
+# or never answers DevTools reports SKIP (#336): an environment gap, not a page bug.
 
 PASS=0; FAIL=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

@@ -32,9 +32,10 @@ decisions run in order and a failure does not stop the rest.
 
 A POST may carry an "X-Request-Id" header (at most 64 characters). The server
 keeps the answers to the last 256 ids it acted on, and answers a repeat of one
-of them from that record without acting again (#566). The page sends each
-request once more when it got no response, so a decision whose answer was lost
-on the way back is not applied twice.
+of them from that record without acting again (#566); the record is keyed by
+the id alone, so a repeat must carry the same body. The page sends each request
+once more when it got no response, so a decision whose answer was lost on the
+way back is not applied twice.
 
 Every /api/* request must carry the per-run token, printed in the startup URL,
 as an "X-Review-Token" header or a "token" query parameter; without it the
@@ -303,8 +304,9 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "missing or wrong token"})
         if path != "/api/decision":
             return self._send(404, {"error": "not found"})
-        # Read the body before any answer: closing a socket with unread data resets
-        # it, and the browser reports that as "Failed to fetch".
+        # Read the body before answering a request with a valid length, a repeat
+        # included: closing a socket with unread data resets it, and the browser
+        # reports that as "Failed to fetch".
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
