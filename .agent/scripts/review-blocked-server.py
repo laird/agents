@@ -302,18 +302,23 @@ class Handler(BaseHTTPRequestHandler):
             DeadlineReader(self.connection, time.monotonic() + self.deadline_seconds))
 
     def log_message(self, fmt, *args):
-        # Never the raw request line: its query string can carry the token.
-        # A timeout can come before the request line was read, so command and
-        # path may not exist yet.
-        command = getattr(self, "command", None)
-        target = split_target(getattr(self, "path", ""))
-        path = target.path if target else "(unparseable path)"
+        # Never the raw request line, and never send_error's message, which quotes it:
+        # its query string can carry the token (#572). A timeout can come before the
+        # request line was read, and a line that fails to parse leaves command unset
+        # and path never assigned; split_target turns a path urlsplit rejects into None.
+        command = getattr(self, "command", None) or "-"
+        target = split_target(getattr(self, "path", None))
+        path = (target.path or "-") if target else "(unparseable path)"
         if fmt.startswith("Request timed out"):
             sys.stderr.write("review-blocked-server: %s %s -> dropped: request timed out\n" % (
-                command or "-", path or "-"))
+                command, path))
             return
+        if fmt.startswith("code %d"):
+            # send_error's own line. The send_response it makes next logs the same status.
+            return
+        status = args[1] if fmt == '"%s" %s %s' and len(args) > 1 else "-"
         sys.stderr.write("review-blocked-server: %s %s -> %s%s\n" % (
-            command, path, args[1] if len(args) > 1 else "-",
+            command, path, status,
             " (repeat, answered from the record)" if self.repeat else ""))
 
     def _send(self, status, body, ctype="application/json"):

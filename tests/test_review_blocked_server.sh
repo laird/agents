@@ -224,6 +224,26 @@ eq "a batch reports each decision in order" \
 eq "a batch with a failure is not ok overall" "$(printf '%s' "$R" | body | jq -r .ok)" false
 eq "a failure in a batch does not stop the later decisions" "$(labels_of "$B")" ""
 
+# #572: a request line that does not parse goes through send_error, whose message
+# quotes the raw line, token and all. It must be answered and logged by status alone.
+raw() {  # send one raw request line, print the status line of the answer
+  python3 -I - "$PORT" "$1" <<'PY'
+import socket, sys
+c = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+c.sendall(sys.argv[2].encode() + b"\r\n\r\n")
+print(c.recv(4096).decode(errors="replace").split("\r\n")[0])
+PY
+}
+eq "a malformed request line is answered 400" \
+  "$(raw "GET /api/issues?token=$TOKEN extra words" | cut -d' ' -f1-2)" "HTTP/1.0 400"
+eq "a one-word request line is answered 400" "$(raw "garbage" | cut -d' ' -f1-2)" "HTTP/1.0 400"
+eq "an unknown HTTP version is answered 505" "$(raw "GET /api/issues?token=$TOKEN HTTP/9.9" | cut -d' ' -f1-2)" "HTTP/1.0 505"
+grep -qx 'review-blocked-server: - - -> 400' "$TMP/server.err" && ok "a malformed request logs its status, not its message" \
+  || bad "request log: $(tail -4 "$TMP/server.err")"
+grep -qx 'review-blocked-server: - - -> 505' "$TMP/server.err" && ok "an unknown HTTP version logs 505" \
+  || bad "request log: $(tail -4 "$TMP/server.err")"
+grep -q '^Traceback (most recent call last):' "$TMP/server.err" && bad "the log handler raised: $(cat "$TMP/server.err")" \
+  || ok "logging a malformed request does not raise"
 grep -qF "$TOKEN" "$TMP/server.err" && bad "the request log holds the token" || ok "the request log never holds the token"
 grep -q "GET /api/issues -> 200" "$TMP/server.err" && ok "the request log names method, path and status" \
   || bad "request log: $(head -3 "$TMP/server.err")"
