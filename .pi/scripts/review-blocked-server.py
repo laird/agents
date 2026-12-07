@@ -289,6 +289,10 @@ class DeadlineReader(io.RawIOBase):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "review-blocked"
+    # A request line that fails to parse never assigns request_version, so the
+    # stdlib default (HTTP/0.9) would answer with the error page and no status
+    # line. This server speaks HTTP/1.0: the client must see the 400 or 505 (#572).
+    default_request_version = "HTTP/1.0"
     token = ""
     timeout = 30  # per socket operation; the request as a whole has REQUEST_DEADLINE (#571)
     deadline_seconds = REQUEST_DEADLINE
