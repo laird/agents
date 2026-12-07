@@ -45,7 +45,7 @@ def test_every_cause_the_train_writes_is_one_the_writer_accepts(tmp_path):
         import train_run
     finally:
         sys.path.remove(str(SCRIPTS))
-    src = (SCRIPTS / "train_run.py").read_text()
+    src = "".join(p.read_text() for p in sorted(SCRIPTS.glob("train_run*.py")))   # #576: the runner is split into modules
     returned = set(re.findall(r'\bcause="([^"]+)"', src)) | set(re.findall(r'"--cause", "([^"]+)"', src))
     # each verdict the train judges, written as the train writes it: its row verdict, and its cause when it has one
     for verdict, row_verdict in train_run.BATCH_VERDICTS.items():

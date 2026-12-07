@@ -1,0 +1,156 @@
+"""merge train runner tests (train_run_landing.py): landing: squash landings, keep-open, the landed hook, late landings.
+
+The fixture (Fx, the scripted gate) is train_run_fx.py."""
+
+from __future__ import annotations
+
+import json
+import sys
+
+import pytest
+
+from train_run_fx import fx, ISSUES_FILE, R, sh, T, tips  # noqa: F401 - `fx` is the fixture
+
+
+def test_a_squash_landing_closes_every_member_by_its_content(fx):
+    """4.38.0+ lands a train as ONE squash commit, so no member tip is an ancestor of master and no member
+    commit is patch-equivalent to one there; the content proof closes them."""
+    issues = fx.members(3)
+    before = tips(fx, 3)
+    (fx.state / "squash").write_text("")
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    assert all(sh("git", "merge-base", "--is-ancestor", t, "origin/master", cwd=fx.work, check=False).returncode != 0 for t in before)
+    assert all(T.landing_proof(fx.rc().cfg, t) == "content" for t in before)
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 3
+    assert all("landing proof: content" in fx.comments(i) for i in issues)
+    assert all(sh("git", "rev-parse", "--verify", "-q", f"origin/feature/m{n}", cwd=fx.work, check=False).returncode != 0 for n in range(3))
+    assert fx.dropped() == [] and R.State(fx.rc()).cycle() == {}
+
+
+def test_a_squash_landing_that_lacks_a_members_work_leaves_that_member_open_and_in_the_queue(fx):
+    issues = fx.members(3)
+    (fx.state / "squash").write_text("")
+    (fx.state / "squash-omit").write_text("files/m1.txt\n")
+    code, cyc = fx.run()
+    assert code == 0
+    assert [fx.state_of(i) for i in issues] == ["CLOSED", "OPEN", "CLOSED"]
+    assert "landed on" not in fx.comments(issues[1])
+    assert sh("git", "rev-parse", "--verify", "-q", "origin/feature/m1", cwd=fx.work, check=False).returncode == 0
+    assert fx.dropped() == [] and R.State(fx.rc()).cycle() == {}
+    first = T.plan_queue(fx.rc().cfg)[0]
+    assert str(first["issue"]) == str(issues[1]) and first["state"] in ("queue", "launched")
+
+
+def _labels_of(fx, issue):
+    data = json.loads(T.tracker(fx.rc().cfg, "issue_get", str(issue)).stdout)
+    return {lb["name"] if isinstance(lb, dict) else lb for lb in data.get("labels") or []}
+
+
+def test_a_member_with_a_keep_open_label_is_landed_and_parked_not_closed(fx):
+    """#532: `keepOpenOnLandLabels` names labels whose second half happens after the landing (an environment
+    apply, an approval). Such a member gets the landing comment, leaves the queue (ready label off) and is
+    parked under awaiting-integration; a member without one closes as before."""
+    kept = fx.member(0, labels=("needs-azure",))
+    plain = fx.member(1)
+    cfg = json.loads((fx.work / ".autocoder.json").read_text())
+    (fx.work / ".autocoder.json").write_text(json.dumps({**cfg, "keepOpenOnLandLabels": ["needs-azure", "needs-approval"]}))
+    code, _ = fx.run()
+    assert code == 0 and fx.on_master(0) and fx.on_master(1)
+    assert [fx.state_of(kept), fx.state_of(plain)] == ["OPEN", "CLOSED"]
+    assert "landed on `master`" in fx.comments(kept) and "Kept open: `needs-azure`; close it when that half is done." in fx.comments(kept)
+    labels = _labels_of(fx, kept)
+    assert "awaiting-integration" in labels and "ready-for-review" not in labels and "needs-azure" in labels
+    # its newest READY was landed: the planner does not queue it again
+    assert all(str(it["issue"]) != str(kept) for it in T.plan_queue(fx.rc().cfg))
+
+
+def test_a_kept_open_issue_with_a_newer_unlanded_ready_rejoins_the_queue(fx):
+    """#532 review: a kept-open member is parked under awaiting-integration, which the planner's list leaves
+    out, so a newer READY on a branch the landing did not carry must take the park label off as well."""
+    kept = fx.member(0, labels=("needs-azure",))
+    cfg = json.loads((fx.work / ".autocoder.json").read_text())
+    (fx.work / ".autocoder.json").write_text(json.dumps({**cfg, "keepOpenOnLandLabels": ["needs-azure"]}))
+    fx.run()
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    landed = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    sh("git", "checkout", "-q", "-B", "feature/m0-upper", "origin/master", cwd=fx.work)
+    (fx.work / "files").mkdir(exist_ok=True)
+    (fx.work / "files/upper.txt").write_text("u\n")
+    sh("git", "add", "-A", cwd=fx.work)
+    sh("git", "commit", "-q", "-m", "upper", cwd=fx.work)
+    sh("git", "push", "-q", "origin", "feature/m0-upper", cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    sh(sys.executable, str(ISSUES_FILE), "comment", str(kept), "--body", "READY on `feature/m0-upper`", cwd=fx.work)
+    assert T.reopen_if_newer_ready(fx.rc().cfg, kept, "feature/m0", landed, kept_open=True)
+    labels = _labels_of(fx, kept)
+    assert "ready-for-review" in labels and "awaiting-integration" not in labels and fx.state_of(kept) == "OPEN"
+    assert "re-queued. This issue stayed open" in fx.comments(kept)
+    assert any(str(it["issue"]) == str(kept) for it in T.plan_queue(fx.rc().cfg))
+
+
+def test_keep_open_on_land_labels_default_to_none_and_must_be_a_list(fx, tmp_path):
+    assert fx.rc().cfg.keep_open_labels == []
+    cfg = json.loads((fx.work / ".autocoder.json").read_text())
+    (fx.work / ".autocoder.json").write_text(json.dumps({**cfg, "keepOpenOnLandLabels": "needs-azure"}))
+    with pytest.raises(SystemExit, match="keepOpenOnLandLabels"):
+        fx.rc()
+
+
+def test_the_landed_hook_runs_once_after_a_landing_with_the_landing_in_its_environment(fx):
+    issues = fx.members(2)
+    base = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    before = tips(fx, 2)
+    fx.train["hooks"] = {"landed": 'printf "%s %s %s %s\\n" "$AUTOCODER_TRAIN_BRANCH" "$AUTOCODER_TRAIN_LANDED" "$AUTOCODER_TRAIN_BASE" "$AUTOCODER_TRAIN_INTEGRATION" >> "$FX_STATE/landed.log"; printf "%s\\n" "$AUTOCODER_TRAIN_MEMBERS" >> "$FX_STATE/landed.log"; pwd >> "$FX_STATE/landed.log"'}
+    fx.write_config()
+    fx.run()
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    lines = (fx.state / "landed.log").read_text().splitlines()
+    head = lines[0].split()
+    assert head[0].startswith("train/") and head[1] == T.git(fx.work, "rev-parse", "origin/master").stdout.strip() and head[2] == base and head[3] == "master"
+    assert lines[1:3] == [f"{issues[0]}\t{before[0]}\tfeature/m0", f"{issues[1]}\t{before[1]}\tfeature/m1"]
+    assert lines[3] == str(fx.work.resolve()) and len(lines) == 4
+
+
+def test_a_failing_landed_hook_cannot_unland_and_is_reported(fx):
+    issues = fx.members(2)
+    report = fx.member(9)
+    fx.train["hooks"] = {"landed": "echo 'upstream push refused'; exit 4"}
+    fx.train["reportIssue"] = str(report)
+    fx.write_config()
+    code, _ = fx.run()
+    assert code == 0 and [fx.state_of(i) for i in issues] == ["CLOSED", "CLOSED"]
+    assert "`landed` hook exited 4" in fx.comments(report) and "upstream push refused" in fx.comments(report)
+
+
+def test_the_landed_hook_runs_on_a_partial_landing_and_names_the_members_apart(fx):
+    issues = fx.members(2)
+    before = tips(fx, 2)
+    (fx.state / "squash").write_text("")
+    (fx.state / "squash-omit").write_text("files/m0.txt\n")
+    fx.train["hooks"] = {"landed": 'printf "landed=%s\\nunlanded=%s\\n" "$AUTOCODER_TRAIN_MEMBERS" "$AUTOCODER_TRAIN_UNLANDED" >> "$FX_STATE/landed.log"'}
+    fx.write_config()
+    fx.run()
+    assert (fx.state / "landed.log").read_text().splitlines() == [f"landed={issues[1]}\t{before[1]}\tfeature/m1", f"unlanded={issues[0]}\t{before[0]}\tfeature/m0"]
+
+
+def test_a_member_landed_after_an_infra_cycle_is_closed_out_not_planned_again(fx):
+    # #517: the gate's waiter was killed, the cycle ended `infra`, and the gate's push went through afterwards;
+    # the next cycle finds the member's tip on master and closes it out with the landing sha before planning
+    issues = fx.members(2)
+    (fx.state / "infra.script").write_text("infra\ninfra\n")
+    fx.run()
+    assert [fx.state_of(i) for i in issues] == ["OPEN"] * 2 and len(fx.gates()) == 2
+    assert {r["issue"] for r in R.State(fx.rc()).undecided()} == {str(i) for i in issues}
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    tip0 = T.git(fx.work, "rev-parse", "origin/feature/m0").stdout.strip()
+    sh("git", "push", "-q", "origin", f"{tip0}:refs/heads/master", cwd=fx.work)       # the late landing
+    code, _ = fx.run()
+    assert code == 0
+    assert fx.state_of(issues[0]) == "CLOSED"
+    assert f"landed on `master` as `{tip0[:10]}`" in fx.comments(issues[0])
+    assert fx.gates()[2:] == [["files/m1.txt"]]                                     # only the other member was planned
+    assert fx.state_of(issues[1]) == "CLOSED" and fx.on_master(1)
+    assert R.State(fx.rc()).undecided() == []

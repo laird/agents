@@ -24,7 +24,7 @@
                          next daemon re-attaches to it, follows it to its verdict and closes its cycle out (#559).
 
 Common: --repo DIR (default: the current directory), --config FILE (default: the main worktree's
-.autocoder.json, key `train`). Keys: see train_run.py and scripts/README-merge-train-run.md.
+.autocoder.json, key `train`). Keys: see train_run_config.py and scripts/README-merge-train-run.md.
 Exit: 0 cycle ran (or nothing to train); 1 refused (lease held, preflight failed); 2 planner or scratch
 fault (nobody blamed); 3 environment error. daemon: 0 stopped, 1 another daemon holds the lock.
 """

@@ -24,7 +24,7 @@ import train_lib as T  # noqa: E402
 import train_depbot as D  # noqa: E402
 import train_run as R  # noqa: E402
 from test_merge_train import Fixture, sh  # noqa: E402
-from test_merge_train_run import Fx  # noqa: E402
+from train_run_fx import Fx  # noqa: E402
 
 CLI = SCRIPTS / "merge-train.py"
 ISSUES_FILE = SCRIPTS / "issues-file.py"
