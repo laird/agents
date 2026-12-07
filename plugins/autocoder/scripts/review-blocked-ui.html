@@ -113,13 +113,26 @@ function el(tag, props, ...children) {
 }
 
 // The only place the page talks to the server: every call carries the token.
+// A request that got no response at all (the browser says "Failed to fetch") is sent
+// once more (#566). The repeat carries the same X-Request-Id, and the server answers an
+// id it has already acted on from its record, so a decision is never applied twice.
 async function api(method, path, body) {
-  const opts = { method, headers: { "X-Review-Token": TOKEN }, cache: "no-store" };
+  const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+                               (b) => b.toString(16).padStart(2, "0")).join("");
+  const opts = { method, headers: { "X-Review-Token": TOKEN, "X-Request-Id": requestId }, cache: "no-store" };
   if (body !== undefined) {
     opts.headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch(path, opts);
+  let res;
+  for (let attempt = 1; !res; attempt++) {
+    try {
+      res = await fetch(path, opts);
+    } catch (e) {
+      if (attempt >= 2) throw new Error(`No answer from the review server (${e.message}). Is it still running?`);
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
   let data;
   try { data = await res.json(); } catch (e) { data = { error: `HTTP ${res.status}` }; }
   if (res.status === 403) throw new Error("The server refused the token. Open the exact URL the server printed at startup.");

@@ -30,6 +30,12 @@ when the decision is malformed and 500 when the script failed. A list answers
 200 with {"ok": <all ok>, "results": [one such object per decision]}; the
 decisions run in order and a failure does not stop the rest.
 
+A POST may carry an "X-Request-Id" header (at most 64 characters). The server
+keeps the answers to the last 256 ids it acted on, and answers a repeat of one
+of them from that record without acting again (#566). The page sends each
+request once more when it got no response, so a decision whose answer was lost
+on the way back is not applied twice.
+
 Every /api/* request must carry the per-run token, printed in the startup URL,
 as an "X-Review-Token" header or a "token" query parameter; without it the
 answer is 403. The server runs the scripts with argument lists, never a shell,
@@ -47,6 +53,7 @@ nothing is cached.
 """
 
 import argparse
+import collections
 import hashlib
 import hmac
 import json
@@ -64,6 +71,8 @@ BLOCKING_LABELS = ["needs-approval", "needs-design", "needs-clarification",
                    "needs-feedback", "too-complex", "blocked-external", "future", "proposal"]
 ACTIONS = ("approve", "reject", "ask", "skip")
 MAX_BODY = 1 << 20
+MAX_REQUEST_ID = 64
+ANSWERED_KEEP = 256
 SCRIPT_TIMEOUT = 300
 UI_FILE = "review-blocked-ui.html"
 
@@ -221,15 +230,34 @@ def decide(d):
     return res, 500
 
 
+def decision_answer(raw):
+    """Apply the POSTed decision(s) in raw. Returns (http_status, body)."""
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return 400, {"error": "the body is not valid JSON"}
+    if isinstance(payload, list):
+        if not payload:
+            return 400, {"error": "a batch needs at least one decision"}
+        results = [decide(d)[0] for d in payload]
+        return 200, {"ok": all(r["ok"] for r in results), "results": results}
+    result, status = decide(payload)
+    return status, result
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "review-blocked"
     token = ""
     timeout = 30  # a client that stalls mid-request cannot wedge the single-threaded server
+    # X-Request-Id -> (status, body) of the POSTs already acted on, oldest first (#566).
+    answered = collections.OrderedDict()
+    repeat = False
 
     def log_message(self, fmt, *args):
         # Never the raw request line: its query string can carry the token.
-        sys.stderr.write("review-blocked-server: %s %s -> %s\n" % (
-            self.command, urlsplit(self.path).path, args[1] if len(args) > 1 else "-"))
+        sys.stderr.write("review-blocked-server: %s %s -> %s%s\n" % (
+            self.command, urlsplit(self.path).path, args[1] if len(args) > 1 else "-",
+            " (repeat, answered from the record)" if self.repeat else ""))
 
     def _send(self, status, body, ctype="application/json"):
         data = (json.dumps(body) + "\n").encode() if ctype == "application/json" else body.encode()
@@ -275,23 +303,29 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(403, {"error": "missing or wrong token"})
         if path != "/api/decision":
             return self._send(404, {"error": "not found"})
+        # Read the body before any answer: closing a socket with unread data resets
+        # it, and the browser reports that as "Failed to fetch".
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = -1
         if not 0 < length <= MAX_BODY:
             return self._send(400, {"error": "a JSON body of at most 1 MiB is required"})
-        try:
-            payload = json.loads(self.rfile.read(length))
-        except ValueError:
-            return self._send(400, {"error": "the body is not valid JSON"})
-        if isinstance(payload, list):
-            if not payload:
-                return self._send(400, {"error": "a batch needs at least one decision"})
-            results = [decide(d)[0] for d in payload]
-            return self._send(200, {"ok": all(r["ok"] for r in results), "results": results})
-        result, status = decide(payload)
-        return self._send(status, result)
+        raw = self.rfile.read(length)
+        rid = self.headers.get("X-Request-Id") or ""
+        if len(rid) > MAX_REQUEST_ID:
+            return self._send(400, {"error": f"X-Request-Id is longer than {MAX_REQUEST_ID} characters"})
+        if rid in self.answered:
+            # A repeat of a request whose answer the page never received: answer it
+            # again from the record, without acting on the decision a second time.
+            self.repeat = True
+            return self._send(*self.answered[rid])
+        status, body = decision_answer(raw)
+        if rid:
+            self.answered[rid] = (status, body)
+            while len(self.answered) > ANSWERED_KEEP:
+                self.answered.popitem(last=False)
+        return self._send(status, body)
 
 
 def main(argv=None):

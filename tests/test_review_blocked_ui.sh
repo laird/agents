@@ -8,7 +8,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 # and a Chromium are installed, an end-to-end run: the server in a private temp
 # repo on the file backend, the page in headless Chromium driven over the
 # DevTools protocol, and each decision (approve, reject, ask, skip, batch)
-# checked on the issues themselves. A browser that exits or never answers DevTools
+# checked on the issues themselves. A reject whose request, or whose answer, the
+# browser loses is sent once more and applied once (#566). A browser that exits or never answers DevTools
 # reports SKIP (#336): an environment gap, not a page bug.
 
 PASS=0; FAIL=0
@@ -103,6 +104,8 @@ E=$(new_issue "Batch one" "e");                   block "$E" needs-approval
 F=$(new_issue "Batch two" "f");                   block "$F" needs-approval
 G=$(new_issue "Bad analysis" "g");               block "$G" needs-approval
 H=$(new_issue "Two blocks" "h");                  block "$H" needs-approval; block "$H" needs-design
+I=$(new_issue "Lost request" "i");                block "$I" too-complex
+J=$(new_issue "Lost answer" "j");                 block "$J" too-complex
 IF issue_comment "$A" --body "🎨 **Blocked — Needs Design**: two storage options, no winner" >/dev/null 2>&1
 
 cat > "$TMP/analysis.json" <<'JSON'
@@ -181,7 +184,19 @@ if (!page) throw new Error(`DevTools on port ${devport} lists no page target`);
 const ws = new WebSocket(page.webSocketDebuggerUrl);
 await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
 let id = 0; const waiting = new Map();
-ws.onmessage = (m) => { const d = JSON.parse(m.data); if (waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); } };
+// A lost-request step (#566) has the Fetch domain fail the next decision POST with a
+// connection reset: before the server sees it ("Request") or after it answered ("Response").
+let drop = null;
+ws.onmessage = (m) => {
+  const d = JSON.parse(m.data);
+  if (waiting.has(d.id)) { waiting.get(d.id)(d); waiting.delete(d.id); return; }
+  if (d.method !== "Fetch.requestPaused") return;
+  const p = d.params;
+  if (drop && !drop.done && (p.responseStatusCode !== undefined) === (drop.stage === "Response")) {
+    drop.done = true;
+    send("Fetch.failRequest", { requestId: p.requestId, errorReason: "ConnectionReset" });
+  } else send("Fetch.continueRequest", { requestId: p.requestId });
+};
 const send = (method, params = {}) => new Promise((r) => { const i = ++id; waiting.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
 const evaluate = async (expr) => {
   const r = await send("Runtime.evaluate", { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true });
@@ -193,7 +208,7 @@ await send("Page.enable");
 await send("Runtime.enable");
 await send("Page.navigate", { url });
 const out = {};
-out.loaded = await until(`document.querySelectorAll("#list .item").length >= 8`);
+out.loaded = await until(`document.querySelectorAll("#list .item").length >= 10`);
 out.batchable = await evaluate(`return [...document.querySelectorAll("#list .item input:not([disabled])")].map((b) => b.dataset.issue).sort();`);
 out.list = await evaluate(`return [...document.querySelectorAll("#list h2, #list .item")].map((n) => n.tagName === "H2" ? n.textContent : n.dataset.issue + ":" + n.querySelector(".badge:last-child").textContent);`);
 for (const step of process.argv.slice(4)) {
@@ -220,7 +235,11 @@ for (const step of process.argv.slice(4)) {
     out.double = await evaluate(`return document.getElementById("status").textContent;`);
     continue;
   }
-  if (name === "reject") await evaluate(`const t = document.getElementById("reject-reason"); t.value = ${JSON.stringify(arg)}; document.getElementById("reject-btn").click();`);
+  if (name === "lostreq" || name === "lostresp") {
+    drop = { stage: name === "lostreq" ? "Request" : "Response", done: false };
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/api/decision", requestStage: drop.stage }] });
+  }
+  if (name === "reject" || name === "lostreq" || name === "lostresp") await evaluate(`const t = document.getElementById("reject-reason"); t.value = ${JSON.stringify(arg)}; document.getElementById("reject-btn").click();`);
   if (name === "ask") await evaluate(`const t = document.getElementById("ask-question"); t.value = ${JSON.stringify(arg)}; document.getElementById("ask-btn").click();`);
   if (name === "skip") await evaluate(`document.getElementById("skip-btn").click();`);
   if (name === "batch") {
@@ -232,6 +251,7 @@ for (const step of process.argv.slice(4)) {
   }
   await until(`document.getElementById("status").textContent !== ${JSON.stringify(before)} && !document.getElementById("status").textContent.startsWith("Sending")`);
   out[name] = await evaluate(`return document.getElementById("status").textContent;`);
+  if (drop) { out[name + "Dropped"] = drop.done; drop = null; await send("Fetch.disable"); }
 }
 console.log(JSON.stringify(out));
 ws.close();
@@ -241,13 +261,14 @@ JS
 # The batch selects every issue with a current analysis: A (approved first, so no
 # longer batchable), E and F.
 OUT=$(timeout 90 node "$TMP/drive.mjs" "$DEVPORT" "$URL" \
-  "inspect:$A" "inspect:$G" "double:$A:0" "reject:$B:not worth it" "ask:$D:which page do you mean?" "skip:$C" "batch:$E" 2>"$TMP/drive.err")
+  "inspect:$A" "inspect:$G" "double:$A:0" "reject:$B:not worth it" "lostreq:$I:lost request" "lostresp:$J:lost answer" \
+  "ask:$D:which page do you mean?" "skip:$C" "batch:$E" 2>"$TMP/drive.err")
 [ -n "$OUT" ] || bad "the browser driver printed nothing: $(tail -5 "$TMP/drive.err") $(tail -3 "$TMP/chrome.log")"
 
 eq "the page lists every blocked issue" "$(printf '%s' "$OUT" | jq -r .loaded)" "true"
 eq "issues are grouped by blocking label, each with its analysis state" \
   "$(printf '%s' "$OUT" | jq -c .list)" \
-  "[\"needs-approval (4)\",\"$E:analysis\",\"$F:analysis\",\"$G:analysis invalid\",\"$H:analysis\",\"needs-design (1)\",\"$A:analysis\",\"needs-clarification (1)\",\"$D:analysis missing\",\"too-complex (1)\",\"$B:analysis missing\",\"future (1)\",\"$C:analysis missing\"]"
+  "[\"needs-approval (4)\",\"$E:analysis\",\"$F:analysis\",\"$G:analysis invalid\",\"$H:analysis\",\"needs-design (1)\",\"$A:analysis\",\"needs-clarification (1)\",\"$D:analysis missing\",\"too-complex (3)\",\"$B:analysis missing\",\"$I:analysis missing\",\"$J:analysis missing\",\"future (1)\",\"$C:analysis missing\"]"
 
 eq "only issues with a current analysis and one blocking label can be batched" \
   "$(printf '%s' "$OUT" | jq -c .batchable)" "$(printf '%s\n' "$A" "$E" "$F" | jq -R . | jq -sc 'sort')"
@@ -278,6 +299,18 @@ eq "reject reports success" "$(printf '%s' "$OUT" | jq -r .reject)" "#$B: reject
 eq "reject closed the issue" "$(state_of "$B")" "closed"
 case "$(text_of "$B")" in *"not worth it"*) ok "reject posted the reason" ;; *) bad "reject text missing" ;; esac
 
+# #566: a decision POST that got no response is sent once more, and applied once.
+for step in lostreq:"$I" lostresp:"$J"; do
+  name=${step%%:*}; n=${step#*:}
+  eq "$name: the driver dropped the first attempt" "$(printf '%s' "$OUT" | jq -r ".${name}Dropped")" "true"
+  eq "$name: the reject still reports success" "$(printf '%s' "$OUT" | jq -r ".$name")" "#$n: reject done"
+  eq "$name: the issue is closed" "$(state_of "$n")" "closed"
+  eq "$name: one rejection is posted, not two" "$(text_of "$n" | grep -c 'Rejected\*\*')" 1
+done
+grep -q "POST /api/decision -> 200 (repeat, answered from the record)" "$TMP/server.err" \
+  && ok "the server answered the repeat of a decision it had acted on from its record" \
+  || bad "the server log shows no repeat answered from the record"
+
 eq "ask reports success" "$(printf '%s' "$OUT" | jq -r .ask)" "#$D: ask done"
 case "$(text_of "$D")" in *"which page do you mean?"*) ok "ask posted the question" ;; *) bad "question missing on #$D" ;; esac
 case ",$(labels_of "$D")," in *,needs-clarification,*) ok "ask leaves the issue blocked" ;; *) bad "ask removed the label" ;; esac
@@ -292,6 +325,13 @@ for n in "$E" "$F"; do
   case ",$(labels_of "$n")," in *,needs-approval,*) bad "batch left needs-approval on #$n" ;; *) ok "batch approved #$n" ;; esac
   case "$(text_of "$n")" in *"Option 2 of 2: JSON files (effort: tiny) — the recommended option"*) ok "batch posted #$n's recommended option" ;; *) bad "batch text on #$n" ;; esac
 done
+
+# A failure names its step above; the server's view of the same run is here (#566).
+if [ "$FAIL" -gt 0 ]; then
+  if kill -0 "$SERVER_PID" 2>/dev/null; then echo "--- review server (still running) log:"; else echo "--- review server (exited) log:"; fi
+  tail -30 "$TMP/server.err" | sed 's/^/  /'
+  [ -s "$TMP/drive.err" ] && { echo "--- driver stderr:"; tail -10 "$TMP/drive.err" | sed 's/^/  /'; }
+fi
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

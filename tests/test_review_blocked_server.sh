@@ -138,6 +138,20 @@ text_of "$A" | grep -q "Question from human review" && ok "ask comments on the i
 eq "ask keeps the blocking label" "$(labels_of "$A")" "P2,needs-design"
 [ -e "$TMP/pwned" ] && bad "the question text reached a shell" || ok "the question text never reaches a shell"
 
+# X-Request-Id (#566): a repeat of a request already acted on is answered from the
+# record and not acted on again; the page sends one when it got no response.
+post_id() { curl -s -w '\n%{http_code}' -H "X-Review-Token: $TOKEN" -H 'Content-Type: application/json' \
+              -H "X-Request-Id: $1" -X POST --data "$2" "$BASE/api/decision"; }
+R1=$(post_id rid-566 "{\"issue\":$D,\"action\":\"ask\",\"question\":\"asked once?\"}")
+R2=$(post_id rid-566 "{\"issue\":$D,\"action\":\"ask\",\"question\":\"asked once?\"}")
+eq "a request id's first answer is 200" "$(printf '%s' "$R1" | last)" 200
+eq "its repeat gets the same answer" "$R2" "$R1"
+eq "and the decision is applied once" "$(text_of "$D" | grep -c 'asked once?')" 1
+post_id rid-566-b "{\"issue\":$D,\"action\":\"ask\",\"question\":\"asked once?\"}" >/dev/null
+eq "another id is a new request" "$(text_of "$D" | grep -c 'asked once?')" 2
+eq "a request id over 64 characters is 400" \
+  "$(post_id "$(printf 'x%.0s' $(seq 1 65))" '{"issue":1,"action":"skip"}' | last)" 400
+
 R=$(post "{\"issue\":$A,\"action\":\"approve\",\"label\":\"needs-design\",\"approach\":\"Use JSON files\"}")
 eq "approve is 200 and ok" "$(printf '%s' "$R" | body | jq -r .ok)" true
 eq "approve removes the blocking label" "$(labels_of "$A")" "P2"
