@@ -29,15 +29,27 @@ ATTEMPTS (#439): each finding carries `attempts`, the harness changes already tr
   history so the next proposal does not repeat it. The proposer reads these, so they carry the dev
   runs' kept traces only and no held-out detail in the reason.
 
+FILING (#541): a finding a person turns into an issue by hand should carry the attribution of the
+  loop that found it. The project, never the plugin, names each ops loop's title prefix and labels:
+  `traces.loops` in .autocoder.json (--config, default ./.autocoder.json), or the same map in a file
+  of its own (--loops), keyed by an exact path or a glob (fnmatch), each entry
+  {"titlePrefix": str, "labels": [str, ...]}. A finding's loop is its key for a tick finding (the
+  loop id; every tick finding's surface is just "loop") and its surface otherwise. An exact key
+  wins, then the first glob in file order. A matching finding prints `- File as: <prefix> <name>`
+  and `- Labels: ...` after its surface and carries `fileAs` and `labels` in the JSON; one that
+  matches nothing, or a run with no map, is unchanged.
+
 USAGE
   analyze-traces.py [--traces PATH] [--json] [--since DATE] [--until DATE] [--tool-error-share F]
-                    [--decisions PATH] [--judge CMD [--judge-all] [--spec PATH] [--judge-prompt PATH]]
+                    [--decisions PATH] [--config PATH | --loops PATH]
+                    [--judge CMD [--judge-all] [--spec PATH] [--judge-prompt PATH]]
   --since/--until keep attempts and ticks that started and plan drops that occurred in [since, until).
 """
 
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import subprocess
@@ -402,6 +414,43 @@ def finding_name(finding: dict) -> str:
     return finding["id"] if finding["key"] is None else f"{finding['id']}:{finding['key']}"
 
 
+def read_loops(config: Path, loops_file: Path | None) -> dict[str, dict]:
+    """The project's per-loop filing map (#541): {path or glob: {"titlePrefix", "labels"}}, in file
+    order. --loops names a file holding the map itself; otherwise `traces.loops` of --config. A
+    missing .autocoder.json or a missing `traces.loops` is an empty map; a malformed one raises."""
+    if loops_file is not None:
+        source, raw = loops_file, json.loads(loops_file.read_text())
+    else:
+        if not config.is_file():
+            return {}
+        source = config
+        traces = (json.loads(config.read_text()) or {}).get("traces") or {}
+        if not isinstance(traces, dict):
+            raise ValueError(f"{config}: `traces` must be an object")
+        raw = traces.get("loops") or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{source}: the loops map must be an object of path or glob -> entry")
+    loops = {}
+    for pattern, entry in raw.items():
+        prefix = entry.get("titlePrefix") if isinstance(entry, dict) else None
+        labels = entry.get("labels") if isinstance(entry, dict) else None
+        if not isinstance(prefix, str) or not isinstance(labels, list) or not all(isinstance(x, str) for x in labels):
+            raise ValueError(f"{source}: loop {pattern!r} needs a string titlePrefix and a list of string labels")
+        loops[pattern] = {"titlePrefix": prefix, "labels": labels}
+    return loops
+
+
+def loop_entry(finding: dict, loops: dict[str, dict]) -> dict | None:
+    """The filing entry for the loop a finding belongs to: its key (the loop id) for a tick finding,
+    its surface otherwise. An exact match wins, then the first glob in file order."""
+    target = finding["key"] if finding["kind"] == "tick" else finding["surface"]
+    if not isinstance(target, str):
+        return None
+    if target in loops:
+        return loops[target]
+    return next((entry for pattern, entry in loops.items() if fnmatch.fnmatchcase(target, pattern)), None)
+
+
 HELDOUT_REASON = "held-out result (detail kept in the decisions ledger, not shown to the proposer)"
 
 
@@ -461,6 +510,8 @@ def markdown(report: dict) -> str:
         lines += [f"## {f['id']}" + (f": {f['key']}" if f["key"] is not None else ""), "",
                   f"- Rules: {', '.join(f['rules']) or 'none'}",
                   f"- Surface: {f['surface'] or 'none (judged)'}",
+                  *([f"- File as: {f['fileAs']}", f"- Labels: {', '.join(f['labels']) or 'none'}"]
+                    if "fileAs" in f else []),
                   f"- Count: {f['count']} ({f['share']:.0%} of the {f['kind']}s)"]
         if f.get("priority"):
             lines.append(f'- Priority: {f["priority"]}')
@@ -541,11 +592,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--tool-error-share", type=float, default=DEFAULT_TOOL_ERROR_SHARE)
     p.add_argument("--decisions", type=Path, default=default_decisions_path(),
                    help="eval-decide.py's ledger; its rows become each finding's attempts")
+    p.add_argument("--config", type=Path, default=Path(".autocoder.json"),
+                   help="the project config whose `traces.loops` names each loop's title prefix and labels")
+    p.add_argument("--loops", type=Path, help="a file holding the loops map itself, in place of --config")
     p.add_argument("--judge", metavar="CMD", help="judge command; reads the prompt on stdin, prints a JSON array")
     p.add_argument("--judge-all", action="store_true", help="judge every trace, not only unmatched ones")
     p.add_argument("--spec", type=Path, default=PLUGIN_ROOT / "BEHAVIOR.md")
     p.add_argument("--judge-prompt", type=Path, default=PLUGIN_ROOT / "prompts" / "trace-judge.v1.md")
     args = p.parse_args(argv)
+    try:
+        loops = read_loops(args.config, args.loops)
+    except (OSError, ValueError) as e:
+        p.error(f"cannot read the loops map: {e}")
 
     def in_window(value) -> bool:
         stamp = parse_ts(value)
@@ -588,6 +646,10 @@ def main(argv: list[str] | None = None) -> int:
     attempts = read_attempts(args.decisions)
     for finding in report["findings"]:
         finding["attempts"] = attempts.get(finding_name(finding), [])
+        entry = loop_entry(finding, loops)
+        if entry is not None:
+            finding["fileAs"] = f"{entry['titlePrefix']} {finding_name(finding)}"
+            finding["labels"] = list(entry["labels"])
     print(json.dumps(report, indent=2) if args.json else markdown(report))
     return 0
 

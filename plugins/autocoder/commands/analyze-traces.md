@@ -4,7 +4,9 @@ Name the agent failures that repeat (#395). This builds one trace per issue atte
 ledgers the fix loop already writes, runs the trace analyst against the behaviour spec
 (`BEHAVIOR.md` in the plugin root), and writes the findings to
 `docs/reports/traces/<date>-findings.md`. It does not file issues; turning findings into
-evaluations is a later step.
+evaluations is a later step. When a person files a finding by hand, the finding's filing block
+(see "Filing a finding by hand" below) gives the title prefix and labels that credit the loop
+that found it.
 
 ## Usage
 
@@ -114,6 +116,28 @@ python3 "$SCRIPT_DIR/analyze-traces.py" "${WINDOW[@]}" > "$OUT"
 Each finding names a classifier and its key, the `BEHAVIOR.md` rules it breaks, the harness
 surface it points at, its count and share of the corpus, and three example traces with their
 evidence. The report ends with the corpus size, the window and the traces no classifier matched.
+
+**Filing a finding by hand (#541).** The project can name, per ops loop, the title prefix and labels
+its filings carry, so an issue filed by hand from a finding is credited to the loop that found it
+rather than counted as a manual filing. Add `traces.loops` to `.autocoder.json`, keyed by an exact
+path or a glob:
+
+```json
+"traces": {
+  "loops": {
+    "scripts/claim-issue.sh":     {"titlePrefix": "[claim loop]", "labels": ["loop:claim"]},
+    "commands/fix.md § Landing*": {"titlePrefix": "[landing]",    "labels": ["loop:landing"]},
+    "security-tick":              {"titlePrefix": "[security]",   "labels": ["security"]}
+  }
+}
+```
+
+A finding's loop is its surface, or for a tick finding its loop id (every tick finding's surface
+is just `loop`). An exact key wins, then the first matching glob. A matching finding prints
+`- File as: <prefix> <finding name>` and `- Labels: ...` after its surface, and carries `fileAs`
+and `labels` in `--json`. A finding that matches nothing, or a run with no map, prints neither.
+The analyst reads `./.autocoder.json`; pass `--config PATH` for another, or `--loops PATH` for a
+file holding the map itself. A malformed entry is an error, not a skipped block.
 
 **The judge is off by default.** Some rules (signal `judge` in `BEHAVIOR.md`, such as B12) need a
 reader of the trace. To turn the judge on, add `--judge CMD` to the analyst: `CMD` gets the

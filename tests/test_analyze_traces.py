@@ -44,8 +44,9 @@ def corpus(tmp_path_factory):
 
 
 def analyze(tmp_path, traces, *args, **extra_env):
+    # cwd: the script reads ./.autocoder.json by default (#541); never this checkout's.
     return subprocess.run([sys.executable, str(SCRIPTS / "analyze-traces.py"), "--traces", str(traces), *args],
-                          capture_output=True, text=True, env=env_for(tmp_path, **extra_env))
+                          capture_output=True, text=True, env=env_for(tmp_path, **extra_env), cwd=tmp_path)
 
 
 def report(tmp_path, traces, *args, **extra_env):
@@ -490,3 +491,63 @@ def test_attempts_default_to_the_state_ledger_and_to_none(tmp_path, corpus):
     ledger.write_text(json.dumps({"finding": name, "decision": "inconclusive", "reason": "r"}) + "\n")
     rep = report(tmp_path, corpus, AUTOCODER_EVAL_DECISIONS=str(ledger))
     assert [a["decision"] for a in rep["findings"][0]["attempts"]] == ["inconclusive"]
+
+
+# ── filing block (#541) ─────────────────────────────────────────────────────
+LOOPS = {"scripts/claim-issue.sh": {"titlePrefix": "[claim-loop]", "labels": ["loop:claim", "bug"]},
+         "commands/fix.md § Landing*": {"titlePrefix": "[landing]", "labels": ["loop:landing"]},
+         "slow": {"titlePrefix": "[slow-tick]", "labels": []}}
+
+
+def by_name(rep):
+    return {(f["id"], f["key"]): f for f in rep["findings"]}
+
+
+def test_filing_block_comes_from_the_projects_loops_map(tmp_path):
+    traces = build_corpus(tmp_path, "--ticks", str(FIXTURES / "ticks.jsonl"))
+    (tmp_path / ".autocoder.json").write_text(json.dumps({"traces": {"loops": LOOPS}}))
+    found = by_name(report(tmp_path, traces))
+    exact = found[("claim-bounced", None)]
+    assert (exact["fileAs"], exact["labels"]) == ("[claim-loop] claim-bounced", ["loop:claim", "bug"])
+    globbed = found[("returned-by-cause", "conflict")]
+    assert (globbed["fileAs"], globbed["labels"]) == ("[landing] returned-by-cause:conflict", ["loop:landing"])
+    tick = found[("tick-slow", "slow")]   # a tick finding's loop is its key: every tick surface is "loop"
+    assert (tick["fileAs"], tick["labels"]) == ("[slow-tick] tick-slow:slow", [])
+    for name in [("gate-red-suite", "tests/test_x.sh"), ("tool-errors", "Bash"), ("reclaimed", None), ("tick-noop-only", "idle")]:
+        assert "fileAs" not in found[name] and "labels" not in found[name], name
+
+    lines = analyze(tmp_path, traces).stdout.splitlines()
+    at = lines.index("## claim-bounced")
+    assert lines[at + 3:at + 6] == ["- Surface: scripts/claim-issue.sh", "- File as: [claim-loop] claim-bounced",
+                                    "- Labels: loop:claim, bug"]
+    at = lines.index("## tick-slow: slow")
+    assert lines[at + 4:at + 6] == ["- File as: [slow-tick] tick-slow:slow", "- Labels: none"]
+    at = lines.index("## reclaimed")
+    assert lines[at + 4].startswith("- Count: ")   # no block: the line after the surface is the count
+
+
+def test_no_loops_map_leaves_the_output_unchanged(tmp_path, corpus):
+    bare = analyze(tmp_path, corpus)
+    (tmp_path / ".autocoder.json").write_text(json.dumps({"issueSource": "file"}))
+    assert analyze(tmp_path, corpus).stdout == bare.stdout
+    assert not any("fileAs" in f or "labels" in f for f in report(tmp_path, corpus)["findings"])
+    assert not [ln for ln in bare.stdout.splitlines() if ln.startswith(("- File as:", "- Labels:"))]
+
+
+def test_loops_file_stands_in_for_the_config(tmp_path, corpus):
+    loops = tmp_path / "loops.json"
+    loops.write_text(json.dumps(LOOPS))
+    (tmp_path / ".autocoder.json").write_text(json.dumps({"traces": {"loops": {"scripts/*": {"titlePrefix": "[other]", "labels": []}}}}))
+    found = by_name(report(tmp_path, corpus, "--loops", str(loops)))
+    assert found[("claim-bounced", None)]["fileAs"] == "[claim-loop] claim-bounced"
+
+
+@pytest.mark.parametrize("loops", [
+    {"scripts/claim-issue.sh": {"labels": ["x"]}},                          # no titlePrefix
+    {"scripts/claim-issue.sh": {"titlePrefix": "[x]", "labels": "bug"}},    # labels not a list
+    ["scripts/claim-issue.sh"],                                              # not a map
+])
+def test_a_malformed_loops_map_is_an_error_not_a_silent_skip(tmp_path, corpus, loops):
+    (tmp_path / ".autocoder.json").write_text(json.dumps({"traces": {"loops": loops}}))
+    r = analyze(tmp_path, corpus)
+    assert r.returncode == 2 and "cannot read the loops map" in r.stderr
