@@ -154,7 +154,13 @@ if [ -z "$PID" ] && [ "$ROLE" = manager ] && [ -n "$SESSION" ]; then
   PID=$(manager_pid_by_marker "$SESSION" 2>/dev/null || true)
 fi
 [ -n "$PID" ] || PID=$PPID
-PID_START=$(process_start_time "$PID" 2>/dev/null || true)
+# pid 0/1 is init (or a hidden parent chain, as in a Codex sandbox), never the
+# agent (#577). Record no pid rather than 1: the sentinel finds a null-pid
+# manager by its marker or its pane, while a recorded 1 would be taken as a dead
+# or foreign manager and replaced every tick.
+case "$PID" in 0|1) PID="" ;; esac
+PID_START=""
+[ -z "$PID" ] || PID_START=$(process_start_time "$PID" 2>/dev/null || true)
 NOW=$(now_utc_iso)
 
 # This process's ancestors, so a manager entry recorded as the pane shell
@@ -190,8 +196,8 @@ LOCK="${MANIFEST%.json}.lock"
   LIVE_MGR_START=""
   if [ "$ROLE" = manager ]; then
     _mpid=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])).get("manager") or {}; print(m.get("pid") or "")' "$MANIFEST" 2>/dev/null)
-    case "$_mpid" in
-      ''|*[!0-9]*) ;;
+    case "$_mpid" in   # a recorded 0/1 is never live: init has every agent under it (#577)
+      ''|*[!0-9]*|0|1) ;;
       *) if agent_at_or_under "$_mpid" && ! pid_is_agent_daemon "$_mpid"; then
            LIVE_MGR_START=$(process_start_time "$_mpid" 2>/dev/null || true)
          fi ;;

@@ -32,7 +32,10 @@
 #     swarm-manifest-lib.sh and its lock) is the single source of truth for
 #     "who is the manager". sentinel-state.json is bookkeeping ONLY.
 #   - Manager identity = manifest pid + pid_start_time, corroborated by the
-#     AUTOCODER_MANAGER=<session> marker in the process environment.
+#     AUTOCODER_MANAGER=<session> marker in the process environment. A manager
+#     without the marker is still kept when it is the agent running in the
+#     manager's recorded pane (a multiplexer restored it, #577): the sentinel
+#     adopts it and records its pid. A recorded pid of 0 or 1 is never a manager.
 #   - ONLY the sentinel clears a manifest manager entry, and only after
 #     verifying the recorded identity is dead (pid gone or start-time
 #     mismatch), under the manifest lock.
@@ -733,6 +736,7 @@ mark_manifest_paused() {
 refresh_manifest_manager_identity() {
   local pid="$1" start="$2"
   [ "$DRY_RUN" = true ] && return 0
+  [ "$pid" -gt 1 ] 2>/dev/null || return 1   # never record pid 0/1 (#577)
   [ -f "$MANIFEST_PATH" ] || return 0
   local json
   json=$(python3 - "$MANIFEST_PATH" "$pid" "$start" "$MANAGER_MARKER" "$(now_iso)" <<'PY'
@@ -761,6 +765,9 @@ manager_alive() {
   local pid start cur
   pid=$(manifest_manager_field "$MANIFEST_PATH" pid)
   start=$(manifest_manager_field "$MANIFEST_PATH" pid_start_time)
+  # pid 0 or 1 is never a manager (#577): a register run whose parent chain was
+  # hidden recorded PPID=1. Treat it as unknown and look for the manager below.
+  case "$pid" in 0|1) pid="" ;; esac
   if [ -n "$pid" ]; then
     if cur=$(process_start_time "$pid") && { [ -z "$start" ] || [ "$cur" = "$start" ]; }; then
       if pid_has_marker "$pid"; then
@@ -770,10 +777,13 @@ manager_alive() {
       fi
       # Alive pid, matching start time, but provably NOT carrying our marker:
       # a recycled pid that happens to match is astronomically unlikely, a
-      # foreign process is not. Treat as dead identity.
+      # foreign process is not. Treat as dead identity, unless it is the agent
+      # running in the manager's own pane (a restored manager, #577).
+      adopt_manager_by_pane && return 0
       clear_manifest_manager "pid $pid alive but marker absent"
       return 1
     fi
+    adopt_manager_by_pane && return 0
     clear_manifest_manager "pid $pid dead or start-time mismatch"
     return 1
   fi
@@ -788,7 +798,80 @@ manager_alive() {
       return 0
     fi
   fi
+  adopt_manager_by_pane && return 0
+  # A recorded pid 0/1 with no manager found: drop it, so the entry stops
+  # claiming a manager that is not there.
+  [ -n "$(manifest_manager_field "$MANIFEST_PATH" pid)" ] \
+    && clear_manifest_manager "recorded pid is not a manager process"
   return 1
+}
+
+# The manager's pane from the manifest, as "<env var>=<pane id>": the variable a
+# multiplexer exports into every process it runs in that pane. herdr sets
+# HERDR_PANE_ID; tmux sets TMUX_PANE (only a %N pane id can be matched, not a
+# session:window target). Prints nothing when no pane is recorded.
+manager_pane_env() {
+  local pane
+  pane=$(manifest_manager_field "$MANIFEST_PATH" herdrPane)
+  if [ -n "$pane" ]; then printf 'HERDR_PANE_ID=%s\n' "$pane"; return 0; fi
+  pane=$(manifest_manager_field "$MANIFEST_PATH" tmuxTarget)
+  case "$pane" in %[0-9]*) printf 'TMUX_PANE=%s\n' "$pane" ;; esac
+}
+
+# manager_pid_by_pane: the agent CLI running in the manager's recorded pane,
+# whether or not it carries AUTOCODER_MANAGER (#577). A multiplexer that restores
+# its panes after a restart (herdr does) restarts the agent without the marker
+# the launcher exported. Topmost agent in the pane, oldest as the tiebreak; never
+# a daemon (#534) or a sentinel, and its cwd must be in this project. Linux only
+# (the pane variable is read from /proc environ); prints one pid or returns 1.
+manager_pid_by_pane() {
+  local pane_env dir pid comm candidates=""
+  pane_env=$(manager_pane_env)
+  [ -n "$pane_env" ] && [ -d /proc/self ] || return 1
+  for dir in /proc/[0-9]*; do
+    pid="${dir#/proc/}"
+    [ "$pid" = "$$" ] && continue
+    [ -r "$dir/environ" ] || continue
+    tr '\0' '\n' 2>/dev/null < "$dir/environ" | grep -Fxq "$pane_env" || continue
+    comm=$(cat "$dir/comm" 2>/dev/null)
+    case "$comm" in claude|codex|gemini|droid|pi|grok|node|claude-*) ;; *) continue ;; esac
+    pid_is_agent_daemon "$pid" && continue
+    pid_is_sentinel "$pid" && continue
+    pid_cwd_in_root "$pid" || continue
+    candidates="$candidates $pid"
+  done
+  [ -n "$candidates" ] || return 1
+  local best="" best_start="" start other under
+  for pid in $candidates; do
+    under=false
+    for other in $candidates; do
+      [ "$other" != "$pid" ] && pid_has_ancestor "$pid" "$other" && { under=true; break; }
+    done
+    [ "$under" = true ] && continue   # a child agent (node under codex), not the manager
+    start=$(process_start_time "$pid") || continue
+    if [ -z "$best" ] || [ "$start" -lt "$best_start" ] 2>/dev/null; then
+      best="$pid"; best_start="$start"
+    fi
+  done
+  [ -n "$best" ] || return 1
+  printf '%s\n' "$best"
+}
+
+# Adopt the agent in the manager's pane as the manager (#577), so a restored
+# manager is kept instead of erased and replaced. Records its real pid and start
+# time; sets MANAGER_PID/MANAGER_PID_START. Returns 1 when the pane runs no agent.
+adopt_manager_by_pane() {
+  local probed cur
+  probed=$(manager_pid_by_pane) || return 1
+  cur=$(process_start_time "$probed") || return 1
+  if [ "$probed" != "$(manifest_manager_field "$MANIFEST_PATH" pid)" ] \
+     || [ "$cur" != "$(manifest_manager_field "$MANIFEST_PATH" pid_start_time)" ]; then
+    log_event "ADOPT manager pid=$probed in its recorded pane ($(manager_pane_env)) without the $MANAGER_MARKER marker"
+    refresh_manifest_manager_identity "$probed" "$cur"
+  fi
+  MANAGER_PID="$probed"
+  MANAGER_PID_START="$cur"
+  return 0
 }
 
 # Orphan sweep (R2-F6): marker-bearing, cwd-verified processes that do not

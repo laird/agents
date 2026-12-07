@@ -200,6 +200,23 @@ eq "an agent whose prompt mentions app-server is not a daemon" "no" "$(bash -c '
 stop_tree $PROMPTED
 TMUX_PANE=%1 MREG --pid $$ >/dev/null
 
+# ── pid 1 is never recorded (#577) ──────────────────────────────────────────
+# A Codex sandbox hides the parent chain, so the PPID fallback can be 1 (init).
+cp "$M" "$TMP/m577.json"
+OUT=$(MREG --pid 1 2>&1); RC=$?
+eq "a pid of 1 registers without failing (#577)" "0" "$RC"
+eq "a pid of 1 is recorded as unknown, not as 1 (#577)" "None None" "$(J "$M" 'str(m["manager"]["pid"])+" "+str(m["manager"]["pid_start_time"])')"
+# A recorded pid 1 is not a live manager that blocks the real one: init has
+# every agent under it, so it must not count as one.
+python3 - "$M" "$(awk '{ sub(/.*\) /, ""); print $20 }' /proc/1/stat)" <<'PY2'
+import json, sys
+p = sys.argv[1]; m = json.load(open(p)); m["manager"]["pid"] = 1; m["manager"]["pid_start_time"] = sys.argv[2]
+json.dump(m, open(p, "w"))
+PY2
+OUT=$(MREG --pid $$ 2>&1); RC=$?
+eq "a recorded pid 1 is replaced by the real manager (#577)" "0 $$" "$RC $(J "$M" 'm["manager"]["pid"]')"
+cp "$TMP/m577.json" "$M"
+
 # ── session selection ───────────────────────────────────────────────────────
 cp "$M" "$P/.autocoder/swarm/other.json"
 python3 - "$P/.autocoder/swarm/other.json" <<'PY'

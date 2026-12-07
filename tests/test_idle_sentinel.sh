@@ -705,6 +705,85 @@ case "$(state_get_t "$P" last_tick_result)" in
   *) bad "resuming swarm: last_tick_result=$(state_get_t "$P" last_tick_result), wanted a wake attempt" ;;
 esac
 
+
+# 6f. #577: a manager the multiplexer restored after a restart runs in the
+#     manifest's recorded pane but lacks AUTOCODER_MANAGER. The sentinel adopts
+#     it (records its real pid) instead of erasing and replacing it. A recorded
+#     pid 1 is never taken for a manager.
+# start_pane_agent <cwd> <herdr pane id> — an "agent CLI" (sleep run as claude)
+# in a pane, without the manager marker. Sets PANE_AGENT_PID.
+start_pane_agent() {
+  mkdir -p "$TMP/agentbin"; ln -sf "$(command -v sleep)" "$TMP/agentbin/claude"
+  bash -c 'cd "$1" && exec env -u AUTOCODER_MANAGER HERDR_PANE_ID="$2" "$3" 300' _ "$1" "$2" "$TMP/agentbin/claude" \
+    </dev/null >/dev/null 2>&1 &
+  PANE_AGENT_PID=$!
+  CLEANUP_PIDS+=("$PANE_AGENT_PID")
+  sleep 0.3
+}
+# write_pane_manifest <project> <session> <pid> <start> <herdrPane>
+write_pane_manifest() {
+  local mgr mf
+  mgr=$(manifest_manager_json interactive true shell "" "" "" "$5" "$3" "$4" "AUTOCODER_MANAGER=$2")
+  mf=$(manifest_path_for_session "$1" "$2")
+  write_swarm_manifest "$mf" "$2" "$1" "$(basename "$1")" claude herdr \
+    file configured "" "$1/.issues" task-test main "[]" "$mgr" running
+  echo "$mf"
+}
+if [ -d /proc/self ]; then
+  P=$(new_project restored file)
+  SESSION="claude-$(basename "$P")"
+  PANE="t577-$$:p1"
+  start_pane_agent "$P" "$PANE"; APID=$PANE_AGENT_PID
+  MF=$(write_pane_manifest "$P" "$SESSION" "$DEADPID" "1" "$PANE")
+  touch "$P/.autocoder/manager-heartbeat"
+  run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
+  [ "$(manifest_manager_field "$MF" pid)" = "$APID" ] \
+    && [ "$(manifest_manager_field "$MF" pid_start_time)" = "$(process_start_time "$APID")" ] \
+    && ok "a restored manager in the recorded pane is adopted with its real pid (#577)" \
+    || bad "restored manager: manifest pid=$(manifest_manager_field "$MF" pid), wanted $APID"
+  kill -0 "$APID" 2>/dev/null \
+    && ok "the adopted manager was not killed (#577)" \
+    || bad "the restored manager was killed"
+  grep -q "ADOPT manager pid=$APID in its recorded pane (HERDR_PANE_ID=$PANE)" "$P/.autocoder/sentinel.log" \
+    && ok "the adoption was logged" || bad "no ADOPT log line"
+  # Next tick: the adopted pid still lacks the marker, and stays adopted without a rewrite.
+  run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
+  [ "$(manifest_manager_field "$MF" pid)" = "$APID" ] \
+    && [ "$(grep -c "ADOPT manager pid=$APID" "$P/.autocoder/sentinel.log")" = 1 ] \
+    && ok "a second tick keeps the adopted manager without re-adopting it" \
+    || bad "second tick: pid=$(manifest_manager_field "$MF" pid), ADOPT lines=$(grep -c ADOPT "$P/.autocoder/sentinel.log")"
+
+  # An agent in some other pane is not the manager.
+  P=$(new_project otherpane file)
+  SESSION="claude-$(basename "$P")"
+  start_pane_agent "$P" "t577-$$:p9"; OAPID=$PANE_AGENT_PID
+  MF=$(write_pane_manifest "$P" "$SESSION" "$DEADPID" "1" "t577-$$:p2")
+  run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
+  [ -z "$(manifest_manager_field "$MF" pid)" ] \
+    && ok "an agent in another pane is not adopted; the dead entry is cleared" \
+    || bad "other pane: manifest pid=$(manifest_manager_field "$MF" pid), wanted cleared"
+  kill "$OAPID" 2>/dev/null
+
+  # A recorded pid 1 is not a live manager: with an agent in the pane it is
+  # replaced by that agent's pid, and with none it is cleared.
+  kill "$APID" 2>/dev/null; wait "$APID" 2>/dev/null
+  P=$(new_project pidone file)
+  SESSION="claude-$(basename "$P")"
+  start_pane_agent "$P" "$PANE"; APID=$PANE_AGENT_PID
+  MF=$(write_pane_manifest "$P" "$SESSION" 1 "$(process_start_time 1)" "$PANE")
+  run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
+  [ "$(manifest_manager_field "$MF" pid)" = "$APID" ] \
+    && ok "a recorded pid 1 is replaced by the agent in the manager's pane (#577)" \
+    || bad "pid 1 with a pane agent: manifest pid=$(manifest_manager_field "$MF" pid), wanted $APID"
+  kill "$APID" 2>/dev/null; wait "$APID" 2>/dev/null
+  P=$(new_project pidone-none file)
+  SESSION="claude-$(basename "$P")"
+  MF=$(write_pane_manifest "$P" "$SESSION" 1 "$(process_start_time 1)" "")
+  run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
+  [ -z "$(manifest_manager_field "$MF" pid)" ] \
+    && ok "a recorded pid 1 with no manager to find is cleared (#577)" \
+    || bad "pid 1, no agent: manifest pid=$(manifest_manager_field "$MF" pid), wanted cleared"
+fi
 # ═════════════════════════════════════════════════════════════════════════════
 # 7+8(duty). Real wake on a PRIVATE tmux server: stale-counter reset, duty
 #    wake expiring ALL standing conditions, manifest identity recording, and
