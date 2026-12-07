@@ -2486,7 +2486,7 @@ def train_members_touching(cfg: Config, scratch, files):
     for ln in reversed(log.splitlines()):
         sha, _, subject = ln.partition(" ")
         m = re.match(r"candidate #(\d+)$", subject.strip())
-        if m and git(scratch, "diff", "--quiet", f"{sha}^1", sha, "--", *files).returncode == 1 and m.group(1) not in out:
+        if m and git(scratch, "--literal-pathspecs", "diff", "--quiet", f"{sha}^1", sha, "--", *files).returncode == 1 and m.group(1) not in out:
             out.append(m.group(1))
     return out
 

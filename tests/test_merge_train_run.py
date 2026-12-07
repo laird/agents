@@ -3323,7 +3323,7 @@ def test_a_candidate_that_conflicts_with_a_train_member_is_told_once_per_tip_and
     assert code == 0
     told = fx.comments(b)
     assert told.count("`train-conflict`") == 1
-    assert "`shared.txt`" in told and f"#{a}" in told and f"#{c}," not in told and f"with #{a}," in told
+    assert f"conflicts in `shared.txt` with #{a}, already on this cycle's train" in told   # c never touched it: not named
     assert f"#{a} #{c}" in told and "rebase onto it" in told and "judged again at the next plan" in told
     assert "`train-conflict`" not in fx.comments(a) + fx.comments(c)
     rows = [ln.split("\t") for ln in (fx.rc().cfg.state_dir / "train-conflict.tsv").read_text().splitlines()]
