@@ -22,12 +22,15 @@ Writes are one O_APPEND write() of one line, so concurrent writers do not interl
   batch --batch ID --members 1,2,3 [--assembly-s N] [--stage NAME=SECONDS ...]
         [--stage-load NAME=START:END ...] [--gate-s N] [--discarded-gate-s N] [--publish-s N]
         [--verdict green|red|aborted|infra] [--cause CAUSE] [--resyncs N]
-        [--push-rejected N] [--ts ISO]
+        [--push-rejected N] [--fill-wait-s N --fill-for 1,2] [--ts ISO]
       gate_s defaults to the sum of the stages. discarded_gate_s is the gate time spent on
       trees a later re-sync replaced; it is waste even when the batch ends green.
       --stage-load is the host's 1-minute load average when the stage started and ended (either
       side `-` when not read; the stage runner's --stage-args prints both words), so the report
       can tell host overload from slow code; a row written without it has no `stage_load` key.
+      --fill-wait-s / --fill-for (#555): the seconds a train cycle waited before its plan for the pre-checks in
+      flight of the issues named (train.fillWaitSeconds), on the first batch row of that cycle; a row written
+      without them has no `fill_wait_s` / `fill_for` keys.
   plan --issue N --verdict train|skip|drop|fault --seconds S [--batch ID] [--ts ISO]
       one candidate the train planner judged: what it decided and the seconds its probe took
       (prefilter, real merge, merge drivers). A cycle's planning time is the sum of its rows; the
@@ -52,7 +55,8 @@ Row schema (v1), also the contract for a project's own writers:
   {"v":1,"ts","kind":"change","issue":N,"event":E,"batch":ID|null,"cause":C|null,"repo":ID|null}
   {"v":1,"ts","kind":"batch","batch":ID,"members":[N..],"assembly_s","stages":{name:s},
    "gate_s","discarded_gate_s","publish_s","verdict","cause","resyncs","push_rejected","repo":ID|null,
-   "stage_load":{name:[start|null,end|null]}}   (stage_load only when a --stage-load was given)
+   "stage_load":{name:[start|null,end|null]}, "fill_wait_s":S, "fill_for":[N..]}
+   (stage_load only when a --stage-load was given; fill_wait_s and fill_for only when a --fill-wait-s was)
   {"v":1,"ts","kind":"plan","issue":N,"verdict":V,"seconds":S,"batch":ID|null,"repo":ID|null}
   {"v":1,"ts","kind":"ci-verdict","sha":HEX,"run_id":ID|null,"conclusion":C,"verdict_ts":ISO,"job":NAME|null,
    "workflows":[..]|null,"repo":ID|null}
@@ -197,6 +201,13 @@ def batch_row(a: argparse.Namespace) -> dict:
            "resyncs": a.resyncs, "push_rejected": a.push_rejected}
     if stage_load:
         row["stage_load"] = stage_load
+    if (a.fill_wait_s is None) != (a.fill_for is None):
+        raise ValueError("--fill-wait-s and --fill-for go together")
+    if a.fill_wait_s is not None:
+        row["fill_wait_s"] = _num(a.fill_wait_s, "--fill-wait-s")
+        row["fill_for"] = [int(m) for m in a.fill_for.split(",") if m.strip()]
+        if not row["fill_for"]:
+            raise ValueError("--fill-for names no change")
     return row
 
 
@@ -238,6 +249,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--cause", choices=CAUSES)
     b.add_argument("--resyncs", type=int)
     b.add_argument("--push-rejected", type=int)
+    b.add_argument("--fill-wait-s", type=float, help="seconds the cycle waited before its plan for pre-checks in flight (#555)")
+    b.add_argument("--fill-for", help="the issues it waited for, comma-separated (with --fill-wait-s)")
     b.add_argument("--ts")
     pl = sub.add_parser("plan")
     pl.add_argument("--issue", type=int, required=True)

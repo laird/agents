@@ -318,13 +318,16 @@ class RunConfig:
     tick_cmd: str = ""             # a project command the daemon runs on a tick (a queue pass: bot PRs, a lane), never fatal
     tick_cmd_every: int = 900      # seconds between two runs of tick_cmd (a tick is 60 s; a queue pass is minutes)
     tick_cmd_timeout: int = 3600   # a generous bound, never an SLA: a pass that hangs is killed and logged
+    fill_cmd: str = ""             # #555: prints the pre-checks in flight on the host, one per line, `<issue> <state> ...`
+    fill_wait: int = 0             # #555: the most seconds a short batch waits for them before the plan (0: off)
+    fill_poll: int = 30            # #555: seconds between two runs of fill_cmd while waiting
 
 
 def load_run_config(repo, config_file=None, env=None) -> RunConfig:
     """Slice 1's Config plus the keys this slice reads from the same `train` object:
     gate, gateIssue, testCmd, batchStart, batchMin, batchMax, maxGates, infraRegates, flakyRegates, infraPattern,
     emptyPattern, reportIssue, swarm, timingsCmd, gateLogDir, tickCmd, tickCmdEverySeconds, tickCmdTimeoutSeconds,
-    hooks.{preflight, regenerate, attribute, landed}."""
+    fillCmd, fillWaitSeconds, fillPollSeconds, hooks.{preflight, regenerate, attribute, landed}."""
     env = os.environ if env is None else env
     cfg = T.load_config(repo, config_file, env)
     path = Path(config_file) if config_file else T._main_worktree(cfg.repo) / ".autocoder.json"
@@ -352,6 +355,9 @@ def load_run_config(repo, config_file=None, env=None) -> RunConfig:
         tick_cmd=env.get("AUTOCODER_TRAIN_TICK_CMD") or raw.get("tickCmd") or "",
         tick_cmd_every=int(raw.get("tickCmdEverySeconds") if raw.get("tickCmdEverySeconds") is not None else 900),
         tick_cmd_timeout=int(raw.get("tickCmdTimeoutSeconds") if raw.get("tickCmdTimeoutSeconds") is not None else 3600),
+        fill_cmd=env.get("AUTOCODER_TRAIN_FILL_CMD") or raw.get("fillCmd") or "",
+        fill_wait=max(0, int(raw.get("fillWaitSeconds") or 0)),
+        fill_poll=max(1, int(raw.get("fillPollSeconds") or 30)),
     )
     rc.batch_min = max(1, rc.batch_min)
     rc.batch_max = max(rc.batch_min, rc.batch_max)
@@ -807,6 +813,9 @@ class Cycle:
         self.reattached = None     # #559: the record's `gate` entry this cycle re-attached to instead of planning
         self.sleep = time.sleep    # #559: the wait between looks at a re-attached gate (tests pass their own)
         self.reattach_poll = 5.0
+        self.clock = time.time     # #555: the fill wait's clock (tests pass their own with self.sleep)
+        self.fill = None           # #555: the fill wait before this cycle's plan, for its record and first batch row
+        self.fill_row = []         # #555: the batch-row arguments of that wait, written once, on the first gate's row
         self.seq = 0
         self.record = {}
         self.landed_total, self.returned_total = [], []
@@ -990,8 +999,11 @@ class Cycle:
             self.log(f"ABORT: the launch preflight failed; nothing was cut or planned:\n{pre}")
             return 1, []
         limit = size or self.state.limit()
+        self.fill = self.fill_wait(launchable, limit)
+        if self.fill:
+            self.fill_row = ["--fill-wait-s", self.fill["seconds"], "--fill-for", ",".join(map(str, self.fill["for"]))]
         t_plan = time.time()
-        # Fetch again right before the plan: the preflight can take minutes, and a tip pushed meanwhile (a
+        # Fetch again right before the plan (and after a fill wait): the preflight can take minutes, and a tip pushed meanwhile (a
         # rebase after a sibling landed) is the tip the plan should classify, not the one the cycle opened on.
         f = T.git(c.repo, "fetch", c.remote, "-q")
         if f.returncode != 0:
@@ -1025,7 +1037,7 @@ class Cycle:
         # Persist the link before emitting any drop. A process killed mid-write
         # leaves a gap in the ledger instead of joining across a partial cycle.
         self.state.save_plan({"ts": now_iso(), "cycle": cycle, "limit": limit, "launchable_at_tick": [int(x) for x in launchable] if launchable is not None else None, "listing": listing,
-                              "rows": [{k: r.get(k) for k in ("issue", "state", "branch", "tip", "note")} for r in rows], "skips": skips})
+                              "fill": self.fill, "rows": [{k: r.get(k) for k in ("issue", "state", "branch", "tip", "note")} for r in rows], "skips": skips})
         decisions = {int(parts[1]): parts for ln in out if (parts := ln.split("\t", 4))[0] in ("train", "skip", "drop")}
         planned = {issue for issue, decision in decisions.items() if decision[0] == "train" and not fault}
         dropped = self.compare_launchable(rows, launchable, planned, cycle, previous_cycle)
@@ -1062,7 +1074,8 @@ class Cycle:
         if not members:
             self.log(f"no clean READY branch to train (planning took {plan_s}s)")
             return 0, []
-        self.record = {"started": now_iso(), "limit": limit, "members": members, "sets": [], "skips": skips, "listing": listing}
+        self.record = {"started": now_iso(), "limit": limit, "members": members, "sets": [], "skips": skips, "listing": listing,
+                       **({"fill": self.fill} if self.fill else {})}
         self.state.save_cycle(self.record)
         # One `launched` row per member at the moment a cycle took it: the report's READY-to-launch gap
         # (the time a READY waited for someone, or the daemon, to launch a train) reads from it.
@@ -1075,6 +1088,66 @@ class Cycle:
         # gate gated.
         self.finish(first, self.still_in(members))
         return 0, []
+
+    def prechecks_in_flight(self):
+        """#555: the issues `train.fillCmd` names as pre-checks in flight, one per line, the issue number first. A line
+        whose first field is not a number is ignored; a command that fails or hangs names none (logged)."""
+        try:
+            r = subprocess.run(["bash", "-c", self.rc.fill_cmd], cwd=str(self.cfg.repo), capture_output=True, text=True,
+                               timeout=max(30, self.rc.fill_poll))
+        except subprocess.TimeoutExpired:
+            self.log(f"fill command killed after {max(30, self.rc.fill_poll)}s; nothing is waited for: {self.rc.fill_cmd[:120]}")
+            return set()
+        except OSError as e:
+            self.log(f"fill command could not run ({e}); nothing is waited for")
+            return set()
+        if r.returncode != 0:
+            last = (r.stderr.strip().splitlines() or r.stdout.strip().splitlines() or [""])[-1]
+            self.log(f"fill command exited {r.returncode}; nothing is waited for: {last[:200]}")
+            return set()
+        found = set()
+        for line in r.stdout.splitlines():
+            first = (line.split() or [""])[0].lstrip("#")
+            if first.isdigit():
+                found.add(int(first))
+        return found
+
+    def fill_wait(self, launchable, limit):
+        """#555: before the plan, a batch shorter than the limit waits up to `train.fillWaitSeconds` for the pre-checks
+        in flight (`train.fillCmd`) of issues the tick's launchable list does not carry, polling every
+        `train.fillPollSeconds`, so a change minutes from READY rides this train instead of the next. Only a daemon
+        cycle waits (it passes the tick's list); a full list, an unset command or a zero bound waits for nothing.
+        Returns None when it did not wait, else {"for": [issues], "seconds": S, "end": "clear"|"bound"|"stop"}."""
+        rc = self.rc
+        if not rc.fill_cmd or rc.fill_wait <= 0 or launchable is None or len(launchable) >= limit:
+            return None
+        have = {int(x) for x in launchable}
+        stop = self.state.dir / "daemon.stop"
+        t0 = self.clock()
+        waited_for = set()
+        while True:
+            inflight = self.prechecks_in_flight() - have
+            if not inflight:
+                end = "clear"
+                break
+            if not waited_for:
+                self.log(f"fill: {len(have)} launchable of a batch limit of {limit}; waiting up to {rc.fill_wait}s for the "
+                         "pre-check(s) in flight of " + " ".join(f"#{i}" for i in sorted(inflight)))
+            waited_for |= inflight
+            left = rc.fill_wait - (self.clock() - t0)
+            if left <= 0:
+                end = "bound"
+                break
+            if stop.exists():
+                end = "stop"   # the daemon is asked to stop: it gates what it has rather than hold the stop up
+                break
+            self.sleep(min(rc.fill_poll, left))
+        if not waited_for:
+            return None
+        fill = {"for": sorted(waited_for), "seconds": int(self.clock() - t0), "end": end}
+        still = f"; still in flight: {' '.join(f'#{i}' for i in sorted(inflight))}" if end != "clear" else ""
+        self.log(f"fill: waited {fill['seconds']}s for " + " ".join(f"#{i}" for i in fill["for"]) + f" ({end}){still}; planning")
+        return fill
 
     def finish(self, first, members, count=True):
         """The cycle's end after its first gate (or the gate it re-attached to, #559): bisect or attribute a red, log
@@ -1727,7 +1800,8 @@ class Cycle:
         # row with the publish seconds once the close-out is done.
         self.timing("batch", "--batch", batch_id, "--members", member_ids, "--assembly-s", assembly_s, "--gate-s", gate_s,
                     "--verdict", BATCH_VERDICTS[verdict],
-                    *(["--cause", BATCH_CAUSES[verdict]] if verdict in BATCH_CAUSES else []))
+                    *(["--cause", BATCH_CAUSES[verdict]] if verdict in BATCH_CAUSES else []), *self.fill_row)
+        self.fill_row = []   # #555: the wait was before the first set; a re-gate or a bisection's set waited for nothing
         if verdict in ("infra", "abandoned"):
             self.gate_end_event(gate_since, train, gate_s, line)
         if verdict == "green":

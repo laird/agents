@@ -2979,3 +2979,110 @@ def test_a_re_attached_gate_whose_log_is_gone_is_abandoned_and_its_cycle_closed(
     assert fx.gates() == [] and any("the re-attached gate's verdict: abandoned" in m for m in logs)
     assert fx.state_of(issue) == "OPEN" and state.cycle() == {}
     assert sum("--verdict aborted" in r for r in _batch_rows(fx)) == 1
+
+
+# ── #555: a short batch waits, bounded, for the pre-checks in flight before its plan ─────────
+def _fill_fixture(fx, wait=600, poll=30):
+    """fillCmd prints $FX_STATE/inflight (the pre-checks in flight) after a header line the cycle must ignore."""
+    fx.train.update({"fillCmd": f'echo "issue state started"; cat "{fx.state}/inflight" 2>/dev/null; true',
+                     "fillWaitSeconds": wait, "fillPollSeconds": poll})
+    fx.write_config()
+
+
+def _fill_cycle(fx, on_sleep=None):
+    """A cycle whose clock is moved only by its own sleeps; `on_sleep(slept_so_far)` runs after each."""
+    logged, now, slept = [], [1000.0], []
+    cyc = R.Cycle(fx.rc(), log=logged.append)
+    cyc.clock = lambda: now[0]
+
+    def sleep(s):
+        slept.append(s)
+        now[0] += s
+        if on_sleep:
+            on_sleep(slept)
+    cyc.sleep = sleep
+    return cyc, logged, slept
+
+
+def _batch_rows(fx):
+    return [ln for ln in (fx.state / "timings.log").read_text().splitlines() if ln.startswith("batch ")]
+
+
+def test_a_short_batch_waits_for_a_pre_check_in_flight_and_takes_it_once_it_clears(fx):
+    first = fx.member(0)
+    _fill_fixture(fx)
+    (fx.state / "inflight").write_text("4242 running prebank\n")
+    late = []
+
+    def on_sleep(slept):
+        if len(slept) == 2:   # the pre-check passes: its change posts READY and leaves the in-flight list
+            late.append(fx.member(1))
+            (fx.state / "inflight").write_text("")
+    cyc, logged, slept = _fill_cycle(fx, on_sleep)
+    code, _ = cyc.run(launchable=[first])
+    assert code == 0
+    assert slept == [30, 30]
+    assert any("fill: 1 launchable of a batch limit of 8; waiting up to 600s for the pre-check(s) in flight of #4242" in m for m in logged), logged
+    assert any(m == "fill: waited 60s for #4242 (clear); planning" for m in logged), logged
+    assert len(fx.gates()) == 1 and fx.on_master(0) and fx.on_master(1)        # the late change rode this train
+    assert cyc.fill == {"for": [4242], "seconds": 60, "end": "clear"}
+    assert R.State(fx.rc()).plan()["fill"] == cyc.fill
+    rows = _batch_rows(fx)
+    assert "--fill-wait-s 60 --fill-for 4242" in rows[0]
+    assert all("--fill-wait-s" not in r for r in rows[1:])                      # the publish row carries no second wait
+
+
+def test_a_pre_check_that_never_clears_holds_the_batch_only_to_the_bound(fx):
+    first = fx.member(0)
+    _fill_fixture(fx, wait=100, poll=30)
+    (fx.state / "inflight").write_text("4242 running\n#4243 queued\n")
+    cyc, logged, slept = _fill_cycle(fx)
+    code, _ = cyc.run(launchable=[first])
+    assert code == 0 and fx.on_master(0) and len(fx.gates()) == 1
+    assert slept == [30, 30, 30, 10]                                             # the last sleep stops at the bound
+    assert cyc.fill == {"for": [4242, 4243], "seconds": 100, "end": "bound"}
+    assert any(m == "fill: waited 100s for #4242 #4243 (bound); still in flight: #4242 #4243; planning" for m in logged), logged
+    assert "--fill-wait-s 100 --fill-for 4242,4243" in _batch_rows(fx)[0]
+
+
+@pytest.mark.parametrize("case", ["full", "unset", "off", "no-tick-list", "only-launchable", "command-fails"])
+def test_no_fill_wait_when_the_batch_is_full_the_command_is_unset_or_nothing_else_is_in_flight(fx, case):
+    issues = fx.members(2)
+    _fill_fixture(fx)
+    (fx.state / "inflight").write_text("4242 running\n")
+    if case == "unset":
+        fx.train.pop("fillCmd")
+    elif case == "off":
+        fx.train["fillWaitSeconds"] = 0
+    elif case == "only-launchable":
+        (fx.state / "inflight").write_text(f"{issues[0]} running\n")             # in flight, and already launchable
+    elif case == "command-fails":
+        fx.train["fillCmd"] = "echo 4242 running; exit 3"
+    fx.write_config()
+    cyc, logged, slept = _fill_cycle(fx)
+    kw = {} if case == "no-tick-list" else {"launchable": issues}
+    code, _ = cyc.run(**kw, size=2 if case == "full" else None)
+    assert code == 0 and fx.on_master(0) and fx.on_master(1)
+    assert slept == [] and cyc.fill is None
+    assert not any(m.startswith("fill: ") for m in logged), logged
+    assert all("--fill-wait-s" not in r for r in _batch_rows(fx))
+    if case == "command-fails":
+        assert any(m.startswith("fill command exited 3; nothing is waited for") for m in logged), logged
+
+
+def test_a_daemon_stop_ends_the_fill_wait_and_the_cycle_gates_what_it_has(fx):
+    first = fx.member(0)
+    _fill_fixture(fx)
+    (fx.state / "inflight").write_text("4242 running\n")
+    cyc, logged, slept = _fill_cycle(fx, lambda s: (cyc.state.dir / "daemon.stop").write_text("stop\n"))
+    code, _ = cyc.run(launchable=[first])
+    assert code == 0 and fx.on_master(0)
+    assert slept == [30] and cyc.fill["end"] == "stop"
+
+
+def test_the_fill_config_keys_are_read_with_their_defaults(fx):
+    rc = fx.rc()
+    assert (rc.fill_cmd, rc.fill_wait, rc.fill_poll) == ("", 0, 30)
+    _fill_fixture(fx, wait=900, poll=15)
+    rc = fx.rc()
+    assert rc.fill_cmd.startswith("echo ") and (rc.fill_wait, rc.fill_poll) == (900, 15)

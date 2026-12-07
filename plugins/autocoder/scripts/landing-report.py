@@ -598,6 +598,7 @@ def analyze(rows, since, until, bucket="week", ci=None, claims=None, verdicts=No
     stage_load_max = stage_load_peaks(batches)
     asm = [b["assembly_s"] for b in batches if b.get("assembly_s") is not None]
     pub = [b["publish_s"] for b in batches if b.get("publish_s") is not None]
+    fill = [b["fill_wait_s"] for b in batches if b.get("fill_wait_s") is not None]   # #555: only a batch that waited
     red = Counter(b.get("cause") or "unknown" for b in batches if b.get("verdict") in ("red", "aborted", "infra"))
     pushrej = sum(b.get("push_rejected") or 0 for b in batches)
     resyncs = sum(b.get("resyncs") or 0 for b in batches)
@@ -650,7 +651,8 @@ def analyze(rows, since, until, bucket="week", ci=None, claims=None, verdicts=No
                     "ready_to_launch_s": dist(launch)},
         "batches": {"count": len(batches), "size_distribution": {str(k): v for k, v in sorted(sizes.items())},
                     "assembly_s": dist(asm), "publish_s": dist(pub), "stage_s_total": dict(stage_tot),
-                    "stage_load_max": stage_load_max, "resyncs": resyncs, "push_rejected": pushrej, "red_by_cause": dict(red)},
+                    "stage_load_max": stage_load_max,
+                    "fill_wait_s": dist(fill), "fill_wait_s_total": sum(fill) if fill else None, "resyncs": resyncs, "push_rejected": pushrej, "red_by_cause": dict(red)},
         "planning": {"candidates": len(plans), "s_total": sum(r["seconds"] for r in plans) if plans else None,
                      "per_candidate_s": dist([r["seconds"] for r in plans]), "by_verdict": plan_by},
         "buckets": {k: {**v, "returned": len(v["returned"]), "seen": len(v["seen"])} for k, v in sorted(bk.items())},
@@ -1076,6 +1078,16 @@ def batch_load_max(b):
     carries no `stage_load` (written before the column existed, or by a gate that read none)."""
     loads = [x for pair in (b.get("stage_load") or {}).values() for x in (pair or []) if x is not None]
     return max(loads) if loads else None
+
+
+def fill_wait_text(b):
+    """#555: the batches whose cycle waited for pre-checks in flight before its plan, and how long; `none` when no
+    batch row of the window carries a wait (the feature is off, or never waited)."""
+    d = b.get("fill_wait_s") or {"n": 0}
+    if not d["n"]:
+        return "none"
+    return (f"{d['n']} of {b['count']} batches waited, {human(b['fill_wait_s_total'])} in all "
+            f"(p50 {human(d['p50'])}, max {human(d['max'])})")
 
 
 def stage_load_peaks(batches):
@@ -1570,6 +1582,7 @@ def render(a, week=None, batches=False):
             "- Size distribution (members: batches): " + (", ".join(f"{k}: {v}" for k, v in b["size_distribution"].items()) or "n/a"),
             f"- Assembly: " + ("n/a" if not b["assembly_s"]["n"] else f"p50 {human(b['assembly_s']['p50'])}, p90 {human(b['assembly_s']['p90'])}"),
             f"- Publish: " + ("n/a" if not b["publish_s"]["n"] else f"p50 {human(b['publish_s']['p50'])}, p90 {human(b['publish_s']['p90'])}"),
+            "- Fill wait before the plan (pre-checks in flight, #555): " + fill_wait_text(b),
             f"- Re-syncs: {b['resyncs']}; rejected pushes: {b['push_rejected']}",
             "- Red batches by cause: " + (", ".join(f"{k}: {v}" for k, v in sorted(b["red_by_cause"].items())) or "none"),
             "- Re-gates by reason: " + (", ".join(f"{k}: {v['n']} ({human(v['s'])})" for k, v in sorted(a["regates"]["by"].items(), key=lambda kv: -kv[1]["n"])) or "none")]

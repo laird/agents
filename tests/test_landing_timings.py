@@ -88,6 +88,10 @@ def test_writer_rows_and_nulls_not_zeros(tmp_path):
     (["batch", "--batch", "b", "--members", "1", "--stage-load", "build=x:2"], "NAME=START:END"),
     (["batch", "--batch", "b", "--members", "1", "--stage-load", "build=-1:2"], "NAME=START:END"),
     (["batch", "--batch", "b", "--members", "1", "--gate-s", "-3"], "negative"),
+    (["batch", "--batch", "b", "--members", "1", "--fill-wait-s", "30"], "go together"),
+    (["batch", "--batch", "b", "--members", "1", "--fill-for", "4"], "go together"),
+    (["batch", "--batch", "b", "--members", "1", "--fill-wait-s", "-1", "--fill-for", "4"], "negative"),
+    (["batch", "--batch", "b", "--members", "1", "--fill-wait-s", "30", "--fill-for", ","], "names no change"),
     (["plan", "--issue", "1", "--verdict", "maybe", "--seconds", "1"], "invalid choice"),
     (["plan", "--issue", "1", "--verdict", "train", "--seconds", "-1"], "negative"),
 ])
@@ -117,6 +121,25 @@ def test_writer_records_the_host_load_per_stage_only_when_given(tmp_path):
     assert js["batches"]["stage_load_max"] == {"build": {"start": 3.5, "end": 41.2, "n": 1}, "types": {"start": None, "end": 12.0, "n": 1}}
     rows = {r["batch"]: r for r in js["batch_rows"]}
     assert rows["b1"]["load_max"] == 41.2 and rows["b2"]["load_max"] is None
+
+
+def test_writer_records_a_fill_wait_only_when_given_and_the_report_sums_it(tmp_path):
+    """#555: a train cycle that waited for pre-checks in flight before its plan writes the wait on its first batch
+    row; a row without it has no `fill_wait_s` / `fill_for` keys, and the report reads the window's waits."""
+    log = tmp_path / "l.jsonl"
+    assert write(log, "batch", "--batch", "b1", "--members", "7,8", "--gate-s", "600", "--verdict", "green",
+                 "--fill-wait-s", "120", "--fill-for", "8,9").returncode == 0
+    assert write(log, "batch", "--batch", "b2", "--members", "10", "--gate-s", "600", "--verdict", "green").returncode == 0
+    r1, r2 = rows_of(log)
+    assert (r1["fill_wait_s"], r1["fill_for"]) == (120.0, [8, 9])
+    assert "fill_wait_s" not in r2 and "fill_for" not in r2
+    js = json.loads(report("--log", str(log), "--since", "2020-01-01", "--json").stdout)
+    assert js["batches"]["fill_wait_s"]["n"] == 1 and js["batches"]["fill_wait_s_total"] == 120.0
+    out = report("--log", str(log), "--since", "2020-01-01").stdout
+    assert "- Fill wait before the plan (pre-checks in flight, #555): 1 of 2 batches waited, 2.0m in all (p50 2.0m, max 2.0m)" in out, out
+    log2 = tmp_path / "none.jsonl"
+    assert write(log2, "batch", "--batch", "b3", "--members", "1", "--verdict", "green").returncode == 0
+    assert "- Fill wait before the plan (pre-checks in flight, #555): none" in report("--log", str(log2), "--since", "2020-01-01").stdout
 
 
 def test_report_merges_the_load_of_a_gate_row_and_a_train_row_with_one_batch_id(tmp_path):
