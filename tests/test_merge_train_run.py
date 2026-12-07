@@ -1686,6 +1686,138 @@ def test_a_regeneration_every_member_fails_alone_blames_nobody(fx):
     assert [fx.state_of(i) for i in issues] == ["OPEN", "OPEN"]
 
 
+# ── #557: the attribution's cost: halving, one toolchain prepare, timed passes ──────────
+COUNTING_REGEN = 'echo regen >> "$FX_STATE/regens"; '
+
+
+def regens(fx):
+    p = fx.state / "regens"
+    return len(p.read_text().split()) if p.exists() else 0
+
+
+def attribute_directly(fx, n, fail_when, search="halving"):
+    """attribute_regeneration on n members, called as regenerate() calls it after a failed assembly: the scratch
+    already prepared, every member's tip in the repo. `fail_when` is the hook's failing test. Returns (the
+    returned issues, the log lines, the issues, the hook runs)."""
+    issues = fx.members(n)
+    fx.train["attributeSearch"] = search
+    fx.train["hooks"] = {"prepareScratch": 'echo prep >> "$FX_STATE/preps"'}
+    fx.write_config()
+    logs = []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    c = cyc.cfg
+    T.git(c.repo, "fetch", "-q", c.remote)
+    scratch = T.scratch_prepare(c)
+    base = T.git(c.repo, "rev-parse", c.ref, check=True).stdout.strip()
+    members = [{"issue": str(i), "tip": t, "branch": f"feature/m{k}"} for k, (i, t) in enumerate(zip(issues, tips(fx, n)))]
+    hook = COUNTING_REGEN + f"if {fail_when}; then echo 'generator exploded'; exit 3; fi; true"
+    returned = cyc.attribute_regeneration(hook, scratch, base, members)
+    return [m["issue"] for m in returned], logs, [str(i) for i in issues], regens(fx)
+
+
+def test_halving_finds_the_culprit_among_six_in_fewer_regenerations_than_one_per_member(fx):
+    returned, logs, issues, runs = attribute_directly(fx, 6, "[ -f files/m4.txt ]")
+    assert returned == [issues[4]]
+    # first half passes, then #3 alone passes, then #4 alone fails, then the base alone passes: 4, not 6
+    assert runs == 4, logs
+    assert any(f"#{issues[4]} alone fails the regeneration" in ln for ln in logs), logs
+    assert any(ln.startswith("regeneration attribution (halving) took ") and "over 4 regeneration(s) for 6 member(s); returned #" + issues[4] in ln
+               for ln in logs), logs
+
+
+def test_halving_follows_the_first_half_when_it_fails(fx):
+    returned, logs, issues, runs = attribute_directly(fx, 6, "[ -f files/m0.txt ]")
+    assert returned == [issues[0]]
+    assert runs == 3, logs           # #0 #1 #2 together fails, #0 alone fails, the base alone passes
+
+
+def test_every_attribution_pass_logs_its_elapsed_time(fx):
+    _, logs, _, runs = attribute_directly(fx, 6, "[ -f files/m4.txt ]")
+    passes = [ln for ln in logs if re.search(r"(fails|passes) the regeneration \(\d+s\)$", ln)]
+    assert len(passes) == runs == 4, logs
+
+
+def test_the_toolchain_is_prepared_once_per_attribution_not_once_per_member(fx):
+    for search in ("halving", "serial"):
+        (fx.state / "preps").unlink(missing_ok=True)
+        attribute_directly(fx, 6, "[ -f files/m4.txt ]", search=search)
+        assert (fx.state / "preps").read_text().split() == ["prep"], search
+        for i in range(6):                      # the next round makes fresh members
+            sh("git", "push", "-q", "origin", "--delete", f"feature/m{i}", cwd=fx.work)
+
+
+def test_an_interaction_neither_half_reproduces_names_nobody(fx):
+    returned, logs, _, _ = attribute_directly(fx, 6, "[ -f files/m1.txt ] && [ -f files/m4.txt ]")
+    assert returned == []
+    assert any("an interaction between members" in ln for ln in logs), logs
+
+
+def test_a_failure_the_base_reproduces_names_nobody(fx):
+    returned, logs, _, _ = attribute_directly(fx, 4, "true")
+    assert returned == []
+    assert any("the base alone fails the regeneration too" in ln for ln in logs), logs
+
+
+@pytest.mark.parametrize("search", ["halving", "serial"])
+def test_a_member_that_does_not_merge_alone_is_left_out_of_the_search(fx, monkeypatch, search):
+    real = T.merge_into
+    skip = {}
+
+    def merge_into(cfg, scratch, tip, *a, **kw):
+        if tip == skip.get("tip"):
+            return "conflict", "files/m2.txt"
+        return real(cfg, scratch, tip, *a, **kw)
+
+    monkeypatch.setattr(T, "merge_into", merge_into)
+    real_members = Fx.members
+
+    def members(self, n, bad=()):
+        out = real_members(self, n, bad)
+        skip["tip"] = tips(self, n)[2]
+        return out
+
+    monkeypatch.setattr(Fx, "members", members)
+    # m2 would fail the regeneration, but it never merges alone, so it is never this failure's
+    returned, logs, issues, _ = attribute_directly(fx, 6, "[ -f files/m2.txt ] || [ -f files/m5.txt ]", search=search)
+    assert returned == [issues[5]], logs
+    assert any(f"#{issues[2]} does not merge alone" in ln for ln in logs), logs
+
+
+@pytest.mark.parametrize("culprit", [0, 2, 3, 5])
+def test_halving_and_serial_return_the_same_member_for_one_culprit(fx, culprit):
+    found = {}
+    for search in ("halving", "serial"):
+        (fx.state / "regens").unlink(missing_ok=True)
+        returned, _, issues, runs = attribute_directly(fx, 6, f"[ -f files/m{culprit}.txt ]", search=search)
+        found[search] = ([issues.index(i) for i in returned], runs)
+        for i in range(6):
+            sh("git", "push", "-q", "origin", "--delete", f"feature/m{i}", cwd=fx.work)
+    assert found["halving"][0] == found["serial"][0] == [culprit]
+    assert found["serial"][1] == 6 and found["halving"][1] < 6, found
+
+
+def test_the_attribution_search_is_a_setting_and_a_wrong_value_is_refused(fx):
+    assert fx.rc().attribute_search == "halving"
+    fx.train["attributeSearch"] = "Serial"
+    fx.write_config()
+    assert fx.rc().attribute_search == "serial"
+    fx.train["attributeSearch"] = "parallel"
+    fx.write_config()
+    with pytest.raises(ValueError, match="attributeSearch"):
+        fx.rc()
+
+
+def test_a_six_member_train_returns_the_culprit_by_halving_and_lands_the_rest(fx):
+    issues = fx.members(6)
+    fx.train["hooks"] = {"regenerate": COUNTING_REGEN + "if [ -f files/m4.txt ]; then echo 'generator exploded'; exit 3; fi; true"}
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1
+    assert [str(i) for i in cyc.returned_total] == [str(issues[4])]
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 4 + ["OPEN", "CLOSED"]
+    assert regens(fx) == 1 + 4 + 1   # the assembled tree, the attribution's 4, the re-assembly without #4
+
+
 def tips(fx, n):
     return [T.git(fx.work, "rev-parse", f"origin/feature/m{i}").stdout.strip() for i in range(n)]
 

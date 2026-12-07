@@ -314,6 +314,7 @@ class RunConfig:
     swarm: str = "merge-train"     # every tracker write starts with this
     timings_cmd: str = ""          # default: landing-timings.py beside this file, when present
     hooks: dict = field(default_factory=dict)   # preflight, regenerate, attribute, landed (plus slice 1's)
+    attribute_search: str = "halving"   # #557: how a regeneration failure that names nobody is attributed: halving | serial
     gate_log_dir: Path = None
     tick_cmd: str = ""             # a project command the daemon runs on a tick (a queue pass: bot PRs, a lane), never fatal
     tick_cmd_every: int = 900      # seconds between two runs of tick_cmd (a tick is 60 s; a queue pass is minutes)
@@ -323,11 +324,14 @@ class RunConfig:
     fill_poll: int = 30            # #555: seconds between two runs of fill_cmd while waiting
 
 
+ATTRIBUTE_SEARCHES = ("halving", "serial")
+
+
 def load_run_config(repo, config_file=None, env=None) -> RunConfig:
     """Slice 1's Config plus the keys this slice reads from the same `train` object:
     gate, gateIssue, testCmd, batchStart, batchMin, batchMax, maxGates, infraRegates, flakyRegates, infraPattern,
     emptyPattern, reportIssue, swarm, timingsCmd, gateLogDir, tickCmd, tickCmdEverySeconds, tickCmdTimeoutSeconds,
-    fillCmd, fillWaitSeconds, fillPollSeconds, hooks.{preflight, regenerate, attribute, landed}."""
+    fillCmd, fillWaitSeconds, fillPollSeconds, attributeSearch, hooks.{preflight, regenerate, attribute, landed}."""
     env = os.environ if env is None else env
     cfg = T.load_config(repo, config_file, env)
     path = Path(config_file) if config_file else T._main_worktree(cfg.repo) / ".autocoder.json"
@@ -351,6 +355,7 @@ def load_run_config(repo, config_file=None, env=None) -> RunConfig:
         swarm=raw.get("swarm") or "merge-train",
         timings_cmd=env.get("AUTOCODER_TRAIN_TIMINGS_CMD") or raw.get("timingsCmd") or "",
         hooks=dict(raw.get("hooks") or {}),
+        attribute_search=str(raw.get("attributeSearch") or "halving").strip().lower(),
         gate_log_dir=Path(env.get("AUTOCODER_TRAIN_LOG_DIR") or raw.get("gateLogDir") or cfg.state_dir / "logs"),
         tick_cmd=env.get("AUTOCODER_TRAIN_TICK_CMD") or raw.get("tickCmd") or "",
         tick_cmd_every=int(raw.get("tickCmdEverySeconds") if raw.get("tickCmdEverySeconds") is not None else 900),
@@ -359,6 +364,8 @@ def load_run_config(repo, config_file=None, env=None) -> RunConfig:
         fill_wait=max(0, int(raw.get("fillWaitSeconds") or 0)),
         fill_poll=max(1, int(raw.get("fillPollSeconds") or 30)),
     )
+    if rc.attribute_search not in ATTRIBUTE_SEARCHES:
+        raise ValueError(f"train.attributeSearch must be one of {', '.join(ATTRIBUTE_SEARCHES)}, not {rc.attribute_search!r}")
     rc.batch_min = max(1, rc.batch_min)
     rc.batch_max = max(rc.batch_min, rc.batch_max)
     rc.batch_start = min(max(rc.batch_start, rc.batch_min), rc.batch_max)
@@ -1483,29 +1490,114 @@ class Cycle:
         return subprocess.run(["bash", "-c", hook], capture_output=True, text=True, cwd=str(scratch), env=env)
 
     def attribute_regeneration(self, hook, scratch, base, members):
-        """The members whose tree ALONE fails the regeneration: each is merged onto the base by itself (a
-        chain merge under the train switch, in the scratch the failed assembly no longer needs) and the
-        hook is run on that tree. A member that does not merge alone is not this failure's. Every member
-        failing alone names nobody (the regeneration itself is broken, as a path every member touches
-        names nobody in named_members). The rare path (#364): the per-candidate generation the planner
-        used to pay for a `generator-failed` verdict on every plan is gone, so the verdict is found here,
-        once, only when an assembled regeneration fails."""
+        """The members whose tree ALONE fails the regeneration. A member is blamed only once its own tree,
+        merged onto the base by itself (a chain merge under the train switch, in the scratch the failed
+        assembly no longer needs), has been seen to fail the hook. A member that does not merge alone is not
+        this failure's. A failure the base reproduces with no member, or every member reproduces alone, names
+        nobody (the regeneration itself is broken, as a path every member touches names nobody in
+        named_members). The rare path (#364): the per-candidate generation the planner used to pay for a
+        `generator-failed` verdict on every plan is gone, so the verdict is found here, once, only when an
+        assembled regeneration fails.
+
+        #557: the toolchain is prepared once per attribution, not once per pass (the base, so the toolchain,
+        is the same for every pass; each pass only resets the scratch to the base and merges onto it). The
+        search is `attributeSearch`: `halving` (the default) regenerates half the suspects assembled and
+        follows the half that fails, about log2(N) + 2 regenerations for one culprit among N; `serial`
+        regenerates every member alone, N regenerations, and returns every member that fails alone. Every
+        pass logs its elapsed time and the attribution logs its total."""
+        started = time.monotonic()
+        self._attribution_passes = 0
+        T.scratch_prepare(self.cfg, base)
+        ok, why = T.prepare_toolchain(self.cfg, scratch)
+        if not ok:
+            self.log(f"regeneration attribution stopped: the scratch toolchain is not working ({why})")
+            return []
+        search = self.rc.attribute_search
+        failed = []
+        try:
+            if search == "serial":
+                failed = self._attribute_serial(hook, scratch, base, members)
+            else:
+                failed = self._attribute_halving(hook, scratch, base, members)
+        finally:
+            self.log(f"regeneration attribution ({search}) took {time.monotonic() - started:.0f}s over "
+                     f"{self._attribution_passes} regeneration(s) for {len(members)} member(s); returned "
+                     + (" ".join("#" + m["issue"] for m in failed) or "nobody"))
+        return failed
+
+    def _regeneration_pass(self, hook, scratch, base, subset):
+        """One attribution pass: the scratch reset to the base, `subset` merged onto it in plan order (none: the
+        base alone), the hook run. Returns (fails, None), or (None, why) when the subset does not merge."""
+        started = time.monotonic()
+        T.scratch_prepare(self.cfg, base)
+        alone = len(subset) == 1
+        for m in subset:
+            verdict, detail = T.merge_into(self.cfg, scratch, m["tip"], message=f"member #{m['issue']}{' alone' if alone else ''}", phase="attribute")
+            if verdict != "clean":
+                return None, f"#{m['issue']}: {verdict}: {detail[:120]}"
+        r = self._run_regenerate_hook(hook, scratch, base)
+        self._attribution_passes += 1
+        what = (f"#{subset[0]['issue']} alone" if alone else
+                " ".join("#" + m["issue"] for m in subset) + " together" if subset else "the base alone")
+        self.log(f"regeneration attribution: {what} {'fails' if r.returncode else 'passes'} the regeneration "
+                 f"({time.monotonic() - started:.0f}s)")
+        return r.returncode != 0, None
+
+    def _attribute_serial(self, hook, scratch, base, members):
+        """Each member merged onto the base by itself and regenerated; every member that fails alone, unless
+        they all do."""
         failed = []
         for m in members:
-            T.scratch_prepare(self.cfg, base)
-            ok, why = T.prepare_toolchain(self.cfg, scratch)
-            if not ok:
-                self.log(f"regeneration attribution stopped: the scratch toolchain is not working ({why})")
-                return []
-            verdict, detail = T.merge_into(self.cfg, scratch, m["tip"], message=f"member #{m['issue']} alone", phase="attribute")
-            if verdict != "clean":
-                self.log(f"regeneration attribution: #{m['issue']} does not merge alone ({verdict}: {detail[:120]}); not this failure's")
-                continue
-            r = self._run_regenerate_hook(hook, scratch, base)
-            self.log(f"regeneration attribution: #{m['issue']} alone {'fails' if r.returncode else 'passes'} the regeneration")
-            if r.returncode != 0:
+            fails, why = self._regeneration_pass(hook, scratch, base, [m])
+            if fails is None:
+                self.log(f"regeneration attribution: #{m['issue']} does not merge alone ({why.split(': ', 1)[1]}); not this failure's")
+            elif fails:
                 failed.append(m)
         return failed if len(failed) < len(members) else []
+
+    def _attribute_halving(self, hook, scratch, base, members):
+        """One member whose tree fails alone, found by halving. The suspects are the members that merge alone
+        (a merge, no regeneration, each). The assembled set is known to fail; its first half is regenerated
+        assembled: when it fails the search follows it, otherwise the culprit is in the second half or the
+        failure is an interaction, so the search follows the second half without assuming it fails. A single
+        suspect is blamed only when its own tree has been seen to fail; a search that ends on one that passes
+        alone names nobody. A culprit found is then checked against the base alone: a base that fails too is the
+        regeneration's own failure, and nobody is named.
+
+        One culprit per attribution: a second one stays in the set #546 re-gates, whose regeneration then fails
+        again and ends the cycle with them in the queue; the next cycle attributes again. `serial` returns
+        every member that fails alone at the cost of a regeneration per member."""
+        suspects = []
+        for m in members:
+            T.scratch_prepare(self.cfg, base)
+            verdict, detail = T.merge_into(self.cfg, scratch, m["tip"], message=f"member #{m['issue']} alone", phase="attribute")
+            if verdict == "clean":
+                suspects.append(m)
+            else:
+                self.log(f"regeneration attribution: #{m['issue']} does not merge alone ({verdict}: {detail[:120]}); not this failure's")
+        known = len(suspects) == len(members)   # the same set, merged in the same order, as the failed assembly
+        while len(suspects) > 1:
+            half = suspects[:len(suspects) // 2]
+            fails, why = self._regeneration_pass(hook, scratch, base, half)
+            if fails is None:
+                self.log(f"regeneration attribution: {' '.join('#' + m['issue'] for m in half)} do not merge together "
+                         f"(at {why}); searching the other half")
+            if fails:
+                suspects, known = half, True
+            else:
+                suspects, known = suspects[len(suspects) // 2:], False
+        if not suspects:
+            return []
+        if not known:
+            fails, _ = self._regeneration_pass(hook, scratch, base, suspects)
+            if not fails:
+                self.log("regeneration attribution: no member's tree reproduces the failure alone (an interaction between members); naming nobody")
+                return []
+        base_fails, _ = self._regeneration_pass(hook, scratch, base, [])
+        if base_fails:
+            self.log("regeneration attribution: the base alone fails the regeneration too; naming nobody")
+            return []
+        return suspects
 
     def continue_after_regen_return(self, members):
         """#546: the assembled regeneration failed, and the members whose tree fails it ALONE were returned. Every
