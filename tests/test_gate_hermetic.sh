@@ -105,6 +105,10 @@ cd "$TMP/repo" || exit 1
 printf '{"gate": {"hermetic": true}}\n' > .autocoder.json; git add .autocoder.json; git commit -qm "hermetic for retest"
 OUT=$(AUTOCODER_GATE_RETEST_FILES="t_a.test t_b.test" gate_env_run . 'echo "retest=$AUTOCODER_GATE_RETEST_FILES"' 2>/dev/null)
 echo "$OUT" | grep -q '^gate-env: hermetic' && echo "$OUT" | grep -qx 'retest=t_a.test t_b.test' && ok "hermetic: AUTOCODER_GATE_RETEST_FILES crosses" || bad "retest files did not cross the hermetic env"
+# #560: a stage-runner gate's retest selection and the timings file it is read from cross too
+OUT=$(AUTOCODER_GATE_RETEST_STAGES=unit AUTOCODER_GATE_RETEST_PASSED=disk AUTOCODER_STAGE_TIMINGS_FILE=/tmp/t.json \
+  gate_env_run . 'echo "stages=$AUTOCODER_GATE_RETEST_STAGES passed=$AUTOCODER_GATE_RETEST_PASSED timings=$AUTOCODER_STAGE_TIMINGS_FILE"' 2>/dev/null)
+echo "$OUT" | grep -qx 'stages=unit passed=disk timings=/tmp/t.json' && ok "hermetic: the retest's stage lists and the stage timings file cross (#560)" || bad "stage lists / timings file did not cross: $OUT"
 
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"

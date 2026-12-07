@@ -482,13 +482,14 @@ OUT=$(run "$RECORD; $STAGE_RUNNER"); RC=$?
 echo "$OUT" | grep -c "^stage runner: retest of the stage" | grep -qx 1 && ok "(w) only the same-tree retest selects stages (the base run does not)" || bad "(w) selection lines: $OUT"
 
 # ── (x) #560: a stage cancelled when another failed is retested with it ───────────────────
-# on_failure cancel: `unit` fails at once; `journey` has already printed a failure and is cancelled.
-# Its file is in the retest's list, so its stage must be too, or a retest that never ran it reads
-# as FLAKY. Both fail again on the retest: the red reproduces, and the base (no src/app.sh) passes.
-setup; rm -f "$TMP/stage-runs"
+# on_failure cancel: `unit` fails on the first run only (a flake); `journey` has already printed a
+# real failure and is cancelled. Its file is in the retest's list, so its stage must be too: a retest
+# of `unit` alone would pass and read the whole red as FLAKY. `journey` fails again on the retest,
+# so the red reproduces, and the base (no src/app.sh) passes: this change's, exit 2.
+setup; rm -f "$TMP/stage-runs" "$TMP/unit-runs"
 cat > "$TMP/stages.json" <<JSON
 {"version": 1, "stages": [
- {"name": "unit", "cmd": "echo unit >> $TMP/stage-runs; if [ -f src/app.sh ]; then sleep 0.5; echo 'FAIL  tests/app.test.sh > the app'; false; fi"},
+ {"name": "unit", "cmd": "echo unit >> $TMP/stage-runs; echo x >> $TMP/unit-runs; if [ -f src/app.sh ] && [ \$(wc -l < $TMP/unit-runs) -eq 1 ]; then sleep 0.5; echo 'FAIL  tests/app.test.sh > the app'; false; fi"},
  {"name": "journey", "cmd": "echo journey >> $TMP/stage-runs; if [ -f src/app.sh ]; then echo 'FAIL  tests/journey.test.sh > the journey'; sleep 30; false; fi"}]}
 JSON
 OUT=$(run "$RECORD; $STAGE_RUNNER"); RC=$?

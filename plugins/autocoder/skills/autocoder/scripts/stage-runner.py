@@ -91,6 +91,8 @@ tree, and repeating a host check after the first run filled the disk refused a r
 otherwise have reached a verdict. Its block says so, and it counts as passed for the stages after it.
 The stages declared before it are not brought along for it either: they passed before it on that
 run, and running them beside the stages after it would drop the order the barrier gave them.
+(A stage after the barrier that names an earlier one in its own `needs` still brings it, as --only
+does; that earlier stage then runs without the barrier's ordering. Name the barrier instead.)
 A list naming a stage the manifest does not have runs the whole manifest, with a line saying why.
 Both variables are removed from every stage's environment, so a nested run never inherits them.
 """

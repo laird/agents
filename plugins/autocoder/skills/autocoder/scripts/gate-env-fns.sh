@@ -95,7 +95,9 @@ gate_env_run() {
     # The files a red-base re-run is told to re-run (#298) always cross.
     [ -n "${AUTOCODER_GATE_RETEST_FILES:-}" ] && args+=(AUTOCODER_GATE_RETEST_FILES="$AUTOCODER_GATE_RETEST_FILES")
     [ -n "${AUTOCODER_GATE_RETEST_DIR:-}" ] && args+=(AUTOCODER_GATE_RETEST_DIR="$AUTOCODER_GATE_RETEST_DIR")
-    # and the same-tree retest's stage lists (#560), so a stage-runner gate re-runs only the failed stages
+    # and the same-tree retest's stage lists (#560), so a stage-runner gate re-runs only the failed stages;
+    # they come from the run's stage timings, so the file the merge script names for them crosses too
+    [ -n "${AUTOCODER_STAGE_TIMINGS_FILE:-}" ] && args+=(AUTOCODER_STAGE_TIMINGS_FILE="$AUTOCODER_STAGE_TIMINGS_FILE")
     [ -n "${AUTOCODER_GATE_RETEST_STAGES:-}" ] && args+=(AUTOCODER_GATE_RETEST_STAGES="$AUTOCODER_GATE_RETEST_STAGES")
     [ -n "${AUTOCODER_GATE_RETEST_PASSED:-}" ] && args+=(AUTOCODER_GATE_RETEST_PASSED="$AUTOCODER_GATE_RETEST_PASSED")
     args+=(PATH="$path" HOME="$home" XDG_CONFIG_HOME="$home/.config" XDG_DATA_HOME="$home/.local/share"
