@@ -48,7 +48,7 @@ Body.
 EOF
 }
 run_gate() { AUTOCODER_WORK_JSON="$WORK_JSON" bash "$SCRIPT_DIR/fix-loop-gate.sh" 2>/dev/null; echo $?; }
-plan() { cat "$WORK_JSON" 2>/dev/null; }
+plan() { jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null; }
 push_branch() { g push -q origin "HEAD:refs/heads/$1"; }
 drop_branch() { g push -q origin ":refs/heads/$1"; }
 

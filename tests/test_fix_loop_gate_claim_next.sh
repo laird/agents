@@ -57,14 +57,14 @@ run_gate() {
   echo $?
 }
 
-work_plan() { cat "$WORK_JSON" 2>/dev/null; }
+work_plan() { jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null; }
 
 # A copy of the scripts whose backend lets a "sibling" claim SIBLING_STEALS
 # after the gate has snapshotted the queue but before its own claim lands.
 # That is the real race: the gate saw the issue open, then lost the rename.
 RACE_DIR="$TMP/race-scripts"
 mkdir -p "$RACE_DIR"
-cp "$SCRIPT_DIR"/{fix-loop-gate.sh,claim_tiers.py,claim-owner.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$RACE_DIR/"
+cp "$SCRIPT_DIR"/{fix-loop-gate.sh,work-plan.sh,claim_tiers.py,claim-owner.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$RACE_DIR/"
 cp "$SCRIPT_DIR/issues-file.py" "$RACE_DIR/issues-file-real.py"
 cat > "$RACE_DIR/issues-file.py" <<'EOF'
 #!/bin/bash

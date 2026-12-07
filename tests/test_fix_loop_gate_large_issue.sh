@@ -31,7 +31,7 @@ WORK_JSON="$TMP/work.json"
 
 GH_DIR="$TMP/gh-scripts"
 mkdir -p "$GH_DIR"
-cp "$SCRIPT_DIR"/{fix-loop-gate.sh,claim_tiers.py,claim-owner.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
+cp "$SCRIPT_DIR"/{fix-loop-gate.sh,work-plan.sh,claim_tiers.py,claim-owner.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
 cat > "$GH_DIR/issues-gh.sh" <<'EOF'
 #!/bin/bash
 verb="$1"; shift
@@ -118,7 +118,7 @@ if [ "$RC" -ne 0 ]; then
 fi
 assert_eq "large issue: gate exits 0" "0" "$RC"
 assert_eq "large issue: work plan names #1" \
-  '{"phase":"fix","issue":1,"priority":"P1"}' "$(cat "$WORK_JSON" 2>/dev/null)"
+  '{"phase":"fix","issue":1,"priority":"P1"}' "$(jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null)"
 assert_eq "large issue: #1 labelled working" "yes" "$(has_working 1)"
 if grep -q "Argument list too long" "$ERR"; then
   echo "FAIL: large issue: race check still hit argument list too long"

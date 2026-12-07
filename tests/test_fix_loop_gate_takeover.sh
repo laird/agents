@@ -42,7 +42,7 @@ WORK_JSON="$TMP/work.json"
 # shared `working` label.
 GH_DIR="$TMP/gh-scripts"
 mkdir -p "$GH_DIR"
-cp "$SCRIPT_DIR"/{fix-loop-gate.sh,claim_tiers.py,claim-owner.sh,claim-takeover-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
+cp "$SCRIPT_DIR"/{fix-loop-gate.sh,work-plan.sh,claim_tiers.py,claim-owner.sh,claim-takeover-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
 cat > "$GH_DIR/issues-gh.sh" <<'EOF'
 #!/bin/bash
 verb="$1"; shift
@@ -136,7 +136,7 @@ run_gate() {
   echo $?
 }
 
-work_plan() { cat "$WORK_JSON" 2>/dev/null; }
+work_plan() { jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null; }
 
 
 HOST=$(hostname)

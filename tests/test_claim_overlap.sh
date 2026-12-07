@@ -135,7 +135,7 @@ $4
 EOF
 }
 run_gate() { AUTOCODER_WORK_JSON="$WORK_JSON" bash "$SCRIPT_DIR/fix-loop-gate.sh" 2>"$TMP/gate.err"; echo $?; }
-plan() { cat "$WORK_JSON" 2>/dev/null; }
+plan() { jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null; }
 fix_plan() { printf '{"phase":"fix","issue":%s,"priority":"%s"}' "$1" "$2"; }
 
 # In flight: #9 holds src/web/server.rs. #1 (P0) touches src/web/, #2 (P1) docs/.

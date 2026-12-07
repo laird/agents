@@ -39,7 +39,7 @@ WORK_JSON="$TMP/work.json"
 # shared `working` label.
 GH_DIR="$TMP/gh-scripts"
 mkdir -p "$GH_DIR"
-cp "$SCRIPT_DIR"/{fix-loop-gate.sh,claim_tiers.py,claim-owner.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
+cp "$SCRIPT_DIR"/{fix-loop-gate.sh,work-plan.sh,claim_tiers.py,claim-owner.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
 cat > "$GH_DIR/issues-gh.sh" <<'EOF'
 #!/bin/bash
 verb="$1"; shift
@@ -133,7 +133,7 @@ run_gate() {
   echo $?
 }
 
-work_plan() { cat "$WORK_JSON" 2>/dev/null; }
+work_plan() { jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null; }
 
 # ── 1. Uncontested: claim kept, work plan written, one claim comment ──────
 reset_issues
@@ -205,8 +205,8 @@ PY
 }
 set_unlabelled
 AUTOCODER_WORKER_ID=b AUTOCODER_WORK_JSON="$TMP/b.json" bash "$GH_DIR/fix-loop-gate.sh" 2>/dev/null
-assert_eq "two workers: A keeps #1" '{"phase":"fix","issue":1,"priority":"P1"}' "$(cat "$TMP/a.json")"
-assert_eq "two workers: B moves to #2" '{"phase":"fix","issue":2,"priority":"P1"}' "$(cat "$TMP/b.json")"
+assert_eq "two workers: A keeps #1" '{"phase":"fix","issue":1,"priority":"P1"}' "$(jq -c "del(.worktree)" "$TMP/a.json")"
+assert_eq "two workers: B moves to #2" '{"phase":"fix","issue":2,"priority":"P1"}' "$(jq -c "del(.worktree)" "$TMP/b.json")"
 
 # ── 5. New-format markers (#202) compete like old ones ────────────────────
 reset_issues

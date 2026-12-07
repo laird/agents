@@ -38,7 +38,7 @@ BAD_JSON="$TMP/no-such-dir/work.json"
 # removes the working label before the first `get`, as a rival's release would.
 GH_DIR="$TMP/gh-scripts"
 mkdir -p "$GH_DIR"
-cp "$SCRIPT_DIR"/{fix-loop-gate.sh,claim_tiers.py,claim-owner.sh,worker-state-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
+cp "$SCRIPT_DIR"/{fix-loop-gate.sh,work-plan.sh,claim_tiers.py,claim-owner.sh,worker-state-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
 cat > "$GH_DIR/issues-gh.sh" <<'EOF'
 #!/bin/bash
 verb="$1"; shift
@@ -155,7 +155,7 @@ assert_eq "error after claim: no worker-state record left" "no" \
 # The released issue is claimable again on the next tick.
 RC=$(run_gate "$WORK_JSON")
 assert_eq "after release: next tick claims it" '{"phase":"fix","issue":1,"priority":"P1"}' \
-  "$(cat "$WORK_JSON" 2>/dev/null)"
+  "$(jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null)"
 
 # ── 2. A lost race leaves the winner's label in place ─────────────────────
 # #1 is lost to an earlier rival; the gate moves to #2 and then fails.
@@ -225,7 +225,7 @@ seed_comment 1 "🔒 claim rival $(( $(now_ms) - 1000 ))"
 seed_comment 1 "🔓 **Releasing claim**"
 RC=$(FAKE_GET_UNLABEL_ONCE="$TMP/unlabelled" run_gate "$WORK_JSON")
 assert_eq "rival released mid-race: we win #1" '{"phase":"fix","issue":1,"priority":"P1"}' \
-  "$(cat "$WORK_JSON" 2>/dev/null)"
+  "$(jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null)"
 assert_eq "rival released mid-race: label re-asserted" "yes" "$(has_working 1)"
 
 # ── 7. File backend: an error after the atomic claim moves it back ────────

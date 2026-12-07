@@ -53,7 +53,7 @@ run_gate() {
   echo $?
 }
 
-work_plan() { cat "$WORK_JSON" 2>/dev/null; }
+work_plan() { jq -c "del(.worktree)" "$WORK_JSON" 2>/dev/null; }
 ready_count() { sed -n 's/.*ready (train): \([0-9]*\).*/\1/p' "$GATE_ERR"; }
 still_open() { [ -f "$ISSUE_DIR_PATH/open/$(printf '%03d' "$1").md" ] && echo yes || echo no; }
 
