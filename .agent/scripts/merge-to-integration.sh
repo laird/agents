@@ -52,7 +52,10 @@
 #     project names its diff-to-test selection:
 #       AUTOCODER_GATE_SELECT_CMD  run in the re-synced worktree; reads the incoming code
 #         paths on stdin (documents left out), prints the tests to run one per line, and
-#         exits non-zero when any path has no rule. Those tests run through the gate command
+#         exits non-zero when any path has no rule. It also gets the delta's tips (#554):
+#         AUTOCODER_RESYNC_OLD, the integration tip the gated tree was based on, and
+#         AUTOCODER_RESYNC_NEW, the tip the worktree was just rebased onto; the stdin paths
+#         are the code paths of `git diff OLD NEW`. Those tests run through the gate command
 #         as AUTOCODER_GATE_RETEST_FILES (the #298 contract), and a pass is recorded as basis
 #         `scoped`, which closes the issue like `tested`. The FULL gate runs instead whenever
 #         the selection cannot vouch for every incoming file: the variable unset, a global
@@ -1888,7 +1891,10 @@ _scoped_regate_tests() {
   [ "${#code[@]}" -gt 0 ] \
     || { echo "the incoming files are documents only, one of them a file this change touched"; return 1; }
   errf=$(mktemp "${TMP_ROOT:-/tmp}/autocoder-select.XXXXXX") || { echo "could not make a temp file"; return 1; }
-  sel=$(cd "$WORKTREE_DIR" && printf '%s\n' "${code[@]}" | bash -c "$AUTOCODER_GATE_SELECT_CMD" 2>"$errf"); rc=$?
+  # The delta's two tips go with the paths (#554): a selector reads `git diff OLD NEW` itself instead of
+  # rediscovering them from ORIG_HEAD, and can refuse when its stdin and OLD..NEW disagree.
+  sel=$(cd "$WORKTREE_DIR" && printf '%s\n' "${code[@]}" \
+    | AUTOCODER_RESYNC_OLD="$old" AUTOCODER_RESYNC_NEW="$new" bash -c "$AUTOCODER_GATE_SELECT_CMD" 2>"$errf"); rc=$?
   why=$(grep -m1 . "$errf"); rm -f "$errf"
   if [ "$rc" -ne 0 ]; then
     echo "the selection maps no tests for an incoming file (exit ${rc}${why:+: $why})"

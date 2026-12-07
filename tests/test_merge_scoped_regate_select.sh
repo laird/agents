@@ -35,6 +35,7 @@ unset AUTOCODER_MERGE_ON_RED_BASE AUTOCODER_GATE_GLOBAL_PATHS AUTOCODER_SCOPED_R
 # A project selection: src/<x> -> tests/test_<x>; anything else has no rule. It records the
 # paths it was given, so a test can see that documents were left out.
 cat > "$TMP/select.sh" <<SEL
+echo "\${AUTOCODER_RESYNC_OLD:-} \${AUTOCODER_RESYNC_NEW:-}" >> "$TMP/selected-tips"
 while IFS= read -r f; do
   echo "\$f" >> "$TMP/selected-input"
   case "\$f" in
@@ -48,7 +49,7 @@ SELECT="bash $TMP/select.sh"
 # Origin with master-green (scoped mode on); worker on feature/code, which edits src/lib.sh
 # line 1; a sibling clone on master.
 setup() {
-  rm -rf "$TMP/origin.git" "$TMP/worker" "$TMP/sibling" "$TMP/gate-cache" "$TMP/gate-runs" "$TMP/issues" "$TMP/selected-input" "$TMP"/sib-action-*.sh
+  rm -rf "$TMP/origin.git" "$TMP/worker" "$TMP/sibling" "$TMP/gate-cache" "$TMP/gate-runs" "$TMP/issues" "$TMP/selected-input" "$TMP/selected-tips" "$TMP"/sib-action-*.sh
   mkdir -p "$TMP/issues/open" "$TMP/issues/working" "$TMP/issues/blocked" "$TMP/issues/closed"
   printf -- '---\nnumber: %s\ntitle: Scoped selection\npriority: P2\nlabels: [bug]\nstatus: open\n---\nBody.\n' "$ISSUE" > "$TMP/issues/open/${ISSUE}.md"
   git init --bare -q "$TMP/origin.git"
@@ -102,6 +103,11 @@ echo "$OUT" | grep -q "re-gated on the tests its incoming files reach (tests/tes
 echo "$OUT" | grep -q "verified: tests passed on the published tree" && bad "(1) a scoped pass was called fully verified" || ok "(1) never claims a full verification"
 [ "$(run_line 2 | cut -d' ' -f1)" = "$(git --git-dir="$TMP/origin.git" rev-parse 'master^{tree}')" ] && ok "(1) published tree is the scoped-gated tree" || bad "(1) published tree is not the re-gated one"
 issue_closed && ok "(1) basis scoped closes the issue" || bad "(1) issue not closed: $(ls "$TMP"/issues/*/)"
+# #554: the selection is told the delta's tips; OLD..NEW is the sibling's landing it was given.
+read -r TIP_OLD TIP_NEW < "$TMP/selected-tips"
+[ "$TIP_OLD" = "$(git -C "$TMP/worker" rev-parse feature/code~1)" ] && ok "(1) AUTOCODER_RESYNC_OLD is the tip the gated tree was based on" || bad "(1) OLD=$TIP_OLD"
+[ "$(git -C "$TMP/worker" diff --name-only "$TIP_OLD" "$TIP_NEW" | paste -sd' ' -)" = "README.md src/lib.sh" ] \
+  && ok "(1) AUTOCODER_RESYNC_NEW is the re-synced tip: OLD..NEW holds exactly the incoming files" || bad "(1) OLD..NEW: $(git -C "$TMP/worker" diff --name-only "$TIP_OLD" "$TIP_NEW" 2>&1)"
 
 # ── (2) an incoming file with no rule: full gate, and why ──────────────────
 setup
