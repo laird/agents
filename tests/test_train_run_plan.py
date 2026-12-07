@@ -697,8 +697,6 @@ def test_a_dead_process_reconcile_never_proves_a_member_with_siblings(fx, monkey
     R.Cycle(fx.rc(), log=lambda m: None).reconcile()
     assert calls and all(s == [] for s in calls)
 
-# ── the daemon: the train launches itself ───────────────────────────────────────────────
-
 # ── a plan never drops a labelled item silently (every item has a row, the tick's list is compared, a ledger event) ──
 def short_read_for(real, issue):
     """A tracker whose `issue_get` of <issue> comes back short: exit 0 and no comment, the shape a read under transport
