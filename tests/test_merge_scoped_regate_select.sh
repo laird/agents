@@ -106,6 +106,7 @@ issue_closed && ok "(1) basis scoped closes the issue" || bad "(1) issue not clo
 # #554: the selection is told the delta's tips; OLD..NEW is the sibling's landing it was given.
 read -r TIP_OLD TIP_NEW < "$TMP/selected-tips"
 [ "$TIP_OLD" = "$(git -C "$TMP/worker" rev-parse feature/code~1)" ] && ok "(1) AUTOCODER_RESYNC_OLD is the tip the gated tree was based on" || bad "(1) OLD=$TIP_OLD"
+[ "$TIP_NEW" = "$(git -C "$TMP/sibling" rev-parse HEAD)" ] && ok "(1) AUTOCODER_RESYNC_NEW is the sibling's landed tip the worktree was rebased onto" || bad "(1) NEW=$TIP_NEW"
 [ "$(git -C "$TMP/worker" diff --name-only "$TIP_OLD" "$TIP_NEW" | paste -sd' ' -)" = "README.md src/lib.sh" ] \
   && ok "(1) AUTOCODER_RESYNC_NEW is the re-synced tip: OLD..NEW holds exactly the incoming files" || bad "(1) OLD..NEW: $(git -C "$TMP/worker" diff --name-only "$TIP_OLD" "$TIP_NEW" 2>&1)"
 
