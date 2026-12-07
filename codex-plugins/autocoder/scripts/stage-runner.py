@@ -11,6 +11,7 @@ project's doctrine file becomes one invocation of this script.
     stage-runner.py --manifest gate-stages.json [--timings out.json] [--serial]
                     [--concurrency N] [--only a,b] [--list | --list-commands]
     stage-runner.py --stage-args out.json      # prints `--stage name=seconds ...` for landing_batch
+    stage-runner.py --stage-status out.json    # prints `name<TAB>status` per stage of a --timings file
 
 Exit status: 0 every stage passed (and the tree guard held); 1 a stage failed, or the guard broke;
 2 the manifest or the command line is wrong (nothing ran).
@@ -79,6 +80,17 @@ HOST LOAD. Every stage records the host's 1-minute load average when it starts a
 seam, default /proc/loadavg), and `--stage-args` prints `--stage-load name=start:end` words beside the
 `--stage name=seconds` words, which landing-timings.py records on the batch row. A slow stage under a
 load far above the core count is the host, not the code; the columns keep the two apart.
+
+RETEST OF FAILED STAGES (#560). merge-to-integration.sh re-runs a red tree's failed files once on the
+same tree, through the whole gate command. When it also exports AUTOCODER_GATE_RETEST_STAGES (the
+stages that failed on the first run, comma-separated) and AUTOCODER_GATE_RETEST_PASSED (the ones that
+passed), a run with no --only or --group whose --cwd is AUTOCODER_GATE_RETEST_DIR (when that is set)
+runs only the failed stages and their prerequisites, as --only would. A barrier (exclusive) stage
+among those prerequisites that passed on the first run is not run again: it already held on this
+tree, and repeating a host check after the first run filled the disk refused a retest that would
+otherwise have reached a verdict. Its block says so, and it counts as passed for the stages after it.
+A list naming a stage the manifest does not have runs the whole manifest, with a line saying why.
+Both variables are removed from every stage's environment, so a nested run never inherits them.
 """
 
 from __future__ import annotations
@@ -203,6 +215,7 @@ class Stage:
         self.load_end: float | None = None
         self.waited_path: Path | None = None   # host-exclusive: the seconds waited for the lock, written when it is taken
         self.lock_wait_s: float | None = None
+        self.earlier = False   # a barrier that passed on the first run of this tree (#560): counted as passed, not run
 
 
 def _int(raw: dict, key: str, default: int, name: str, lo: int) -> int:
@@ -389,6 +402,9 @@ class Runner:
 
     def print_block(self, s: Stage) -> None:
         secs = f"{(s.ended or 0) - (s.started or 0):.0f} s" if s.started else "-"
+        if s.status == "pass" and s.earlier:
+            self.say(f"── stage {s.name}: PASS on the first run of this tree, not repeated")
+            return
         if s.status == "pass":
             self.say(f"── stage {s.name}: PASS in {secs}")
         elif s.status == "fail":
@@ -409,6 +425,8 @@ class Runner:
         env = dict(os.environ)
         for k, v in (self.m.get("env") or {}).items():
             env[k] = v.replace("{run_dir}", str(self.run_dir))
+        for k in RETEST_STAGE_VARS:   # a nested run (a group's inner runner, a test of the gate) never selects
+            env.pop(k, None)
         env["AUTOCODER_STAGE_NAME"] = s.name
         env["AUTOCODER_STAGE_MEMORY_MIB"] = str(s.memory_mib)
         env["AUTOCODER_STAGE_RUN_DIR"] = str(self.run_dir)
@@ -534,7 +552,7 @@ class Runner:
 
     def run(self) -> int:
         running: list[Stage] = []
-        last_exclusive = max((s.index for s in self.stages if s.exclusive), default=-1)
+        last_exclusive = max((s.index for s in self.stages if s.exclusive and not s.earlier), default=-1)
         guard_armed = False
         if self.m.get("tree_guard") and last_exclusive == -1:
             self.guard_before, guard_armed = tree_signature(self.cwd), True
@@ -630,7 +648,8 @@ class Runner:
                 wait = f"  waited {s.lock_wait_s:.0f} s for the host lock" if s.lock_wait_s else ""
                 self.say(f"  {s.name:<{width}}  {secs:7.0f} s  +{s.started - self.t0:5.0f} s  {s.status.upper()}{mem}{load}{wait}")
             else:
-                self.say(f"  {s.name:<{width}}  {'-':>7}    {'':>7}  {s.status.upper()}")
+                earlier = "  (first run of this tree)" if s.earlier else ""
+                self.say(f"  {s.name:<{width}}  {'-':>7}    {'':>7}  {s.status.upper()}{earlier}")
         serial = sum((s.ended or 0) - s.started for s in ran if s.ended and s.started)
         self.say(f"  wall {wall:.0f} s; stages summed {serial:.0f} s; overlap saved {max(serial - wall, 0):.0f} s "
                  f"(concurrency {self.conc})")
@@ -663,6 +682,37 @@ def select(stages: list[Stage], only: str | None, manifest_name: str) -> list[St
     return [s for s in stages if s.name in keep]
 
 
+RETEST_STAGE_VARS = ("AUTOCODER_GATE_RETEST_STAGES", "AUTOCODER_GATE_RETEST_PASSED")
+
+
+def _names(value: str | None) -> list[str]:
+    return [n for n in (value or "").replace(" ", ",").split(",") if n]
+
+
+def retest_selection(stages: list[Stage], cwd: str, manifest_name: str) -> tuple[str | None, set[str], str]:
+    """The retest of a red tree's failed stages (#560): (the --only list, the barriers that passed on the first
+    run, the line to print), or (None, empty, line) when this run is not that retest or cannot select it."""
+    want = _names(os.environ.get("AUTOCODER_GATE_RETEST_STAGES"))
+    if not want:
+        return None, set(), ""
+    where = os.environ.get("AUTOCODER_GATE_RETEST_DIR")
+    if where and os.path.realpath(where) != os.path.realpath(cwd):
+        return None, set(), ""   # the list is for another worktree (#530): this run is not the retest
+    known = {s.name for s in stages}
+    missing = [n for n in want if n not in known]
+    if missing:
+        return None, set(), (f"stage runner: the retest names stage(s) {', '.join(missing)} that {manifest_name} "
+                             f"does not have; running every stage")
+    keep = {s.name for s in select(stages, ",".join(want), manifest_name)}
+    passed = set(_names(os.environ.get("AUTOCODER_GATE_RETEST_PASSED")))
+    earlier = {s.name for s in stages if s.name in keep and s.exclusive and s.name in passed and s.name not in want}
+    line = f"stage runner: retest of the stage(s) that failed on the first run of this tree: {', '.join(want)}"
+    if earlier:
+        line += (f"; barrier stage(s) {', '.join(n for n in (s.name for s in stages) if n in earlier)} "
+                 f"passed on that run and are not repeated")
+    return ",".join(want), earlier, line
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run a project's gate stages from a manifest, in parallel where declared.")
     ap.add_argument("--manifest")
@@ -677,7 +727,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--list", action="store_true", help="print the schedule and exit")
     ap.add_argument("--list-commands", action="store_true", help="print every command the manifest runs, one per line")
     ap.add_argument("--stage-args", metavar="RESULTS", help="print `--stage name=seconds` words from a --timings file")
+    ap.add_argument("--stage-status", metavar="RESULTS", help="print `name<TAB>status` per stage from a --timings file")
     args = ap.parse_args(argv)
+
+    if args.stage_status:
+        data = json.loads(Path(args.stage_status).read_text())
+        for n, v in data["stages"].items():
+            print(f"{n}\t{v.get('status')}")
+        return 0
 
     if args.stage_args:
         data = json.loads(Path(args.stage_args).read_text())
@@ -700,7 +757,14 @@ def main(argv: list[str] | None = None) -> int:
             if grp is None:
                 raise ManifestError(f"--group {args.group!r} is not a group in {args.manifest}")
             stages, label = grp.children, f"stage runner [{grp.name}]"
-        stages = select(stages, args.only, args.manifest)
+        only, earlier, retest_line = args.only, set(), ""
+        if not args.only and not args.group and not (args.list or args.list_commands):
+            retest_only, earlier, retest_line = retest_selection(stages, args.cwd, args.manifest)
+            only = retest_only or only
+        stages = select(stages, only, args.manifest)
+        for s in stages:
+            if s.name in earlier:
+                s.status, s.earlier = "pass", True
         conc, budget = resolve_limits(manifest, args)
     except ManifestError as e:
         print(f"stage runner: {e}", file=sys.stderr)
@@ -720,6 +784,8 @@ def main(argv: list[str] | None = None) -> int:
     run_dir = Path(args.run_dir) if args.run_dir else Path(tempfile.mkdtemp(prefix="stage-runner."))
     run_dir.mkdir(parents=True, exist_ok=True)
     runner = Runner(manifest, stages, conc, budget, args.cwd, run_dir, label=label)
+    if retest_line:
+        runner.say(retest_line)
     interrupted = {"sig": None}
 
     def on_signal(signum, _frame):

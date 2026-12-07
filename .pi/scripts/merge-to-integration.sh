@@ -90,6 +90,13 @@
 #     same-tree retest or the base run is set aside (#543), so the integrated tree's own red
 #     stands as an ordinary red (exit 2) instead of an INFRASTRUCTURE verdict that re-offered
 #     every member. AUTOCODER_GATE_RETEST_BANNER sets that line's regex, empty turns it off.
+#     The same-tree retest of a gate built on the plugin's stage runner (#560) also gets
+#     AUTOCODER_GATE_RETEST_STAGES and AUTOCODER_GATE_RETEST_PASSED, the stages that failed and
+#     passed on the first run (from its AUTOCODER_STAGE_TIMINGS_FILE): the runner re-runs only
+#     the failed stages and their prerequisites, and does not repeat a barrier stage (a disk
+#     check) that already passed on this tree. A host refusal of the retest or of the base run
+#     still exits 3, and its INFRASTRUCTURE line names the files the first run failed in, so
+#     that red is reported as unconfirmed instead of dropped.
 #     Two things are required before that comparison counts:
 #       * neither run was an INFRASTRUCTURE refusal. A gate that stopped because the host
 #         could not run it (a disk-space stage over its threshold, ENOSPC, a tool that is
@@ -518,10 +525,16 @@ _stage_timings_begin() {
   fi
   rm -f "$AUTOCODER_STAGE_TIMINGS_FILE" 2>/dev/null || true
 }
+# Also sets RUN_STAGE_FAILED / RUN_STAGE_PASSED, the stages that failed / passed (comma-separated), which
+# the same-tree retest of a red tree hands back to the stage runner (#560).
 _stage_timings_end() {  # sets RUN_STAGE_ARGS from the run's timings file; nothing when none was written
-  RUN_STAGE_ARGS=""
+  RUN_STAGE_ARGS="" RUN_STAGE_FAILED="" RUN_STAGE_PASSED=""
   [ -s "${AUTOCODER_STAGE_TIMINGS_FILE:-}" ] || return 0
   RUN_STAGE_ARGS=$(python3 "${_MTI_DIR}/stage-runner.py" --stage-args "$AUTOCODER_STAGE_TIMINGS_FILE" 2>/dev/null || true)
+  local status
+  status=$(python3 "${_MTI_DIR}/stage-runner.py" --stage-status "$AUTOCODER_STAGE_TIMINGS_FILE" 2>/dev/null || true)
+  RUN_STAGE_FAILED=$(awk -F'\t' '$2 == "fail" { print $1 }' <<<"$status" | paste -sd, -)
+  RUN_STAGE_PASSED=$(awk -F'\t' '$2 == "pass" { print $1 }' <<<"$status" | paste -sd, -)
   [ -n "${_STAGE_TIMINGS_CALLER:-}" ] || rm -f "$AUTOCODER_STAGE_TIMINGS_FILE" 2>/dev/null || true
 }
 _STAGE_TIMINGS_CALLER="${AUTOCODER_STAGE_TIMINGS_FILE:-}"   # a caller's own file is read, never removed
@@ -1419,15 +1432,24 @@ SCOPED_DOCS_TREE=""      # the tree a documents-only re-sync made of the scoped-
 # it). That is no verdict about master or this change: forget any fail the cache just
 # recorded for those trees, say why in the shape a train's classifier reads
 # (`::error::<stage>: INFRASTRUCTURE -- ...`), and stop before anything is pushed.
+# <failed>, when given, is the files the integrated tree's first run failed in (#560): a refusal of a later run
+# (the same-tree retest, the base) leaves that red neither confirmed nor cleared, and says so instead of
+# dropping it.
 _refuse_infrastructure() {
-  local where="$1" started="$2" left="$3" line="$4"
-  echo "::error::merge-to-integration: INFRASTRUCTURE -- the gate did not reach a verdict on ${where}: ${line}"
+  local where="$1" started="$2" left="$3" line="$4" failed="${5:-}" first="" first_reason=""
+  if [ -n "$failed" ]; then
+    failed=$(printf '%s\n' $failed | paste -sd' ' -)
+    first=" (the integrated tree's first run failed in ${failed})"
+    first_reason=" The integrated tree's first run failed in \`$(printf '%s\n' $failed | _join_lines)\`; that red was neither confirmed nor cleared."
+  fi
+  echo "::error::merge-to-integration: INFRASTRUCTURE -- the gate did not reach a verdict on ${where}${first}: ${line}"
+  [ -z "$failed" ] || echo "   The integrated tree's first run failed in ${failed}: that red is neither confirmed nor cleared by this run, so it is reported, not dropped."
   echo "   That is a host condition, not a test failure, so nothing is known about origin/${INTEGRATION_BRANCH} or this change. NOT pushing."
   echo "   Branch '${FEATURE}' is untouched; relaunch the merge once the host is fixed."
   gate_cache_forget "$started" "$TEST_CMD"
   [ "$left" = "$started" ] || gate_cache_forget "$left" "$TEST_CMD"
   LANDING_CAUSE=infra   # the ledger's cause, as a train records the same verdict
-  _fail 3 "INFRASTRUCTURE: the gate did not reach a verdict on ${where} (${line}). A host condition, not a test failure: nothing about this change is in doubt and nothing landed. Relaunch the merge once the host is fixed; branch \`${FEATURE}\` is intact"
+  _fail 3 "INFRASTRUCTURE: the gate did not reach a verdict on ${where} (${line}).${first_reason} A host condition, not a test failure: nothing about this change is in doubt and nothing landed. Relaunch the merge once the host is fixed; branch \`${FEATURE}\` is intact"
 }
 
 # The retest list (#298) and the directory it is for (#530). A gate command honours the list
@@ -1436,7 +1458,7 @@ _refuse_infrastructure() {
 # nested run to its explicit-list mode, so the retest would fail for a reason the first run
 # never had and the change would be blamed for it.
 _retest_set() { export AUTOCODER_GATE_RETEST_FILES="$1" AUTOCODER_GATE_RETEST_DIR="$2"; }
-_retest_clear() { unset AUTOCODER_GATE_RETEST_FILES AUTOCODER_GATE_RETEST_DIR; }
+_retest_clear() { unset AUTOCODER_GATE_RETEST_FILES AUTOCODER_GATE_RETEST_DIR AUTOCODER_GATE_RETEST_STAGES AUTOCODER_GATE_RETEST_PASSED; }
 
 # A run under the retest list whose output names the list on more than one line (#530): the
 # gate command's own banner once, and again where a nested gate run (a test of the gate
@@ -1561,6 +1583,7 @@ _gate_integrated_tree() {
 
   _landing_gate_done $((SECONDS - _g0))
   _stage_timings_end; STAGE_ARGS="$RUN_STAGE_ARGS"
+  local first_failed_stages="$RUN_STAGE_FAILED" first_passed_stages="$RUN_STAGE_PASSED"
   if [ -n "$scope" ]; then
     # A scoped run judges nothing on its own: the full gate decides what the failure means
     # (this change, a red base, a flake, the host), as it would have without the scope.
@@ -1631,6 +1654,12 @@ _gate_integrated_tree() {
     echo "❌ Tests fail on the integrated tree ${tree:0:8} (${#integrated_failures[@]} named failure(s))."
     echo "   Re-running the files that failed on the same tree first: AUTOCODER_GATE_RETEST_FILES=\"${retest_files}\" (a pass means the failure did not reproduce: flaky, nobody's)"
     _retest_set "$retest_files" "$WORKTREE_DIR"
+    if [ -n "$first_failed_stages" ]; then
+      # A stage-runner gate (#560) re-runs only the stages that failed and their prerequisites, and does not
+      # repeat a barrier stage (a disk check) that passed on the first run of this same tree.
+      export AUTOCODER_GATE_RETEST_STAGES="$first_failed_stages" AUTOCODER_GATE_RETEST_PASSED="$first_passed_stages"
+      echo "   The stage runner re-runs only the stage(s) that failed: ${first_failed_stages} (prerequisites come with them; a barrier stage that passed on the first run is not repeated)"
+    fi
     flaky_at=$(_gate_log_size)
     _g0=$SECONDS GATE_INFLIGHT_T0=$SECONDS
     _stage_timings_begin
@@ -1641,7 +1670,7 @@ _gate_integrated_tree() {
     _retest_clear
     # A host condition decides first, as before: a leaked run that also hit the host is the host's.
     if [ "$retest_passed" -eq 0 ] && infra=$(_gate_infra_line "$flaky_at"); then
-      _refuse_infrastructure "the second run of the integrated tree ${tree:0:8}" "$tree" "$tree" "$infra"
+      _refuse_infrastructure "the second run of the integrated tree ${tree:0:8}" "$tree" "$tree" "$infra" "$retest_files"
     fi
     if retest_leak=$(_gate_retest_leak "$flaky_at"); then
       # A pass under a leak is no evidence of a flake, and a fail under one is no confirmation:
@@ -1693,7 +1722,7 @@ _gate_integrated_tree() {
     _retest_clear
     # A host condition on the base run is the host's, not this change's: refused as before.
     if [ "$_base_green" -eq 0 ] && infra=$(_gate_infra_line "$base_at"); then
-      _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra"
+      _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra" "$retest_files"
     fi
     _retest_leak_no_verdict "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$leak" "$retest_files"
     echo "❌ Tests fail on the integrated tree ${tree:0:8}, and origin/${INTEGRATION_BRANCH} alone reached no verdict, so the integrated tree's red stands against this change. NOT pushing."
@@ -1711,7 +1740,7 @@ _gate_integrated_tree() {
   base_left=$(git -C "$BASE_WORKTREE_DIR" rev-parse "HEAD^{tree}" 2>/dev/null || echo "$base_tree")
   _remove_worktree "$BASE_WORKTREE_DIR"
   if infra=$(_gate_infra_line "$base_at"); then
-    _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra"
+    _refuse_infrastructure "origin/${INTEGRATION_BRANCH} alone (tree ${base_tree:0:8})" "$base_tree" "$base_left" "$infra" "$retest_files"
   fi
   _retest_clear
   # The base failed alone, as tests, on the same command: whatever follows (refused,

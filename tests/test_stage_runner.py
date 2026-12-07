@@ -404,3 +404,64 @@ def test_peak_memory_counts_a_nested_runners_stages(tmp_path):
 def test_default_tail_applies_to_stages_without_their_own(tmp_path):
     p = run(tmp_path, [st("a", "seq 1 100"), st("b", "seq 1 100", tail=2)], top={"default_tail": 4}, expect_rc=0)
     assert "\n97\n98\n99\n100\n" in p.stdout and "\n99\n100\n" in p.stdout and "\n96\n" not in p.stdout
+
+
+# ── #560: the same-tree retest of a red tree re-runs only the stages that failed ──────────────
+def _retest_stages(log):
+    return [
+        st("disk", f"echo disk >> {log}", exclusive=True),
+        st("build", f"echo build >> {log}"),
+        st("unit", f"echo unit >> {log}; env | grep -cE '^AUTOCODER_GATE_RETEST_(STAGES|PASSED)=' || true", needs=["build"]),
+        st("lint", f"echo lint >> {log}"),
+    ]
+
+
+def test_retest_runs_only_failed_stages_and_does_not_repeat_a_passed_barrier(tmp_path):
+    log = tmp_path / "runs"
+    env = {"AUTOCODER_GATE_RETEST_STAGES": "unit", "AUTOCODER_GATE_RETEST_PASSED": "disk,build,lint",
+           "AUTOCODER_GATE_RETEST_DIR": str(tmp_path)}
+    p = run(tmp_path, _retest_stages(log), env=env, expect_rc=0)
+    assert log.read_text().split() == ["build", "unit"], p.stdout
+    assert "retest of the stage(s) that failed on the first run of this tree: unit; barrier stage(s) disk" in p.stdout
+    assert "── stage disk: PASS on the first run of this tree, not repeated" in p.stdout
+    assert p.timings["stages"]["disk"]["status"] == "pass"
+    assert "lint" not in p.timings["stages"]
+    # the selection is not inherited by the stages themselves (a nested runner, a test of the gate)
+    unit_block = p.stdout.split("── stage unit: PASS")[1]
+    assert unit_block.splitlines()[1].strip() == "0", p.stdout
+
+
+def test_retest_runs_a_barrier_that_did_not_pass_on_the_first_run(tmp_path):
+    log = tmp_path / "runs"
+    env = {"AUTOCODER_GATE_RETEST_STAGES": "unit", "AUTOCODER_GATE_RETEST_PASSED": "build,lint",
+           "AUTOCODER_GATE_RETEST_DIR": str(tmp_path)}
+    p = run(tmp_path, _retest_stages(log), env=env, expect_rc=0)
+    assert log.read_text().split() == ["disk", "build", "unit"], p.stdout
+
+
+def test_retest_selection_is_ignored_in_another_worktree(tmp_path):
+    log = tmp_path / "runs"
+    env = {"AUTOCODER_GATE_RETEST_STAGES": "unit", "AUTOCODER_GATE_RETEST_DIR": str(tmp_path / "elsewhere")}
+    p = run(tmp_path, _retest_stages(log), env=env, expect_rc=0)
+    assert sorted(log.read_text().split()) == ["build", "disk", "lint", "unit"], p.stdout
+    assert "retest of the stage" not in p.stdout
+
+
+def test_retest_naming_an_unknown_stage_runs_every_stage(tmp_path):
+    log = tmp_path / "runs"
+    p = run(tmp_path, _retest_stages(log), env={"AUTOCODER_GATE_RETEST_STAGES": "nope"}, expect_rc=0)
+    assert sorted(log.read_text().split()) == ["build", "disk", "lint", "unit"], p.stdout
+    assert "the retest names stage(s) nope that" in p.stdout
+
+
+def test_explicit_only_wins_over_the_retest_selection(tmp_path):
+    log = tmp_path / "runs"
+    p = run(tmp_path, _retest_stages(log), "--only", "lint", env={"AUTOCODER_GATE_RETEST_STAGES": "unit"}, expect_rc=0)
+    assert log.read_text().split() == ["disk", "lint"], p.stdout  # the barrier comes with it, as --only does
+
+
+def test_stage_status_prints_each_stage_and_its_status(tmp_path):
+    run(tmp_path, [st("a", "true"), st("b", "false")], top={"on_failure": "finish"}, expect_rc=1)
+    out = subprocess.run([sys.executable, str(RUNNER), "--stage-status", str(tmp_path / "t.json")],
+                         capture_output=True, text=True, check=True).stdout
+    assert out.splitlines() == ["a\tpass", "b\tfail"]

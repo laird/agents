@@ -13,6 +13,9 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # never write
 #     (exit 2); nothing is pushed in either case;
 #   - under --own-issue the refusal escalates with a reason that opens with INFRASTRUCTURE;
 #   - AUTOCODER_GATE_INFRA_PATTERNS lets a repo add its own stage names;
+#   - a refusal after the integrated tree's first run named failures (the same-tree retest, the
+#     base) names those files beside the refusal (#560), and a stage-runner gate's retest runs
+#     only the failed stages, never repeating a disk-check barrier that already passed (#560);
 #   - the REBASE step reads the same patterns: a rebase the host stopped (ENOSPC) is retried
 #     once and then refused as INFRASTRUCTURE (exit 3), never escalated as a conflict.
 #
@@ -127,6 +130,9 @@ OUT=$(run "$RECORD; $DISK_SECOND && $RED"); RC=$?
 [ "$(origin_master)" = "$BEFORE" ] && ok "(b2) nothing pushed" || bad "(b2) master moved: $OUT"
 [ "$(gate_runs)" -eq 2 ] && ok "(b2) the base was never gated" || bad "(b2) gate ran $(gate_runs) time(s); want 2: $OUT"
 echo "$OUT" | grep -q "^::error::merge-to-integration: INFRASTRUCTURE -- the gate did not reach a verdict on the second run of the integrated tree" && ok "(b2) the abort names the retest" || bad "(b2) retest not named: $OUT"
+# #560: the refusal keeps the first run's red: it names the files that failed, never a bare INFRASTRUCTURE
+echo "$OUT" | grep -q "^::error::merge-to-integration: INFRASTRUCTURE -- .*second run of the integrated tree [0-9a-f]* (the integrated tree's first run failed in tests/app.test.sh): ::error::check-disk-space" && ok "(b2) the INFRASTRUCTURE line names the first run's failed file beside the refusal" || bad "(b2) first run's failure not named: $OUT"
+echo "$OUT" | grep -q "first run failed in tests/app.test.sh: that red is neither confirmed nor cleared" && ok "(b2) the log says that red is unconfirmed, not dropped" || bad "(b2) unconfirmed note missing: $OUT"
 
 # ── (c) both trees fail naming the same test: a red base, which lands and says what matched ──
 setup
@@ -436,6 +442,43 @@ setup; rm -f "$AUTOCODER_LANDING_TIMINGS"; rebase_fails 0
 OUT=$(run "$RECORD; $DISK_ALWAYS && $RED"); RC=$?
 [ "$RC" -eq 3 ] && [ "$(ledger_causes)" = "returned infra;" ] && ok "(u) the gate refusal's ledger row is returned/infra too" || bad "(u) gate rc=$RC ledger: $(ledger_causes): $OUT"
 unset AUTOCODER_LANDING_TIMINGS REBASE_FAIL_COUNT_FILE REBASE_FAIL_MSG_FILE
+
+# ── (v) #560: a stage-runner gate's same-tree retest runs only the stage that failed ──────
+# The first run passes the disk stage (a barrier) and fails `unit`; the retest must not repeat the
+# disk check (here it would refuse from its second run on, as a disk the first run filled does)
+# nor run `lint`, which passed. The failure reproduces, so the base is gated with the full manifest,
+# whose disk check refuses: exit 3, and that refusal names the integrated tree's failed file too.
+STAGE_RUNNER="python3 $SCRIPT_DIR/stage-runner.py --manifest $TMP/stages.json"
+write_stages() {  # <disk mode>
+  cat > "$TMP/stages.json" <<JSON
+{"version": 1, "on_failure": "finish", "stages": [
+ {"name": "disk", "cmd": "bash $TMP/check-disk-space.sh $1 $TMP/disk-runs", "exclusive": true},
+ {"name": "unit", "cmd": "echo unit >> $TMP/stage-runs; if [ -f src/app.sh ]; then echo 'FAIL  tests/app.test.sh > the app'; false; fi"},
+ {"name": "lint", "cmd": "echo lint >> $TMP/stage-runs"}]}
+JSON
+}
+stage_runs() { grep -cx "$1" "$TMP/stage-runs" 2>/dev/null || true; }
+disk_runs()  { cat "$TMP/disk-runs" 2>/dev/null || echo 0; }
+setup; rm -f "$TMP/stage-runs"; write_stages second
+BEFORE=$(origin_master)
+OUT=$(run "$RECORD; $STAGE_RUNNER"); RC=$?
+echo "$OUT" | grep -q "^stage runner: retest of the stage(s) that failed on the first run of this tree: unit; barrier stage(s) disk passed on that run and are not repeated" && ok "(v) the retest runs only the failed stage and says the disk barrier is not repeated" || bad "(v) retest selection line missing: $OUT"
+echo "$OUT" | grep -q "The stage runner re-runs only the stage(s) that failed: unit" && ok "(v) the merge log names the stages handed to the retest" || bad "(v) merge log line missing: $OUT"
+[ "$(disk_runs)" -eq 2 ] && ok "(v) the disk check ran on the first run and the base run only, not the retest" || bad "(v) disk ran $(disk_runs) time(s); want 2: $OUT"
+[ "$(stage_runs unit)" -eq 2 ] && [ "$(stage_runs lint)" -eq 1 ] && ok "(v) unit ran twice (first run, retest); lint, which passed, only once" || bad "(v) unit $(stage_runs unit), lint $(stage_runs lint): $OUT"
+echo "$OUT" | grep -q "second run of the integrated tree" && bad "(v) the retest was refused by the host: $OUT" || ok "(v) the retest reached a verdict (the failure reproduced)"
+[ "$RC" -eq 3 ] && ok "(v) the base run's disk refusal exits 3" || bad "(v) rc=$RC: $OUT"
+echo "$OUT" | grep -q "^::error::merge-to-integration: INFRASTRUCTURE -- the gate did not reach a verdict on origin/master alone (tree [0-9a-f]*) (the integrated tree's first run failed in tests/app.test.sh): ::error::check-disk-space" && ok "(v) the base refusal names the first run's failed file and the refusal" || bad "(v) base refusal wording: $OUT"
+[ "$(origin_master)" = "$BEFORE" ] && ok "(v) nothing pushed" || bad "(v) master moved"
+
+# ── (w) #560: the same gate on a healthy host reaches the ordinary verdict ────────────────
+# The base passes alone (no src/app.sh there), so this change broke it: exit 2, with the disk
+# check run on the first run and the base, never on the retest.
+setup; rm -f "$TMP/stage-runs"; write_stages never
+OUT=$(run "$RECORD; $STAGE_RUNNER"); RC=$?
+[ "$RC" -eq 2 ] && echo "$OUT" | grep -q "so this change broke it" && ok "(w) the retest's reproduced red is judged against the base: this change's (exit 2)" || bad "(w) rc=$RC: $OUT"
+[ "$(disk_runs)" -eq 2 ] && [ "$(stage_runs unit)" -eq 3 ] && [ "$(stage_runs lint)" -eq 2 ] && ok "(w) the retest ran unit alone; the base ran the whole manifest" || bad "(w) disk $(disk_runs), unit $(stage_runs unit), lint $(stage_runs lint): $OUT"
+echo "$OUT" | grep -c "^stage runner: retest of the stage" | grep -qx 1 && ok "(w) only the same-tree retest selects stages (the base run does not)" || bad "(w) selection lines: $OUT"
 
 TOTAL=$((PASS + FAIL))
 echo "$PASS passed / $FAIL failed / $TOTAL total"
