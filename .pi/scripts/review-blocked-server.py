@@ -253,6 +253,16 @@ def decision_answer(raw):
     return status, result
 
 
+def split_target(target):
+    """The request target split by urlsplit, or None when urlsplit rejects it
+    (#573): a target such as "http://[x/" raises ValueError, and a handler that
+    let it escape would drop the connection without an answer."""
+    try:
+        return urlsplit(target or "")
+    except ValueError:
+        return None
+
+
 class DeadlineReader(io.RawIOBase):
     """A socket's read side with one deadline for the whole request (#571).
 
@@ -296,7 +306,8 @@ class Handler(BaseHTTPRequestHandler):
         # A timeout can come before the request line was read, so command and
         # path may not exist yet.
         command = getattr(self, "command", None)
-        path = urlsplit(getattr(self, "path", "") or "").path
+        target = split_target(getattr(self, "path", ""))
+        path = target.path if target else "(unparseable path)"
         if fmt.startswith("Request timed out"):
             sys.stderr.write("review-blocked-server: %s %s -> dropped: request timed out\n" % (
                 command or "-", path or "-"))
@@ -319,13 +330,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _authorized(self):
+    def _authorized(self, target):
         given = self.headers.get("X-Review-Token") or \
-            (parse_qs(urlsplit(self.path).query).get("token") or [""])[0]
+            (parse_qs(target.query).get("token") or [""])[0]
         return hmac.compare_digest(given.encode(), self.token.encode())
 
     def do_GET(self):
-        path = urlsplit(self.path).path
+        target = split_target(self.path)
+        if target is None:
+            return self._send(400, {"error": "cannot parse the request path"})
+        path = target.path
         if path == "/":
             try:
                 with open(os.path.join(SCRIPT_DIR, UI_FILE), encoding="utf-8") as f:
@@ -335,7 +349,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page, "text/html")
         if not path.startswith("/api/"):
             return self._send(404, {"error": "not found"})
-        if not self._authorized():
+        if not self._authorized(target):
             return self._send(403, {"error": "missing or wrong token"})
         if path != "/api/issues":
             return self._send(404, {"error": "not found"})
@@ -354,10 +368,13 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         raw = self.rfile.read(min(length, MAX_BODY)) if length > 0 else b""
-        path = urlsplit(self.path).path
+        target = split_target(self.path)
+        if target is None:
+            return self._send(400, {"error": "cannot parse the request path"})
+        path = target.path
         if not path.startswith("/api/"):
             return self._send(404, {"error": "not found"})
-        if not self._authorized():
+        if not self._authorized(target):
             return self._send(403, {"error": "missing or wrong token"})
         if path != "/api/decision":
             return self._send(404, {"error": "not found"})

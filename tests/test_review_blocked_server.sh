@@ -103,6 +103,21 @@ eq "a POST with no token reads the whole body, then answers 403" \
   "$(half_body /api/decision '')" "waited|HTTP/1.0 403 Forbidden"
 eq "a POST to an unknown /api path reads the whole body, then answers 404" \
   "$(half_body /api/whatever "X-Review-Token: $TOKEN"$'\r\n')" "waited|HTTP/1.0 404 Not Found"
+# A request target urlsplit rejects ("http://[x/" raises "Invalid IPv6 URL") gets
+# a 400, not a dropped connection with a traceback (#573).
+bad_target() {  # bad_target <method> -> status line
+  python3 - "$PORT" "$1" <<'PY'
+import socket, sys
+s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=5)
+s.sendall(("%s http://[x/ HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n" % sys.argv[2]).encode())
+try:
+    print(s.makefile("rb").readline().decode().strip() or "no answer")
+except OSError as e:
+    print(type(e).__name__)
+PY
+}
+eq "a GET whose path urlsplit rejects is answered 400" "$(bad_target GET)" "HTTP/1.0 400 Bad Request"
+eq "a POST whose path urlsplit rejects is answered 400" "$(bad_target POST)" "HTTP/1.0 400 Bad Request"
 eq "the token works as a query parameter" "$(code "$BASE/api/issues?token=$TOKEN")" 200
 eq "GET / serves a page without the token" "$(code "$BASE/")" 200
 curl -s "$BASE/" | grep -q "Review blocked issues" && ok "GET / falls back to the placeholder page" \
