@@ -43,7 +43,7 @@ plan_path() {
     printf '%s/autocoder-work.json\n' "$gitdir"
   else
     local sum
-    sum="$(printf '%s' "$(pwd -P)" | sha1sum | cut -c1-16)"
+    sum="$(printf '%s' "$(pwd -P)" | { sha1sum 2>/dev/null || shasum -a 1; } | cut -c1-16)"
     printf '%s/autocoder-work-%s.json\n' "${TMPDIR:-/tmp}" "$sum"
   fi
 }
@@ -64,6 +64,7 @@ if not isinstance(plan, dict):
 plan["worktree"] = os.environ["WT"]
 print(json.dumps(plan, separators=(",", ":")))
 ' > "$tmp"
+    chmod 644 "$tmp"   # mktemp makes it 0600; keep the mode a plain redirect gave
     mv -f "$tmp" "$dest"
     trap - EXIT
     ;;
