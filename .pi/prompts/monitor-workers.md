@@ -775,9 +775,9 @@ for a launch in another repo. `AUTOCODER_STRICT_AGENT=1` keeps an explicit
 `--agent` even when it cannot run.
 
 Managers get the same care at every restart. A manager the idle sentinel wakes
-(it died, wedged, or the host rebooted) starts on the agent quota failover last
-moved it to, or else the swarm's agent, and only if that one can run. Otherwise
-it starts on the next agent with capacity (`quota_manager_agent`). Reboot
+(it died, wedged, or the host rebooted) starts on the swarm's agent when that
+one can run, even if quota failover had moved it to another agent earlier (#578).
+Otherwise it starts on the next agent with capacity (`quota_manager_agent`). Reboot
 recovery prompts a restored manager in its current agent's syntax. The
 failover tick counts a limit any repo on this host recorded, so a manager is
 never moved onto an agent that has already run out elsewhere.

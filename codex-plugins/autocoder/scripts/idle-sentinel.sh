@@ -1321,11 +1321,11 @@ build_wake_prompt() {
     "$p" "$p" "$reason" "${detail:+ — $detail}"
 }
 
-# The agent a woken manager runs on. Start from the one quota failover last
-# moved the manager to (its state's `current manager`), else the swarm's agent,
-# and keep it only if it can run: otherwise the first agent in the preference
-# order that is installed, logged in and not out of quota on this host
-# (quota_launch_agent). A manager that ran out of quota and then died, or was
+# The agent a woken manager runs on. Start from the swarm's agent and keep it
+# only if it can run: otherwise the first agent in the preference order that is
+# installed, logged in and not out of quota on this host (quota_launch_agent).
+# Quota failover's `current manager` is not the starting point (#578): it stays
+# on the stand-in long after the swarm's agent has quota again. A manager that ran out of quota and then died, or was
 # woken after a reboot, comes back on an agent with capacity, not straight into
 # the same limit. Sets AGENT_NAME (and so the wake prompt's command prefix).
 choose_manager_agent() {

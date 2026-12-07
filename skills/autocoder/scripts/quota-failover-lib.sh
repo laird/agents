@@ -731,14 +731,17 @@ quota_launch_agent() {
   return 1
 }
 
-# The agent a (re)started MANAGER runs on, for the idle sentinel's wake and
-# reboot recovery: the one quota failover last moved the manager to (state
-# `current manager`), else the swarm's agent ($2), kept only if it can run
-# (quota_launch_agent). Prints the agent; says why on stderr when it changed.
+# The agent a (re)started MANAGER runs on, for the idle sentinel's wake: the
+# swarm's agent ($2), kept only if it can run (quota_launch_agent), and
+# otherwise the first agent in the preference order that can. The agent quota
+# failover last moved the manager to (state `current manager`) is asked for only
+# when the swarm names no agent (#578): that record outlives the limit that
+# caused it, so starting from it put every later wake back on the stand-in
+# while the swarm's own agent had quota again. Prints the agent; says why on
+# stderr when it changed.
 #   $1  the project repo   $2  the swarm's agent (manifest "agent")
 quota_manager_agent() {
-  local repo="$1" swarm_agent="$2" want
-  want=$(QUOTA_REPO="$repo" quota_state_get current manager 2>/dev/null || true)
-  [ -n "$want" ] || want="$swarm_agent"
+  local repo="$1" swarm_agent="$2" want="$2"
+  [ -n "$want" ] || want=$(QUOTA_REPO="$repo" quota_state_get current manager 2>/dev/null || true)
   quota_launch_agent "$want" "$repo"
 }

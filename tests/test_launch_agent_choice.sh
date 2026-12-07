@@ -105,7 +105,16 @@ manager() {  # <swarm agent> <setup> [env...]
 rm -rf "$TMP/mstate"
 r=$(manager claude "" USABLE="claude codex");  check "swarm agent claude can run: claude" "$r" claude
 r=$(manager claude "quota_state_set current manager codex" USABLE="claude codex")
-check "failover had moved the manager to codex: stays on codex" "$r" codex
+check "failover had moved the manager to codex, claude has quota again: claude (#578)" "$r" claude
+rm -rf "$TMP/mstate"
+r=$(manager claude "quota_state_set current manager codex; quota_record_exhaustion claude 'You have hit your usage limit' >/dev/null" USABLE="claude codex")
+check "failover moved the manager to codex and claude is still out: codex" "$r" codex
+rm -rf "$TMP/mstate"
+r=$(manager claude "quota_state_set current manager codex" USABLE="codex")
+check "claude is not logged in: codex" "$r" codex
+rm -rf "$TMP/mstate"
+r=$(manager "" "quota_state_set current manager codex" USABLE="claude codex")
+check "no swarm agent: the failover's codex" "$r" codex
 rm -rf "$TMP/mstate"
 r=$(manager claude "quota_state_set current manager codex; quota_record_exhaustion codex 'You have hit your usage limit' >/dev/null" USABLE="claude codex")
 check "its codex ran out too: back to claude, which can run" "$r" claude
