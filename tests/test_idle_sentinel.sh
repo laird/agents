@@ -710,11 +710,20 @@ esac
 #     manifest's recorded pane but lacks AUTOCODER_MANAGER. The sentinel adopts
 #     it (records its real pid) instead of erasing and replacing it. A recorded
 #     pid 1 is never taken for a manager.
-# start_pane_agent <cwd> <herdr pane id> — an "agent CLI" (sleep run as claude)
-# in a pane, without the manager marker. Sets PANE_AGENT_PID.
-start_pane_agent() {  # [name] runs it as another command name (default claude)
-  mkdir -p "$TMP/agentbin"; ln -sf "$(command -v sleep)" "$TMP/agentbin/${3:-claude}"
-  bash -c 'cd "$1" && exec env -u AUTOCODER_MANAGER HERDR_PANE_ID="$2" "$3" 300' _ "$1" "$2" "$TMP/agentbin/${3:-claude}" \
+# start_pane_agent <cwd> <herdr pane id> [name] — an "agent CLI" in a pane,
+# without the manager marker. Sets PANE_AGENT_PID. A script rather than a link
+# to sleep: on Ubuntu 26.04 sleep is the uutils multicall binary and exits at
+# once unless its own filename is sleep (CI's ubuntu-latest). The kernel names
+# the script process after the script, which is the comm the sentinel checks.
+start_pane_agent() {
+  local name="${3:-claude}"
+  mkdir -p "$TMP/agentbin"
+  cat > "$TMP/agentbin/$name" << 'EOF'
+#!/bin/sh
+sleep "${1:-300}"
+EOF
+  chmod +x "$TMP/agentbin/$name"
+  bash -c 'cd "$1" && exec env -u AUTOCODER_MANAGER HERDR_PANE_ID="$2" "$3" 300' _ "$1" "$2" "$TMP/agentbin/$name" \
     </dev/null >/dev/null 2>&1 &
   PANE_AGENT_PID=$!
   CLEANUP_PIDS+=("$PANE_AGENT_PID")
