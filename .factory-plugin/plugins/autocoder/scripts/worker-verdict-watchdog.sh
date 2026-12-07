@@ -66,6 +66,8 @@ done
 SCRIPT_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
 # shellcheck source=mux-send-lib.sh
 source "$SCRIPT_DIR/mux-send-lib.sh"
+# shellcheck source=worker-pane-lib.sh
+source "$SCRIPT_DIR/worker-pane-lib.sh"
 
 usage() { sed -n '2,/^set -u$/p' "$SOURCE_PATH" | sed '$d' | sed 's/^# \{0,1\}//'; }
 log() { echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] $*"; }
@@ -142,12 +144,7 @@ DEFAULT_DEAD_TEXT='Your background pre-check for #{issue} ({log}) stopped at {at
 NUDGE_TEXT="${AUTOCODER_VERDICT_NUDGE_TEXT:-$DEFAULT_NUDGE_TEXT}"
 DEAD_TEXT="${AUTOCODER_VERDICT_DEAD_TEXT:-$DEFAULT_DEAD_TEXT}"
 
-if [ -z "$MUX" ]; then
-  if [ -n "${AUTOCODER_TMUX_SOCKET:-}" ] || [ -n "${TMUX:-}" ]; then MUX=tmux
-  elif herdr_is_running 2>/dev/null; then MUX=herdr
-  elif cmux_is_running 2>/dev/null; then MUX=cmux
-  else MUX=tmux; fi
-fi
+pane_lib_detect_mux
 
 # The tracker and the lifecycle ledger: issue_get for the READY check, issue_event for the rows the
 # report reads. Sourced from the repository root so the backend is the project's (.autocoder.json).
@@ -168,37 +165,7 @@ log_in_use() {
   return 1
 }
 
-# The worktrees of the repository: "<path>\t<branch>" per line (the branch empty when detached).
-list_worktrees() {
-  git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '
-    /^worktree /{p=substr($0,10)} /^branch /{b=substr($0,8); sub("^refs/heads/","",b)}
-    /^$/{if(p!=""){print p "\t" b}; p=""; b=""} END{if(p!="")print p "\t" b}'
-}
-worktree_of_issue() { # prints the worktree path whose branch names the issue, else nothing
-  local n="$1" path branch
-  while IFS=$'\t' read -r path branch; do
-    [ -n "$branch" ] || continue
-    if [[ "$branch" =~ (^|[^0-9])issue[-/]?${n}([^0-9]|$) ]] || [[ "$branch" =~ (^|/)${n}-[^/]*$ ]]; then printf '%s\n' "$path"; return 0; fi
-  done < <(list_worktrees)
-  return 1
-}
-pane_of_worktree() { # the worker's pane for this mux, from any swarm manifest of the repository
-  local wt="$1" f
-  for f in "$REPO"/.autocoder/swarm/*.json; do
-    [ -f "$f" ] || continue
-    python3 - "$f" "$wt" "$MUX" <<'PY' 2>/dev/null && return 0
-import json, os, sys
-path, wt, mux = sys.argv[1:]
-key = {"tmux": "tmuxTarget", "cmux": "cmuxWorkspace", "herdr": "herdrPane"}.get(mux, "tmuxTarget")
-d = json.load(open(path))
-for w in d.get("workers", []):
-    if os.path.realpath(str(w.get("worktree") or "")) == os.path.realpath(wt) and w.get(key):
-        print(w[key]); sys.exit(0)
-sys.exit(1)
-PY
-  done
-  return 1
-}
+# list_worktrees, worktree_of_issue and pane_of_worktree come from worker-pane-lib.sh (#563).
 # Did anyone act on the issue after the verdict? A READY comment after it, any comment after it, or a
 # commit on the worktree after it. Prints the reason, exit 0 = seen.
 seen_since() { # seen_since <issue> <epoch> <worktree-or-empty>
