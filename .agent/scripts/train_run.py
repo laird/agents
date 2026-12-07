@@ -327,6 +327,10 @@ class RunConfig:
 ATTRIBUTE_SEARCHES = ("halving", "serial")
 
 
+class _ToolchainBroken(Exception):
+    """#557: prepareScratch failed during an attribution pass; the attribution stops and names nobody."""
+
+
 def load_run_config(repo, config_file=None, env=None) -> RunConfig:
     """Slice 1's Config plus the keys this slice reads from the same `train` object:
     gate, gateIssue, testCmd, batchStart, batchMin, batchMax, maxGates, infraRegates, flakyRegates, infraPattern,
@@ -816,6 +820,8 @@ class Cycle:
         self.log = log or (lambda m: print(f"{now_iso()} merge-train-run: {m}", flush=True))
         self.say = Reporter(rc, self.state, self.log)
         self.regen_returned = []      # #546: members a failed assembled regeneration returned (fail alone)
+        self._prepare_each_pass = False   # #557: prepareScratch leaves what a pass's reset undoes
+        self._attribution_passes = 0
         self.attribution_notes = []   # #538: what the last attribute() said about the hook, for the cycle report
         self.gates = 0
         self.abandoned = ""   # #523: the line of a gate this cycle abandoned; it ends the cycle
@@ -1519,7 +1525,7 @@ class Cycle:
         left = T.git(scratch, "status", "--porcelain").stdout.strip()
         self._prepare_each_pass = bool(left)
         if left:
-            self.log("regeneration attribution: prepareScratch leaves files a reset removes "
+            self.log("regeneration attribution: prepareScratch leaves changes a reset undoes "
                      f"({_one_line(left, 120)}); preparing the toolchain for every pass")
         search = self.rc.attribute_search
         failed = []
@@ -1528,6 +1534,10 @@ class Cycle:
                 failed = self._attribute_serial(hook, scratch, base, members)
             else:
                 failed = self._attribute_halving(hook, scratch, base, members)
+        except _ToolchainBroken as e:
+            # never read as a member that does not merge: that would skew the serial all-fail rule
+            self.log(f"regeneration attribution stopped: the scratch toolchain is not working ({e}); naming nobody")
+            failed = []
         finally:
             self.log(f"regeneration attribution ({search}) took {time.monotonic() - started:.0f}s over "
                      f"{self._attribution_passes} regeneration(s) for {len(members)} member(s); returned "
@@ -1542,7 +1552,7 @@ class Cycle:
         if self._prepare_each_pass:
             ok, why = T.prepare_toolchain(self.cfg, scratch)
             if not ok:
-                return None, f"the toolchain: {why}"
+                raise _ToolchainBroken(why)
         alone = len(subset) == 1
         for m in subset:
             verdict, detail = T.merge_into(self.cfg, scratch, m["tip"], message=f"member #{m['issue']}{' alone' if alone else ''}", phase="attribute")

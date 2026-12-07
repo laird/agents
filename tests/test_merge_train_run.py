@@ -1838,12 +1838,23 @@ def test_a_half_that_does_not_merge_together_falls_back_to_each_member_alone(fx,
 
 
 def test_a_prepare_hook_whose_output_a_reset_removes_is_run_for_every_pass(fx):
-    _, logs, _, runs = attribute_directly_with(fx, 4, "[ -f files/m3.txt ]",
+    returned, logs, issues, runs = attribute_directly_with(fx, 4, "[ -f files/m3.txt ]",
                                                prepare='echo prep >> "$FX_STATE/preps"; echo tool > toolchain.out',
                                                regen_needs="[ -f toolchain.out ]")
-    assert any("prepareScratch leaves files a reset removes" in ln for ln in logs), logs
+    assert any("prepareScratch leaves changes a reset undoes" in ln for ln in logs), logs
     assert len((fx.state / "preps").read_text().split()) == 1 + runs
-    assert not any("no toolchain" in ln for ln in logs)
+    assert returned == [issues[3]], logs     # the hook exits 9 without toolchain.out: a lost toolchain would fail #0 first
+
+
+@pytest.mark.parametrize("search", ["halving", "serial"])
+def test_a_toolchain_that_breaks_mid_attribution_names_nobody(fx, search):
+    """Every member fails alone (a broken generator) and prepareScratch fails on the second pass: the failure is
+    the toolchain's, never a member that does not merge, so serial's all-fail rule is not skewed into blame."""
+    prepare = ('n=$(cat "$FX_STATE/preps" 2>/dev/null | wc -l); echo prep >> "$FX_STATE/preps"; '
+               'echo tool > toolchain.out; [ "$n" -ne 2 ]')
+    returned, logs, _, _ = attribute_directly_with(fx, 4, "true", search=search, prepare=prepare)
+    assert returned == [], logs
+    assert any("the scratch toolchain is not working" in ln and "naming nobody" in ln for ln in logs), logs
 
 
 def test_a_six_member_train_returns_the_culprit_by_halving_and_lands_the_rest(fx):
