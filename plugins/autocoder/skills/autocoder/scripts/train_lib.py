@@ -30,6 +30,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+import train_keep as K   # #583: keepReady; train_keep reads this module only at call time
+
 SCRIPTS = Path(__file__).resolve().parent
 ISSUE_FNS = SCRIPTS / "issue-fns.sh"
 TEST_CMD_FNS = SCRIPTS / "test-cmd-fns.sh"   # is_docs_only_diff: the one documents rule (merge-to-integration.sh applies the same)
@@ -142,6 +144,7 @@ class Config:
     # `.autocoder.json` top-level `keepOpenOnLandLabels` (#532): a member carrying any of these labels is landed but not
     # closed, because a second half (an environment apply, an approval) happens after the landing. Empty = always close.
     keep_open_labels: list = field(default_factory=list)
+    keep_ready: dict = field(default_factory=dict)   # `keepReady` (#583, train_keep.py): off unless {"on": True, ...}
 
     @property
     def ref(self):
@@ -314,7 +317,8 @@ def load_config(repo, config_file=None, env=None) -> Config:
     keys: readyLabels, anyLabels, readyStates, readyTip, branchOwnership, swarm, priorityLabels, laneLabels, redMaster{label, titlePrefix}, redHold{releaseOn}, gateLogDir, readyPattern, notePattern, preflightPattern, size,
     staleDays, classifyLimit, integration, remote, stateDir, overridesFile, launchedFile, scratch,
     seedDirs, seedMarker, regeneratedMergeDrivers, regeneratedAdvice, gateDirs, hooks{preflight, prepareScratch, mergeFault, regenerate, attribute, landed, redBase},
-    depbot{enabled, authors, labels, priority, everySeconds, titlePrefix, limit} (train_depbot.py), lockfileChecks (#547);
+    depbot{enabled, authors, labels, priority, everySeconds, titlePrefix, limit} (train_depbot.py), lockfileChecks (#547),
+    keepReady (#583: train_keep.py; hooks{selectedTests, readers, imports});
     `enqueue` is enqueue.sh's (see there). One top-level key is read too: keepOpenOnLandLabels (#532).
     """
     env = os.environ if env is None else env
@@ -366,6 +370,7 @@ def load_config(repo, config_file=None, env=None) -> Config:
         depbot=dict(raw["depbot"]) if isinstance(raw.get("depbot"), dict) else None,
         lockfile_checks=_lockfile_checks(raw.get("lockfileChecks"), path),
         keep_open_labels=_keep_open_labels(top.get("keepOpenOnLandLabels") if isinstance(top, dict) else None, path),
+        keep_ready=K.parse(raw.get("keepReady"), path),
     )
     if cfg.size < 1:
         raise SystemExit(f"merge-train: train size must be a positive integer, got {cfg.size}")
@@ -1122,8 +1127,13 @@ def ready_pick(cfg: Config, comments, issue, rc=0, err=""):
     if not picked["branch"]:
         return 1, {"reason": "no-branch", "note": no_branch_note(picked.get("body"), picked["candidates"])}
     tip = git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{cfg.remote_ref(picked['branch'])}^{{commit}}").stdout.strip()
-    return 0, {"branch": picked["branch"], "sha": picked["named"], "tip": tip or None, "comment_id": picked.get("id"),
-               "created_at": picked.get("createdAt"), "flags": ["preflight"] if picked["basis"] == "preflight" else []}
+    out = {"branch": picked["branch"], "sha": picked["named"], "tip": tip or None, "comment_id": picked.get("id"),
+           "created_at": picked.get("createdAt"), "flags": ["preflight"] if picked["basis"] == "preflight" else []}
+    kept, base, note = K.verdict(cfg, picked)   # #583: `base`, and `keep` when keepReady is on
+    out["base"] = base
+    if kept is not None:
+        out["keep"] = {"kept": kept, "note": note}
+    return 0, out
 
 
 # ── overrides, launched tips, train state ───────────────────────────────────────────────
@@ -2181,6 +2191,9 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     state, tip, note = _classify_merge(cfg, ov, issue, ref, tip)
     if retried and state in ("queue", "launched"):
         note = retried if note == "-" else f"{retried}; {note}"
+    kept = K.verdict(cfg, picked, now) if state in ("queue", "launched") else (None, None, "")
+    if kept[0] is not None:   # #583: whether the READY's pre-bank still stands on the moved integration branch
+        note = kept[2] if note == "-" else f"{note}; {kept[2]}"
     return (state, tip, note, named)
 
 

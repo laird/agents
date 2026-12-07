@@ -972,6 +972,23 @@ object or with `enabled: false`.
 a branch whose every changed path has one is `regenerate-only`. A branch that also edits a source, or
 `.gitattributes` itself, is not. `regeneratedAdvice` is the project's remedy, appended to the note and the comment.
 
+`keepReady` (#583, `train_keep.py`; off by default) says when a READY's pre-bank still stands after the
+integration branch moved past the base it ran on, so a consumer need not re-bank for commits that cannot touch
+the branch. The base is the sha after `on origin/<integration>` in the READY. With B that base, M the
+integration tip and D the files of B..M, the READY is **kept** when D meets none of the branch's own files (F),
+the tests `hooks.selectedTests` names for F, or the files one hop from F (`hooks.readers` and `hooks.imports`,
+each given F as arguments and printing paths; with neither, a generic walk of import / require / from / include
+lines one hop each way); D touches no global path (`keepReady.globalPaths`, default lockfiles, manifests, CI,
+gate and harness configuration, shared fixtures, tool pins); B is an ancestor of M and the READY's named tip is
+the branch's remote tip; and M is at most `maxBehind` commits past B (200) and the READY at most `maxAgeDays`
+old (3). A configured hook that fails or prints nothing refuses the keep. Hooks run in the repository with
+`AUTOCODER_TRAIN_BASE`, `AUTOCODER_TRAIN_HEAD` and `AUTOCODER_TRAIN_TIP` set. A queue row in `queue` or
+`launched` carries the verdict in its note (`READY base <B> kept: <n> master commit(s) touch none of ...`, or
+`not kept: 214 commits behind the cap of 200`), and `pick-ready` adds `base` (always) and
+`keep: {kept, note}` (when on), which is what a lane reads to skip a re-bank. Forms: `"keepReady": "on"`, or
+`{"mode": "on", "maxBehind": 200, "maxAgeDays": 3, "globalPaths": [...]}`. The rule never lands anything: the
+train still merge-checks the branch and gates the assembled tree in full.
+
 `lockfileChecks` (#547) maps a lockfile's basename to a cheap consistency check. Before a train is
 assembled, each member whose diff changes such a lockfile is merged onto the integration branch alone and the
 check runs in that lockfile's directory. A failure that reports a lockfile-sync error returns the member with
