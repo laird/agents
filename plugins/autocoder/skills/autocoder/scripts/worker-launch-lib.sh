@@ -91,18 +91,40 @@ worker_marker_export() {
 # there. Set AUTOCODER_CLAUDE_PERMISSION_MODE to another mode name to override,
 # or to empty to pass no permission flag.
 #   AUTOCODER_CLAUDE_PERMISSION_MODE  e.g. auto | acceptEdits | bypassPermissions
-#   AUTOCODER_WORKER_MODEL / WORKER_MODEL    worker --model (none by default)
-#   AUTOCODER_MANAGER_MODEL / MANAGER_MODEL  manager --model (none by default)
+#   AUTOCODER_WORKER_MODEL / WORKER_MODEL    worker --model
+#   AUTOCODER_MANAGER_MODEL / MANAGER_MODEL  manager --model
+# With neither variable set, the model comes from workerModel / managerModel in
+# the project's .autocoder.json (the same order fix-config.sh uses: env, then
+# config, then none), so a pane started by a launcher script gets the tier the
+# project configured. No config value means no --model flag.
 # A headless worker (`claude -p`) cannot answer a permission prompt. The same
 # default mode is exported into its pane, so its tools are not left at a prompt.
 # Values must be plain words (letters, digits, . _ - and [ ] for e.g. opus[1m]);
 # anything else is refused with a warning.
+# _launch_config_model <key>: print the named string from .autocoder.json in the
+# current directory (else the git top level), or nothing.
+_launch_config_model() {
+  local f=".autocoder.json" top
+  if [ ! -f "$f" ]; then
+    top="$(git rev-parse --show-toplevel 2>/dev/null)" || return 0
+    f="$top/.autocoder.json"
+  fi
+  [ -f "$f" ] && command -v python3 >/dev/null 2>&1 || return 0
+  python3 -c 'import json,sys
+v = json.load(open(sys.argv[1])).get(sys.argv[2], "")
+print(v if isinstance(v, str) else "")' "$f" "$1" 2>/dev/null || true
+}
+
 claude_launch_argv() {
   local role="$1" model mode
   CLAUDE_LAUNCH_ARGV=()
   case "$role" in
-    manager) model="${AUTOCODER_MANAGER_MODEL:-${MANAGER_MODEL:-}}" ;;
-    *)       model="${AUTOCODER_WORKER_MODEL:-${WORKER_MODEL:-}}" ;;
+    manager)
+      model="${AUTOCODER_MANAGER_MODEL:-${MANAGER_MODEL:-}}"
+      [ -n "$model" ] || model="$(_launch_config_model managerModel)" ;;
+    *)
+      model="${AUTOCODER_WORKER_MODEL:-${WORKER_MODEL:-}}"
+      [ -n "$model" ] || model="$(_launch_config_model workerModel)" ;;
   esac
   # Unset means the swarm default. An empty value means "pass no mode".
   if [ -z "${AUTOCODER_CLAUDE_PERMISSION_MODE+x}" ]; then
