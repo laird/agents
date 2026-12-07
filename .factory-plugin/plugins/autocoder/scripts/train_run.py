@@ -994,14 +994,15 @@ class Cycle:
         if late and launchable is not None:
             launchable = [x for x in launchable if str(x) not in late]
         self.say.flush()
-        pre = self.preflight()
-        if pre:
-            self.log(f"ABORT: the launch preflight failed; nothing was cut or planned:\n{pre}")
-            return 1, []
+        # #555: the fill wait comes before the preflight, so the plan never runs on a preflight a long wait made stale
         limit = size or self.state.limit()
         self.fill = self.fill_wait(launchable, limit)
         if self.fill:
             self.fill_row = ["--fill-wait-s", self.fill["seconds"], "--fill-for", ",".join(map(str, self.fill["for"]))]
+        pre = self.preflight()
+        if pre:
+            self.log(f"ABORT: the launch preflight failed; nothing was cut or planned:\n{pre}")
+            return 1, []
         t_plan = time.time()
         # Fetch again right before the plan (and after a fill wait): the preflight can take minutes, and a tip pushed meanwhile (a
         # rebase after a sibling landed) is the tip the plan should classify, not the one the cycle opened on.
@@ -1122,7 +1123,7 @@ class Cycle:
         if not rc.fill_cmd or rc.fill_wait <= 0 or launchable is None or len(launchable) >= limit:
             return None
         have = {int(x) for x in launchable}
-        stop = self.state.dir / "daemon.stop"
+        stop, pause = self.state.dir / "daemon.stop", self.state.dir / "daemon.pause"
         t0 = self.clock()
         waited_for = set()
         while True:
@@ -1138,8 +1139,8 @@ class Cycle:
             if left <= 0:
                 end = "bound"
                 break
-            if stop.exists():
-                end = "stop"   # the daemon is asked to stop: it gates what it has rather than hold the stop up
+            if stop.exists() or pause.exists():
+                end = "stop"   # the daemon is asked to stop or pause: no longer held up for a fuller batch
                 break
             self.sleep(min(rc.fill_poll, left))
         if not waited_for:
@@ -1242,6 +1243,9 @@ class Cycle:
         # of the record, none decided yet; a bisection's gate is not
         first_set = ids == {str(m["issue"]) for m in self.record.get("members", [])} and not any(
             m.get("status") in ("landed", "returned", "nothing") for m in self.record.get("members", []))
+        fill = self.record.get("fill") if first_set else None
+        if fill:   # #555: the wait before this cycle's plan belongs on its first set's row, whoever follows the gate
+            self.fill_row = ["--fill-wait-s", fill["seconds"], "--fill-for", ",".join(map(str, fill["for"]))]
         verdict = self.settle(train, members, verdict, line, log_path, gate_s, started or now_iso(), 0, {"infra": 0, "flaky": 0})
         self.log(f"the re-attached gate's verdict: {verdict}")
         self.finish(verdict, self.still_in(members), count=first_set)

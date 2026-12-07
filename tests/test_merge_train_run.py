@@ -3004,10 +3004,6 @@ def _fill_cycle(fx, on_sleep=None):
     return cyc, logged, slept
 
 
-def _batch_rows(fx):
-    return [ln for ln in (fx.state / "timings.log").read_text().splitlines() if ln.startswith("batch ")]
-
-
 def test_a_short_batch_waits_for_a_pre_check_in_flight_and_takes_it_once_it_clears(fx):
     first = fx.member(0)
     _fill_fixture(fx)
@@ -3070,11 +3066,12 @@ def test_no_fill_wait_when_the_batch_is_full_the_command_is_unset_or_nothing_els
         assert any(m.startswith("fill command exited 3; nothing is waited for") for m in logged), logged
 
 
-def test_a_daemon_stop_ends_the_fill_wait_and_the_cycle_gates_what_it_has(fx):
+@pytest.mark.parametrize("marker", ["daemon.stop", "daemon.pause"])
+def test_a_daemon_stop_or_pause_ends_the_fill_wait_and_the_cycle_gates_what_it_has(fx, marker):
     first = fx.member(0)
     _fill_fixture(fx)
     (fx.state / "inflight").write_text("4242 running\n")
-    cyc, logged, slept = _fill_cycle(fx, lambda s: (cyc.state.dir / "daemon.stop").write_text("stop\n"))
+    cyc, logged, slept = _fill_cycle(fx, lambda s: (cyc.state.dir / marker).write_text("held\n"))
     code, _ = cyc.run(launchable=[first])
     assert code == 0 and fx.on_master(0)
     assert slept == [30] and cyc.fill["end"] == "stop"
@@ -3086,3 +3083,30 @@ def test_the_fill_config_keys_are_read_with_their_defaults(fx):
     _fill_fixture(fx, wait=900, poll=15)
     rc = fx.rc()
     assert rc.fill_cmd.startswith("echo ") and (rc.fill_wait, rc.fill_poll) == (900, 15)
+
+
+def test_the_fill_wait_runs_before_the_preflight(fx):
+    first = fx.member(0)
+    _fill_fixture(fx)
+    (fx.state / "inflight").write_text("4242 running\n")
+    order = []
+    cyc, logged, slept = _fill_cycle(fx, lambda s: (fx.state / "inflight").write_text(""))
+    real = cyc.preflight
+    cyc.preflight = lambda: (order.append(("preflight", len(slept))), real())[1]
+    assert cyc.run(launchable=[first])[0] == 0
+    assert order == [("preflight", 1)]                                           # after the one sleep of the wait
+
+
+def test_a_re_attached_first_gate_writes_its_cycles_fill_wait_on_its_batch_row(fx):
+    issue = fx.member(0, bad=True)
+
+    def red(log, proc):
+        log.write_text(log.read_text() + "::error::tests: 1 failed\n")
+        proc.kill()
+    state, cyc, logs, proc = _reattach_fixture(fx, [issue], red)
+    c = state.cycle()
+    c["fill"] = {"for": [4242], "seconds": 90, "end": "clear"}
+    state.save_cycle(c)
+    assert cyc.run()[0] == 0
+    rows = _batch_rows(fx)
+    assert sum("--fill-wait-s 90 --fill-for 4242" in r for r in rows) == 1 and "--verdict red" in rows[0]
