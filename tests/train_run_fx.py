@@ -384,3 +384,9 @@ def _events(kind):
     p = Path(os.environ["AUTOCODER_ISSUE_EVENTS"])
     rows = [json.loads(ln) for ln in p.read_text().splitlines()] if p.exists() else []
     return [e for e in rows if e.get("event") == kind]
+
+
+@pytest.fixture
+def nudge_env():
+    yield
+    os.environ.pop("AUTOCODER_TRAIN_NUDGE_CMD", None)

@@ -14,7 +14,7 @@ import pytest
 
 from train_run_fx import (  # noqa: F401 - `fx` is the fixture
     _batch_rows, _events, _fake_nudge, _five, _launched_issues, _reattach_fixture, _withdraw_after_plan, CLI, Fx,
-    fx, ISSUES_FILE, land_sibling, named_member, Path, R, RED_ONE_FILE, sh, T, tips,
+    fx, nudge_env, ISSUES_FILE, land_sibling, named_member, Path, R, RED_ONE_FILE, sh, T, tips,
 )
 
 

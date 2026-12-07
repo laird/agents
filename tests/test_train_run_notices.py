@@ -6,13 +6,12 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
 import subprocess
 import sys
 
 import pytest
 
-from train_run_fx import _events, _fake_nudge, fx, ISSUES_FILE, land_sibling, named_member, R, sh, T, tips  # noqa: F401 - `fx` is the fixture
+from train_run_fx import _events, _fake_nudge, fx, nudge_env, ISSUES_FILE, land_sibling, named_member, R, sh, T, tips  # noqa: F401 - `fx` is the fixture
 
 
 # ── member accounting survives a failed tracker call ────────────────────────────────────
@@ -227,12 +226,6 @@ def test_conflict_skip_reads_the_files_and_members_judge_candidate_writes():
     assert T.conflict_skip("conflicts with master plus the train so far in a.txt (merge-tree prefilter; no merge driver owns the path)") == (["a.txt"], [])
     assert T.conflict_skip("does not merge clean onto master plus the train so far (a.txt)") is None
     assert T.conflict_skip("queue-held: x") is None
-
-
-@pytest.fixture
-def nudge_env():
-    yield
-    os.environ.pop("AUTOCODER_TRAIN_NUDGE_CMD", None)
 
 
 def _held_conflict(fx):
