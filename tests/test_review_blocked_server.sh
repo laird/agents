@@ -180,6 +180,60 @@ grep -qF "$TOKEN" "$TMP/server.err" && bad "the request log holds the token" || 
 grep -q "GET /api/issues -> 200" "$TMP/server.err" && ok "the request log names method, path and status" \
   || bad "request log: $(head -3 "$TMP/server.err")"
 
+# ── Whole-request deadline (#571) ─────────────────────────────────────────────
+# A per-recv timeout let a client that trickles bytes hold the single-threaded
+# server indefinitely. In-process, with the deadline cut to 1.5 s so the test is quick.
+DEADLINE_OUT=$(python3 - "$SERVER" <<'PYT' 2>&1
+import importlib.util, socket, sys, threading, time
+from http.server import HTTPServer
+spec = importlib.util.spec_from_file_location("rbs", sys.argv[1]); rbs = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rbs)
+rbs.Handler.deadline_seconds = 1.5
+rbs.Handler.token = "t" * 24
+httpd = HTTPServer(("127.0.0.1", 0), rbs.Handler)
+threading.Thread(target=httpd.serve_forever, daemon=True).start()
+port = httpd.server_address[1]
+
+def dropped_after(chunks, gap):
+    """Send chunks gap seconds apart; seconds until the server closes the connection, or None."""
+    s = socket.create_connection(("127.0.0.1", port)); start = time.monotonic()
+    s.settimeout(gap)
+    for c in chunks:
+        try:
+            s.sendall(c)
+            if s.recv(1) == b"":
+                return time.monotonic() - start
+        except socket.timeout:
+            continue
+        except OSError:
+            return time.monotonic() - start
+    return None
+
+def report(name, ok, detail=""):
+    print(("PASS: " if ok else "FAIL: ") + name + ("" if ok else " — " + detail))
+
+# A request line trickled one byte every 0.4 s: each recv is quick, the request never is.
+t = dropped_after([bytes([b]) for b in b"GET /api/issues HTTP/1.1\r\nHost: x\r\n"], 0.4)
+report("a request line trickled byte by byte is dropped at the deadline", t is not None and 1.3 <= t <= 3.5, f"dropped after {t}")
+# Headers sent, then a body that trickles in.
+head = b"POST /api/decision HTTP/1.1\r\nHost: x\r\nX-Review-Token: " + b"t" * 24 + b"\r\nContent-Length: 1000\r\n\r\n"
+t = dropped_after([head] + [b"x"] * 20, 0.4)
+report("a body trickled after the headers is dropped at the deadline", t is not None and 1.3 <= t <= 3.5, f"dropped after {t}")
+# The server is free again: a normal request is answered.
+s = socket.create_connection(("127.0.0.1", port)); s.settimeout(5)
+s.sendall(b"GET /api/whatever HTTP/1.1\r\nHost: x\r\n\r\n")
+line = s.recv(64).split(b"\r\n")[0]
+report("after a dropped request the server answers the next one", line.startswith(b"HTTP/1.0 403"), repr(line))
+httpd.shutdown()
+PYT
+)
+printf '%s\n' "$DEADLINE_OUT" | grep -E '^(PASS|FAIL): ' || bad "the deadline check printed no result: $(printf '%s' "$DEADLINE_OUT" | tail -5)"
+PASS=$((PASS + $(printf '%s\n' "$DEADLINE_OUT" | grep -c '^PASS: ')))
+FAIL=$((FAIL + $(printf '%s\n' "$DEADLINE_OUT" | grep -c '^FAIL: ')))
+case "$DEADLINE_OUT" in *Traceback*) bad "a dropped request logged a traceback: $(printf '%s' "$DEADLINE_OUT" | grep -A3 Traceback | head -6)" ;; esac
+printf '%s' "$DEADLINE_OUT" | grep -q "dropped: request timed out" && ok "a dropped request is logged as a timeout" \
+  || bad "no timeout line in the log: $(printf '%s' "$DEADLINE_OUT" | grep -v '^PASS' | head -3)"
+
 OUT=$(api "$BASE/api/issues")
 eq "after the decisions no blocked issue is left" "$(printf '%s' "$OUT" | jq -c '[.issues[].number]')" "[]"
 

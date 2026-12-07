@@ -37,6 +37,10 @@ the id alone, so a repeat must carry the same body. The page sends each request
 once more when it got no response, so a decision whose answer was lost on the
 way back is not applied twice.
 
+The server answers one request at a time. Each must arrive whole (request line,
+headers and body) within 30 seconds of the connection, or it is dropped
+unanswered, so a client that trickles bytes cannot hold the server (#571).
+
 Every /api/* request must carry the per-run token, printed in the startup URL,
 as an "X-Review-Token" header or a "token" query parameter; without it the
 answer is 403. The server runs the scripts with argument lists, never a shell,
@@ -57,12 +61,14 @@ import argparse
 import collections
 import hashlib
 import hmac
+import io
 import json
 import os
 import re
 import secrets
 import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -72,6 +78,7 @@ BLOCKING_LABELS = ["needs-approval", "needs-design", "needs-clarification",
                    "needs-feedback", "too-complex", "blocked-external", "future", "proposal"]
 ACTIONS = ("approve", "reject", "ask", "skip")
 MAX_BODY = 1 << 20
+REQUEST_DEADLINE = 30  # seconds to receive a whole request: request line, headers and body (#571)
 MAX_REQUEST_ID = 64
 ANSWERED_KEEP = 256
 SCRIPT_TIMEOUT = 300
@@ -246,21 +253,62 @@ def decision_answer(raw):
     return status, result
 
 
+class DeadlineReader(io.RawIOBase):
+    """A socket's read side with one deadline for the whole request (#571).
+
+    A socket timeout bounds each recv, not the request: a client that sends a
+    byte every few seconds would hold the single-threaded server for as long as
+    it likes. Every recv here waits only for what is left of the deadline, and
+    past it the read raises TimeoutError, which BaseHTTPRequestHandler answers
+    by dropping the connection.
+    """
+
+    def __init__(self, sock, deadline):
+        self.sock, self.deadline = sock, deadline
+
+    def readable(self):
+        return True
+
+    def readinto(self, buf):
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError(f"the request was not received within {REQUEST_DEADLINE}s")
+        self.sock.settimeout(left)
+        return self.sock.recv_into(buf)
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "review-blocked"
     token = ""
-    timeout = 30  # a client that stalls mid-request cannot wedge the single-threaded server
+    timeout = 30  # per socket operation; the request as a whole has REQUEST_DEADLINE (#571)
+    deadline_seconds = REQUEST_DEADLINE
     # X-Request-Id -> (status, body) of the POSTs already acted on, oldest first (#566).
     answered = collections.OrderedDict()
     repeat = False
 
+    def setup(self):
+        super().setup()
+        self.rfile = io.BufferedReader(
+            DeadlineReader(self.connection, time.monotonic() + self.deadline_seconds))
+
     def log_message(self, fmt, *args):
         # Never the raw request line: its query string can carry the token.
+        # A timeout can come before the request line was read, so command and
+        # path may not exist yet.
+        command = getattr(self, "command", None)
+        path = urlsplit(getattr(self, "path", "") or "").path
+        if fmt.startswith("Request timed out"):
+            sys.stderr.write("review-blocked-server: %s %s -> dropped: request timed out\n" % (
+                command or "-", path or "-"))
+            return
         sys.stderr.write("review-blocked-server: %s %s -> %s%s\n" % (
-            self.command, urlsplit(self.path).path, args[1] if len(args) > 1 else "-",
+            command, path, args[1] if len(args) > 1 else "-",
             " (repeat, answered from the record)" if self.repeat else ""))
 
     def _send(self, status, body, ctype="application/json"):
+        # The deadline covers receiving the request; the answer gets the usual
+        # per-operation timeout, however long the decision's script took.
+        self.connection.settimeout(self.timeout)
         data = (json.dumps(body) + "\n").encode() if ctype == "application/json" else body.encode()
         self.send_response(status)
         self.send_header("Content-Type", f"{ctype}; charset=utf-8")
