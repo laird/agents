@@ -466,7 +466,7 @@ echo "$OUT" | grep -q "^stage runner: retest of the stage(s) that failed on the 
 echo "$OUT" | grep -q "The stage runner re-runs only the stage(s) that failed: unit" && ok "(v) the merge log names the stages handed to the retest" || bad "(v) merge log line missing: $OUT"
 [ "$(disk_runs)" -eq 2 ] && ok "(v) the disk check ran on the first run and the base run only, not the retest" || bad "(v) disk ran $(disk_runs) time(s); want 2: $OUT"
 [ "$(stage_runs unit)" -eq 2 ] && [ "$(stage_runs lint)" -eq 1 ] && ok "(v) unit ran twice (first run, retest); lint, which passed, only once" || bad "(v) unit $(stage_runs unit), lint $(stage_runs lint): $OUT"
-echo "$OUT" | grep -q "second run of the integrated tree" && bad "(v) the retest was refused by the host: $OUT" || ok "(v) the retest reached a verdict (the failure reproduced)"
+echo "$OUT" | grep -qx "   The failure reproduced on the same tree; judging it against origin/master alone." && ok "(v) the retest reached a verdict (the failure reproduced), not a host refusal" || bad "(v) the retest did not reach a verdict: $OUT"
 [ "$RC" -eq 3 ] && ok "(v) the base run's disk refusal exits 3" || bad "(v) rc=$RC: $OUT"
 echo "$OUT" | grep -q "^::error::merge-to-integration: INFRASTRUCTURE -- the gate did not reach a verdict on origin/master alone (tree [0-9a-f]*) (the integrated tree's first run failed in tests/app.test.sh): ::error::check-disk-space" && ok "(v) the base refusal names the first run's failed file and the refusal" || bad "(v) base refusal wording: $OUT"
 [ "$(origin_master)" = "$BEFORE" ] && ok "(v) nothing pushed" || bad "(v) master moved"
@@ -494,7 +494,7 @@ cat > "$TMP/stages.json" <<JSON
 JSON
 OUT=$(run "$RECORD; $STAGE_RUNNER"); RC=$?
 echo "$OUT" | grep -q "The stage runner re-runs only the stage(s) that failed: unit,journey" && ok "(x) the cancelled stage is handed to the retest with the failed one" || bad "(x) stages handed over: $OUT"
-echo "$OUT" | grep -q "FLAKY" && bad "(x) read as a flake: $OUT" || ok "(x) never FLAKY"
+echo "$OUT" | grep -qx "   The failure reproduced on the same tree; judging it against origin/master alone." && ok "(x) the retest reproduced the red (never FLAKY)" || bad "(x) the retest did not reproduce: $OUT"
 [ "$RC" -eq 2 ] && ok "(x) the reproduced red is this change's (exit 2)" || bad "(x) rc=$RC: $OUT"
 
 TOTAL=$((PASS + FAIL))

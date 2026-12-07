@@ -444,7 +444,7 @@ def test_retest_selection_is_ignored_in_another_worktree(tmp_path):
     env = {"AUTOCODER_GATE_RETEST_STAGES": "unit", "AUTOCODER_GATE_RETEST_DIR": str(tmp_path / "elsewhere")}
     p = run(tmp_path, _retest_stages(log), env=env, expect_rc=0)
     assert sorted(log.read_text().split()) == ["build", "disk", "lint", "unit"], p.stdout
-    assert "retest of the stage" not in p.stdout
+    assert p.stdout.splitlines()[0].startswith("stage runner: 4 stage(s)"), p.stdout  # no selection line first
 
 
 def test_retest_naming_an_unknown_stage_runs_every_stage(tmp_path):
