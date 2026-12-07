@@ -40,12 +40,13 @@ PY
 cat > "$T/bin/tmux" <<'STUB'
 #!/bin/bash
 printf '%s\n' "$*" >> "$TMUX_ARGV_CAPTURE"
-case "$1" in capture-pane) printf '\n\n❯\n' ;; *) exit 0 ;; esac
+case "$1" in capture-pane) printf '\n\n❯\n' ;; send-keys) [ -n "${TMUX_SEND_FAIL:-}" ] && exit 1; exit 0 ;; *) exit 0 ;; esac
 STUB
 cat > "$T/bin/worker-idle" <<'STUB'
 #!/bin/bash
 pane=""; while [ $# -gt 0 ]; do case "$1" in --pane) pane="$2"; shift 2 ;; *) shift ;; esac; done
 case " ${IDLE_BUSY_PANES:-} " in *" $pane "*) exit 1 ;; esac
+case " ${IDLE_UNKNOWN_PANES:-} " in *" $pane "*) exit 2 ;; esac
 exit 0
 STUB
 chmod +x "$T/bin/tmux" "$T/bin/worker-idle"
@@ -92,9 +93,24 @@ nudge --issue 101 --text "rebase please" --dry-run --json
 printf '%s' "$OUT" | python3 -c 'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d["result"]=="dry-run" and d["pane"]=="%101" else 1)' \
   && pass "json: one object naming the result and the pane" || fail "json: $OUT"
 
-echo "=== bad usage: exit 2 ==="
+echo "=== an unprobeable pane: exit 1, nothing sent ==="
+IDLE_UNKNOWN_PANES="%101" nudge --issue 101 --text "rebase please"
+[ "$RC" -eq 1 ] && pass "unprobeable: exit 1" || fail "unprobeable: exit $RC ($OUT)"
+[ "$(sends)" -eq 0 ] && pass "unprobeable: nothing sent" || fail "unprobeable: sent: $(cat "$T/argv")"
+
+echo "=== a send that fails: exit 3, no event ==="
+: > "$T/events.jsonl"
+TMUX_SEND_FAIL=1 nudge --issue 101 --text "rebase please"
+[ "$RC" -eq 3 ] && pass "send failed: exit 3" || fail "send failed: exit $RC ($OUT)"
+[ ! -s "$T/events.jsonl" ] && pass "send failed: no event" || fail "send failed: events: $(cat "$T/events.jsonl")"
+
+echo "=== bad usage: exit 2, never a hang ==="
 nudge --text "x"
 [ "$RC" -eq 2 ] && pass "no --issue: exit 2" || fail "no --issue: exit $RC"
+OUT=$(timeout 10 bash "$SCRIPT" --issue 2>&1); RC=$?
+[ "$RC" -eq 2 ] && pass "a trailing --issue with no value: exit 2" || fail "trailing --issue: exit $RC ($OUT)"
+OUT=$(timeout 10 bash "$SCRIPT" --issue 5 --text 2>&1); RC=$?
+[ "$RC" -eq 2 ] && pass "a trailing --text with no value: exit 2" || fail "trailing --text: exit $RC ($OUT)"
 
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"

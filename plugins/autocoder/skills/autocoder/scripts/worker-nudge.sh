@@ -47,12 +47,12 @@ die() { echo "worker-nudge: $*" >&2; exit 2; }
 ISSUE=""; TEXT=""; DRY=false; JSON=false; REPO=""; MUX="${AUTOCODER_MUX:-}"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --issue) ISSUE="${2:-}"; shift 2 ;;
-    --text) TEXT="${2:-}"; shift 2 ;;
+    --issue|--text|--repo|--mux)
+      [ $# -ge 2 ] || die "$1 needs a value"
+      case "$1" in --issue) ISSUE="$2" ;; --text) TEXT="$2" ;; --repo) REPO="$2" ;; --mux) MUX="$2" ;; esac
+      shift 2 ;;
     --dry-run) DRY=true; shift ;;
     --json) JSON=true; shift ;;
-    --repo) REPO="${2:-}"; shift 2 ;;
-    --mux) MUX="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument '$1' (--help lists them)" ;;
   esac
