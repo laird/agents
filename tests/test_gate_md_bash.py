@@ -10,8 +10,9 @@ that actually run as shell:
 
     SCRIPT_DIR=$( ... locate plugins/autocoder/scripts ... )
     source "${SCRIPT_DIR}/issue-fns.sh"
-    WORK_JSON="${AUTOCODER_WORK_JSON:-/tmp/autocoder-work.json}"
+    WORK_JSON="$(bash "$SCRIPT_DIR/work-plan.sh" path)"; export AUTOCODER_WORK_JSON=...
     bash "$SCRIPT_DIR/fix-loop-gate.sh"; GATE_RC=$?
+    (plus a re-plan when work-plan.sh check refuses another worktree's plan, #574)
 
 That's it. The "phase = triage" / "phase = fix" / "phase = enhance" branches
 in gate.md are markdown sections containing **example** snippets and prose
@@ -95,9 +96,13 @@ def test_main_block_sources_issue_fns():
     assert 'source "${SCRIPT_DIR}/issue-fns.sh"' in b
 
 
-def test_main_block_honors_autocoder_work_json_env():
+def test_main_block_resolves_plan_path_per_worktree():
+    """#574: no shared /tmp literal; the path comes from work-plan.sh (which
+    honours AUTOCODER_WORK_JSON) and the plan's worktree is checked."""
     b = _main_block()
-    assert 'AUTOCODER_WORK_JSON:-/tmp/autocoder-work.json' in b
+    assert '/tmp/autocoder-work.json' not in b
+    assert 'WORK_JSON="$(bash "$SCRIPT_DIR/work-plan.sh" path)"' in b
+    assert 'bash "$SCRIPT_DIR/work-plan.sh" check' in b
 
 
 def test_main_block_invokes_fix_loop_gate_and_captures_rc():
@@ -137,7 +142,7 @@ def _run_main_block(tmp_path: Path, fake_gate_rc: int, work_json_content: str | 
     fake_scripts.mkdir(parents=True)
 
     # Copy real shell deps so `source issue-fns.sh` works.
-    for name in ("issue-fns.sh", "issue-config.sh", "issues-file.py"):
+    for name in ("issue-fns.sh", "issue-config.sh", "issues-file.py", "work-plan.sh"):
         src = SCRIPTS_DIR / name
         (fake_scripts / name).write_bytes(src.read_bytes())
         (fake_scripts / name).chmod(0o755)
@@ -218,6 +223,51 @@ def test_main_block_with_work_rc_zero_for_each_phase(tmp_path, phase, issues):
     work_json_path = tmp_path / "work.json"
     assert work_json_path.exists()
     assert _json.loads(work_json_path.read_text()) == work
+
+
+def _run_with_plans(tmp_path: Path, plans: list[str]):
+    """Run the main block with a fake gate that writes plans[i] on its i-th
+    run (the last one repeats), counting runs in tmp_path/runs."""
+    _run_main_block(tmp_path, fake_gate_rc=0, work_json_content="{}")  # lays out the fake tree
+    fake_gate = tmp_path / "plugins" / "autocoder" / "scripts" / "fix-loop-gate.sh"
+    work_json_path = tmp_path / "work.json"
+    runs = tmp_path / "runs"
+    cases = "".join(
+        f"  {i + 1}) cat > \"{work_json_path}\" <<'JSON'\n{p}\nJSON\n  ;;\n"
+        for i, p in enumerate(plans[:-1]))
+    fake_gate.write_text(
+        "#!/bin/bash\n"
+        f"n=$(( $(cat \"{runs}\" 2>/dev/null || echo 0) + 1 )); echo $n > \"{runs}\"\n"
+        f"case $n in\n{cases}"
+        f"  *) cat > \"{work_json_path}\" <<'JSON'\n{plans[-1]}\nJSON\n  ;;\nesac\nexit 0\n")
+    (runs).unlink(missing_ok=True)
+    wrapped = _main_block() + "\necho \"GATE_RC=$GATE_RC\"\n"
+    env = {**os.environ, "AUTOCODER_WORK_JSON": str(work_json_path),
+           "ISSUE_SOURCE": "file", "ISSUE_DIR_PATH": str(tmp_path / "issues")}
+    return subprocess.run(["bash", "-c", wrapped], cwd=tmp_path, env=env,
+                          capture_output=True, text=True), runs
+
+
+def test_main_block_replans_once_when_plan_is_another_worktrees(tmp_path):
+    """#574: a plan naming another worktree is refused with a named reason and
+    the gate re-plans; the second, own plan is taken."""
+    import json as _json
+    here = str(tmp_path.resolve())
+    foreign = _json.dumps({"phase": "fix", "issue": 7, "worktree": "/elsewhere/wt-9"})
+    own = _json.dumps({"phase": "fix", "issue": 8, "worktree": here})
+    r, runs = _run_with_plans(tmp_path, [foreign, own])
+    assert "GATE_RC=0" in r.stdout, r.stdout + r.stderr
+    assert runs.read_text().strip() == "2"
+    assert "written for worktree /elsewhere/wt-9" in r.stderr
+    assert _json.loads((tmp_path / "work.json").read_text())["issue"] == 8
+
+
+def test_main_block_config_error_when_plan_stays_foreign(tmp_path):
+    import json as _json
+    foreign = _json.dumps({"phase": "fix", "issue": 7, "worktree": "/elsewhere/wt-9"})
+    r, runs = _run_with_plans(tmp_path, [foreign])
+    assert "GATE_RC=2" in r.stdout, r.stdout + r.stderr
+    assert runs.read_text().strip() == "2"
 
 
 # ───────────────────────── prose-routing inventory ─────────────────────────

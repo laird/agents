@@ -53,8 +53,15 @@ if [ ! -f "${SCRIPT_DIR}/issue-fns.sh" ]; then
   exit 1
 fi
 source "${SCRIPT_DIR}/issue-fns.sh"
-WORK_JSON="${AUTOCODER_WORK_JSON:-/tmp/autocoder-work.json}"
+# The plan is private to this worktree (#574): work-plan.sh resolves its path.
+WORK_JSON="$(bash "$SCRIPT_DIR/work-plan.sh" path)"; export AUTOCODER_WORK_JSON="$WORK_JSON"
 bash "$SCRIPT_DIR/fix-loop-gate.sh"; GATE_RC=$?
+# A plan written for another worktree (one AUTOCODER_WORK_JSON shared by two) is
+# refused with a named reason; re-plan once, then treat it as a config error.
+if [ "$GATE_RC" -eq 0 ] && ! bash "$SCRIPT_DIR/work-plan.sh" check; then
+  bash "$SCRIPT_DIR/fix-loop-gate.sh"; GATE_RC=$?
+  if [ "$GATE_RC" -eq 0 ] && ! bash "$SCRIPT_DIR/work-plan.sh" check; then GATE_RC=2; fi
+fi
 ```
 
 Branch on `$GATE_RC`:

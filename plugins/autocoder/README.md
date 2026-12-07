@@ -410,7 +410,7 @@ token in the URL can approve and close issues: keep it to yourself.
 | `/improve-test-coverage` | Analyze and improve test coverage |
 | `/install` | Install stop hook, parallel agent scripts, and check dependencies |
 | `/autocoder-help` | Show help and workflow overview |
-| `/autocoder:gate` | Slim default for `/loop` cron path — branches on `/tmp/autocoder-work.json` phase, delegates to `/autocoder:fix N` |
+| `/autocoder:gate` | Slim default for `/loop` cron path — branches on the work plan's phase, delegates to `/autocoder:fix N` |
 | `/autocoder:dispatch` | Opt-in Haiku-pinned alternative — runs triage cheaply, spawns Sonnet/Opus Task subagent for fix work |
 
 ## Token-Efficient Loop Commands
@@ -419,7 +419,7 @@ Phase 2 and Phase 3 of the fix-loop token-efficiency work added two new commands
 
 ### `/autocoder:gate` (default after Phase 2)
 
-The slim replacement for `/autocoder:fix` on the `/loop` cron path. It reads the work descriptor at `/tmp/autocoder-work.json` (written by `fix-loop-gate.sh`), branches on the `phase` field, and delegates to `/autocoder:fix N` for actual fix work. This avoids loading `fix.md`'s full ~75 KB skill body on every cron tick — `gate.md` is only ~2 KB. It is now the default command invoked by `/fix-loop`.
+The slim replacement for `/autocoder:fix` on the `/loop` cron path. It reads the work descriptor (written by `fix-loop-gate.sh` to a file private to the worktree, `work-plan.sh path`), branches on the `phase` field, and delegates to `/autocoder:fix N` for actual fix work. This avoids loading `fix.md`'s full ~75 KB skill body on every cron tick — `gate.md` is only ~2 KB. It is now the default command invoked by `/fix-loop`.
 
 ### `/autocoder:dispatch` (opt-in, model-split)
 
@@ -430,7 +430,7 @@ An alternative entry point with `model: haiku` pinned in its frontmatter. Use it
 | Env var | Default | Purpose |
 |---------|---------|---------|
 | `LOOP_MODEL_SPLIT` | `0` | When `1`, `/fix-loop` invokes `/autocoder:dispatch` instead of `/autocoder:gate`. |
-| `AUTOCODER_WORK_JSON` | `/tmp/autocoder-work.json` | Path to the work descriptor written by `fix-loop-gate.sh` and read by `/autocoder:gate`. |
+| `AUTOCODER_WORK_JSON` | `<worktree git dir>/autocoder-work.json` | Path to the work descriptor written by `fix-loop-gate.sh` and read by `/autocoder:gate`. Each worktree has its own by default (#574); the plan names its worktree, and a plan written for another worktree is refused, so do not point two worktrees at one path. |
 | `IDLE_SLEEP_MINUTES` | `60` | Idle sleep between cron iterations when no work is available (also exposed as `/fix-loop --sleep N`). |
 
 ## Monitor Workers (`/monitor-workers`)

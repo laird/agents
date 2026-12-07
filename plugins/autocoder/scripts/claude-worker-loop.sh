@@ -49,6 +49,10 @@ HANDOFF_FILE="/tmp/autocoder-next-fix-$$.txt"
 # Unconditional: a value inherited from an enclosing session or loop would make
 # sibling loops claim under one shared id.
 export AUTOCODER_OWNER_PID=$$
+# The gate's work plan, private to this worktree (#574). Resolved once here and
+# handed to every session this loop starts, so gate and fix read the same file.
+AUTOCODER_WORK_JSON="$(bash "$SCRIPT_DIR/work-plan.sh" path)"
+export AUTOCODER_WORK_JSON
 LOG_DIR="${AUTOCODER_LOG_DIR:-/tmp/autocoder-logs}"
 STREAM="${AUTOCODER_STREAM:-1}"
 

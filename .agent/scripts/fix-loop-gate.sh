@@ -6,7 +6,7 @@
 # claims one issue via `issue_claim`. Candidates are tried by tier (#484: hotfix
 # or P0, then security or dependencies, then the rest), then in priority order
 # (priority bugs, then enhancements); the first successful claim wins. Exits
-# 0 + writes a work plan to ${AUTOCODER_WORK_JSON:-/tmp/autocoder-work.json}
+# 0 + writes a work plan (path: `work-plan.sh path`, private to the worktree)
 # when work was claimed. Exits 1 (silently) when the queue is empty or every
 # candidate's claim failed — caller skips the LLM invocation entirely.
 #
@@ -61,7 +61,10 @@
 # worker's claim is the live one. See release_pending_claim.
 #
 # Environment:
-#   AUTOCODER_WORK_JSON        work-plan path (default /tmp/autocoder-work.json)
+#   AUTOCODER_WORK_JSON        work-plan path (default: this worktree's git dir,
+#                              autocoder-work.json; see work-plan.sh, #574). Every
+#                              plan carries "worktree":"<path>", and readers refuse
+#                              a plan written for another worktree.
 #   AUTOCODER_CLAIM_MAX_TRIES  claim attempts per tick before giving up
 #                              (default 10), so a backend whose claims all fail
 #                              does not scan hundreds of issues per tick.
@@ -75,7 +78,10 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORK_JSON="${AUTOCODER_WORK_JSON:-/tmp/autocoder-work.json}"
+# The plan is private to this worktree and names it; it is replaced atomically,
+# so a reader never sees half of one (#574).
+WORK_JSON="$(bash "${SCRIPT_DIR}/work-plan.sh" path)"
+write_plan() { AUTOCODER_WORK_JSON="$WORK_JSON" bash "${SCRIPT_DIR}/work-plan.sh" write; }
 MAX_TRIES="${AUTOCODER_CLAIM_MAX_TRIES:-10}"
 CLAIM_WINDOW_S="${AUTOCODER_CLAIM_WINDOW_S:-120}"
 
@@ -128,7 +134,7 @@ if [ -f "${SCRIPT_DIR}/worker-state-fns.sh" ]; then
     # The time of the first failed read of the held issue, kept beside the record.
     UNREADABLE_STAMP="$(worker_state_file 2>/dev/null || echo /nonexistent/x).unreadable"
     case "$RESUME_RC" in
-      0) rm -f "$UNREADABLE_STAMP"; printf '%s\n' "$RESUME_PLAN" > "$WORK_JSON"; exit 0 ;;
+      0) rm -f "$UNREADABLE_STAMP"; printf '%s\n' "$RESUME_PLAN" | write_plan; exit 0 ;;
       2) rm -f "$UNREADABLE_STAMP"; exit 1 ;;   # holding an issue that cannot resume this tick: never claim over it
       1) # issue_get failed and the record was kept (#362). Falling through
          # would claim fresh work and overwrite it. A cleared record (the
@@ -388,7 +394,7 @@ case "$PHASE" in
     # triage is every worker's job and the next tick's; the dispatch is this one's.
     if [ -z "$D_ISSUE" ]; then
       issues_json="[$(echo "$REST" | tr ' ' ',')]"
-      printf '{"phase":"triage","issues":%s}\n' "$issues_json" > "$WORK_JSON"
+      printf '{"phase":"triage","issues":%s}\n' "$issues_json" | write_plan
       exit 0
     fi
     CLASSIFICATION=""
@@ -643,7 +649,7 @@ dispatch_take() {
         case "$rc" in
           0) echo "fix-loop-gate: resuming dispatched #${n} (by ${by}: ${note}), this worktree's own held claim" >&2
              dispatch_remove "$DISPATCH_DIR" "$DISPATCH_OWN"
-             printf '%s\n' "$plan" | sed 's/}$/,"dispatched":true}/' > "$WORK_JSON"
+             printf '%s\n' "$plan" | sed 's/}$/,"dispatched":true}/' | write_plan
              exit 0 ;;
           2) echo "fix-loop-gate: dispatched #${n} is this worktree's held claim but the tree is dirty; keeping the dispatch for the next tick" >&2
              return 1 ;;
@@ -681,9 +687,9 @@ dispatch_take() {
   case " $ls " in *" enhancement "*) phase=enhance ;; *) phase=fix ;; esac
   prio="$(printf '%s' "$json" | jq -r '[.labels[]?.name | select(test("^P[0-3]$"))] | sort | .[0] // "P2"' 2>/dev/null || echo P2)"
   if [ "$phase" = fix ]; then
-    printf '{"phase":"fix","issue":%s,"priority":"%s","dispatched":true}\n' "$n" "$prio" > "$WORK_JSON"
+    printf '{"phase":"fix","issue":%s,"priority":"%s","dispatched":true}\n' "$n" "$prio" | write_plan
   else
-    printf '{"phase":"enhance","issue":%s,"dispatched":true}\n' "$n" > "$WORK_JSON"
+    printf '{"phase":"enhance","issue":%s,"dispatched":true}\n' "$n" | write_plan
   fi
   PENDING_CLAIM=""   # handed off: the work plan names it
   dispatch_remove "$DISPATCH_DIR" "$DISPATCH_OWN"
@@ -749,9 +755,9 @@ while read -r PHASE ISSUE_NUM PRIORITY KIND <&3; do
   worker_state_set "$ISSUE_NUM" "$CLAIM_MS" "$SESSION_ID"
   if [ "$PHASE" = "FIX" ]; then
     printf '{"phase":"fix","issue":%s,"priority":"%s"}\n' \
-      "$ISSUE_NUM" "$PRIORITY" > "$WORK_JSON"
+      "$ISSUE_NUM" "$PRIORITY" | write_plan
   else
-    printf '{"phase":"enhance","issue":%s}\n' "$ISSUE_NUM" > "$WORK_JSON"
+    printf '{"phase":"enhance","issue":%s}\n' "$ISSUE_NUM" | write_plan
   fi
   PENDING_CLAIM=""   # handed off: the work plan names it
   exit 0
