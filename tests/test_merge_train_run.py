@@ -2754,16 +2754,26 @@ def test_sigterm_to_the_daemon_mid_gate_leaves_the_gate_running_and_writes_no_ab
         assert (state.dir / R.GATE_PID).exists() and R.live_gate(state)["pid"] == gate["pid"]
         assert _batch_rows(fx) == []                                  # no batch row at all, so never `aborted`
         assert json.loads((state.dir / "daemon.json").read_text())["verdict"] == "signalled"
-        # a cycle started meanwhile plans nothing beside the live gate (no second gate, the record kept)
-        logs = []
-        assert R.Cycle(fx.rc(), log=logs.append).run()[0] == 1
-        assert any("still live" in m for m in logs) and len(fx.gates()) == 0 and state.cycle().get("gate")
-        # the gate lands by itself, and the next cycle reconciles the record against git
-        (fx.state / "release").touch()
-        _wait_gone(gate["pid"])
-        assert fx.on_master(0) and R.live_gate(state) is None
-        assert fx.run()[0] == 0 and fx.state_of(issue).lower() == "closed" and state.cycle() == {}
-        assert not any("aborted" in r for r in _batch_rows(fx))
+        # #559: a new daemon re-attaches to the live gate: it plans nothing, launches no second gate, follows the gate
+        # to its verdict and closes the cycle out once
+        log2 = open(fx.root / "daemon2.out", "w")
+        d2 = subprocess.Popen([sys.executable, str(CLI), "daemon", "--once", "--interval", "0"], cwd=fx.work, stdout=log2, stderr=subprocess.STDOUT)
+        try:
+            _wait_for(lambda: "re-attaching to the gate g1" in (fx.root / "daemon2.out").read_text(), what="the new daemon to re-attach")
+            assert d2.poll() is None and state.cycle().get("gate") and fx.gates() == []   # following it; nothing gated
+            (fx.state / "release").touch()
+            assert d2.wait(60) == 0
+        finally:
+            if d2.poll() is None:
+                d2.kill()
+        out2 = (fx.root / "daemon2.out").read_text()
+        assert not re.search(r"merge-train-daemon: (planned \d|plan: )", out2)    # nothing re-planned
+        assert "the re-attached gate's verdict: green" in out2 and fx.on_master(0)
+        assert len(fx.gates()) == 1                                    # the one gate, run once
+        assert fx.state_of(issue).lower() == "closed" and state.cycle() == {} and R.live_gate(state) is None
+        assert not (state.dir / R.GATE_PID).exists()
+        rows = _batch_rows(fx)
+        assert sum("--verdict green" in r and "--gate-s" in r for r in rows) == 1 and not any("aborted" in r for r in rows)
     finally:
         (fx.state / "release").touch()
         if d.poll() is None:
@@ -2862,5 +2872,97 @@ def test_a_live_process_group_under_another_start_time_is_not_the_recorded_gate(
         R.Cycle(fx.rc(), log=logs.append).reconcile()
         assert state.cycle() == {} and not (state.dir / R.GATE_PID).exists()   # reconciled, the stale pidfile removed
         assert p.poll() is None                                                # and nothing was signalled
+    finally:
+        p.kill()
+
+
+def _reattach_fixture(fx, issues, script):
+    """#559: a cycle record whose `gate` entry names a live process (a sleep in its own process group) and a gate log;
+    `script(log, proc)` runs at the cycle's first look and plays the gate's end (it writes the log and ends the proc)."""
+    state = R.State(fx.rc())
+    state.dir.mkdir(parents=True, exist_ok=True)
+    tips = {i: T.git(fx.work, "rev-parse", f"origin/feature/m{n}").stdout.strip() for n, i in enumerate(issues)}
+    proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    start = R._proc_start(proc.pid)
+    log = fx.root / "reattached-g1.log"
+    log.write_text("stage: tests running\n")
+    (state.dir / R.GATE_PID).write_text(f"{proc.pid} {start}\n")
+    members = [{"issue": str(i), "branch": f"feature/m{n}", "tip": tips[i], "status": "gating", "note": ""} for n, i in enumerate(issues)]
+    state.save_cycle({"started": R.now_iso(), "limit": 8, "members": members, "sets": [], "trainBranches": [],
+                      "gate": {"pid": proc.pid, "start": start, "pidfile": str(state.dir / R.GATE_PID), "log": str(log),
+                               "train": "train/reattached", "sha": "1" * 40, "tag": "g1", "startedAt": R.now_iso(),
+                               "members": [str(i) for i in issues], "followerStopped": {"ts": R.now_iso(), "signal": "SIGTERM"}}})
+    logs, looks = [], []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+
+    def sleep(_s):
+        if not looks:
+            script(log, proc)
+            proc.wait()
+        looks.append(1)
+    cyc.sleep = sleep
+    return state, cyc, logs, proc
+
+
+def test_a_cycle_re_attaches_to_a_live_red_gate_and_returns_its_member_without_gating_again(fx):
+    issue = fx.member(0, bad=True)
+
+    def red(log, proc):
+        log.write_text(log.read_text() + "::error::tests: 1 failed\n")
+        proc.kill()
+    state, cyc, logs, proc = _reattach_fixture(fx, [issue], red)
+    assert cyc.run()[0] == 0
+    assert any("re-attaching to the gate g1 of train/reattached" in m for m in logs)
+    assert not any(m.startswith("planned ") or m.startswith("plan:") for m in logs)   # nothing re-planned
+    assert fx.gates() == []                                                            # and no gate launched
+    assert any("gate red" in m for m in logs) and any("the re-attached gate's verdict: red" in m for m in logs)
+    assert "passed without it" in fx.comments(issue) and fx.state_of(issue) == "OPEN"   # bisected: returned to its owner
+    assert state.cycle() == {} and not (state.dir / R.GATE_PID).exists()
+    assert sum("--verdict red" in r for r in _batch_rows(fx)) == 1                     # the verdict, recorded once
+
+
+def test_a_re_attached_gate_that_ends_infra_is_not_re_gated(fx):
+    issues = fx.members(2)
+
+    def infra(log, proc):
+        log.write_text(log.read_text() + "::error::check-disk-space: INFRASTRUCTURE -- full disk (/tmp)\n")
+        proc.kill()
+    state, cyc, logs, proc = _reattach_fixture(fx, issues, infra)
+    assert cyc.run()[0] == 0
+    assert fx.gates() == [] and any("the re-attached gate's verdict: infra" in m for m in logs)
+    assert not any("re-gating" in m for m in logs)
+    assert any("infrastructure red: the cycle ends" in m for m in logs)
+    assert all(fx.state_of(i) == "OPEN" for i in issues) and state.cycle() == {}
+
+
+def test_a_record_whose_gate_pid_is_dead_is_reconciled_and_planned_as_before(fx):
+    issue = fx.member(0)
+    state, cyc, logs, proc = _reattach_fixture(fx, [issue], lambda log, p: None)
+    proc.kill()
+    proc.wait()
+    assert R.live_gate(state) is None
+    assert cyc.run()[0] == 0
+    assert not any("re-attaching" in m for m in logs)
+    assert any("reconciling a cycle left by a dead process" in m for m in logs)
+    assert len(fx.gates()) == 1 and fx.state_of(issue) == "CLOSED"     # planned and gated afresh, as today
+
+
+def test_the_daemon_re_attaches_to_a_live_gate_even_with_nothing_launchable(fx):
+    state = R.State(fx.rc())
+    runs = []
+
+    class Follow:
+        record = {}
+
+        def run(self, size=None, launchable=None):
+            runs.append(launchable)
+            return 0, []
+    p = _fake_live_gate(state)
+    try:
+        said = []
+        d = R.Daemon(fx.rc(), log=said.append, interval=0, once=True, cycle=Follow)
+        assert d.loop() == 0
+        assert runs == [None] and any("re-attaching (gate g1 of train/abc (#7)" in m for m in said)
+        assert json.loads((state.dir / "daemon.json").read_text())["note"] == "re-attached"
     finally:
         p.kill()

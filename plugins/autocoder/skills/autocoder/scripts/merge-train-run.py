@@ -20,7 +20,8 @@
                          flight it returns at once. `--stop --now` returns at once whatever is running.
                          `--pause REASON` / `--resume` hold and release every launch; `--status` says what it
                          is doing. One daemon per state dir. SIGTERM or SIGINT ends a daemon without ending
-                         its live gate: the gate runs on and records its own verdict (train_run.py, Daemon).
+                         its live gate: the gate runs on and records its own verdict (train_run.py, Daemon); the
+                         next daemon re-attaches to it, follows it to its verdict and closes its cycle out (#559).
 
 Common: --repo DIR (default: the current directory), --config FILE (default: the main worktree's
 .autocoder.json, key `train`). Keys: see train_run.py and scripts/README-merge-train-run.md.

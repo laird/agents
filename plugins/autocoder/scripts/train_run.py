@@ -804,6 +804,9 @@ class Cycle:
         self.gates = 0
         self.abandoned = ""   # #523: the line of a gate this cycle abandoned; it ends the cycle
         self.orphan_gate = False   # #558: reconcile found a live gate a stopped follower left; nothing else may land
+        self.reattached = None     # #559: the record's `gate` entry this cycle re-attached to instead of planning
+        self.sleep = time.sleep    # #559: the wait between looks at a re-attached gate (tests pass their own)
+        self.reattach_poll = 5.0
         self.seq = 0
         self.record = {}
         self.landed_total, self.returned_total = [], []
@@ -973,6 +976,9 @@ class Cycle:
         if f.returncode != 0:
             self.log(f"ABORT: git fetch {c.remote} failed in {c.repo}: {f.stderr.strip()}")
             return 3, []
+        gate = live_gate(self.state)
+        if gate:
+            return self.reattach(gate)
         if not self.reconcile():
             return 1, []
         late = self.close_late_landings()
@@ -1067,13 +1073,19 @@ class Cycle:
         # #519, #521, #524: a member withdrawn or held before the first gate, or returned for a conflict at its
         # assembly, is out of the cycle: never bisected, blamed again or counted. What is left is the set the first
         # gate gated.
-        members = self.still_in(members)
+        self.finish(first, self.still_in(members))
+        return 0, []
+
+    def finish(self, first, members, count=True):
+        """The cycle's end after its first gate (or the gate it re-attached to, #559): bisect or attribute a red, log
+        the verdict, move the batch limit (`count`), requeue every member left undecided, and clear the record."""
+        twice = "" if self.reattached else " twice"
         if first == "red":
             self.bisect_or_attribute(members)
         elif first == "infra":
-            self.log("infrastructure red twice: the cycle ends, every member stays in the queue unfaulted")
+            self.log(f"infrastructure red{twice}: the cycle ends, every member stays in the queue unfaulted")
         elif first == "flaky":
-            self.log("flaky red twice: the cycle ends, every member stays in the queue unfaulted; the flaky files are on the report issue")
+            self.log(f"flaky red{twice}: the cycle ends, every member stays in the queue unfaulted; the flaky files are on the report issue")
         elif first == "red-base":
             self.log(f"red {self.cfg.integration}: the cycle ends, every member stays in the queue unfaulted")
         elif first == "regen" and self.regen_returned:
@@ -1092,8 +1104,11 @@ class Cycle:
         verdict = {"green": "green", "red": "red"}.get(first, first)
         self.first_verdict = verdict
         # #7130: the history keeps the verdict's own word (red-base, infra, regen, empty): only green and red move the limit.
-        cur, nxt = self.state.record_batch(len(members), verdict)
-        self.log(f"batch limit {cur} -> {nxt} (first gate {verdict}); landed {len(self.landed_total)}, returned {len(self.returned_total)}")
+        if count:
+            cur, nxt = self.state.record_batch(len(members), verdict)
+            self.log(f"batch limit {cur} -> {nxt} (first gate {verdict}); landed {len(self.landed_total)}, returned {len(self.returned_total)}")
+        else:
+            self.log(f"batch limit unchanged (a re-attached gate after the first, {verdict}); landed {len(self.landed_total)}, returned {len(self.returned_total)}")
         left = [m for m in self.record["members"] if m["status"] in ("planned", "assembled", "gating")]
         self.remember_undecided(left, verdict)
         if left:
@@ -1101,6 +1116,50 @@ class Cycle:
             if self.state.unlaunch(left):
                 self.log(f"cleared the launched marker(s) of {' '.join('#' + m['issue'] for m in left)}: never decided, offered again")
         self.state.clear_cycle()
+
+    def reattach(self, gate):
+        """#559: the cycle record names a gate that still runs (a daemon stopped or restarted mid-gate left it, #558).
+        Follow it to its verdict and close the cycle out as the daemon that launched it would have: land, return or
+        bisect its members, once. Nothing is planned and the same set is never gated again (an infra or flaky verdict
+        ends the cycle instead of re-gating it). The gate is not this process's child, so its exit code is lost: a
+        landing is read from git and the gate's `merged into` line, every other verdict from its log."""
+        self.record = self.state.cycle()
+        self.reattached = gate
+        ids = {str(i) for i in gate.get("members") or []}
+        members = [m for m in self.record.get("members", []) if str(m["issue"]) in ids]
+        train, sha, tag = gate.get("train") or "?", gate.get("sha") or "", str(gate.get("tag") or "g1")
+        log_path = Path(gate.get("log") or "")
+        self.log(f"re-attaching to the {describe_gate(gate)}: following it to its verdict; its members are not re-planned or re-gated")
+        try:
+            self.gates = max(self.gates, int(tag.lstrip("g")))
+        except ValueError:
+            self.gates = max(self.gates, 1)
+        started = gate.get("startedAt")
+        age = _iso_age(started)
+        self.gate_t0 = time.time() - age if age is not None else 0.0   # a stop marker written since the gate began judges it
+        self.gate_ident = (train, sha)
+        try:
+            while gate_alive(gate):
+                self.sleep(self.reattach_poll)
+        except FollowerStopped as e:
+            self.record.setdefault("gate", gate)["followerStopped"] = {"ts": now_iso(), "signal": e.name}
+            self.state.save_cycle(self.record)
+            self.log(f"{e.name}: stopped following the re-attached gate and left it running ({describe_gate(gate)})")
+            raise
+        pidfile = self.state.dir / GATE_PID
+        if _read_gate_pid(pidfile) == (gate.get("pid"), str(gate.get("start") or "")):
+            pidfile.unlink(missing_ok=True)
+        self.record.pop("gate", None)
+        self.state.save_cycle(self.record)
+        gate_s = _iso_age(started) or 0
+        if log_path.is_file():
+            code = 0 if LANDED_RE.search(log_path.read_text(errors="replace")) else 1
+            verdict, line = self.judge(code, log_path, members)
+        else:
+            verdict, line = "abandoned", f"the re-attached gate's log {log_path} is missing"
+        verdict = self.settle(train, members, verdict, line, log_path, gate_s, started or now_iso(), 0, {"infra": 0, "flaky": 0})
+        self.log(f"the re-attached gate's verdict: {verdict}")
+        self.finish(verdict, self.still_in(members), count=(tag == "g1"))
         return 0, []
 
     def remember_undecided(self, left, verdict):
@@ -1262,7 +1321,8 @@ class Cycle:
         gate = old.get("gate")
         if gate_alive(gate):
             # #558: a daemon stopped on a signal left this gate running. Reconciling now would delete its train
-            # branch and plan its members into a second gate beside it; nothing is planned until it ends.
+            # branch and plan its members into a second gate beside it; nothing is planned until it ends. (#559: a
+            # cycle re-attaches to a live gate before it reconciles, so only a gate started since then lands here.)
             self.log(f"ABORT: a gate left running by a stopped follower is still live ({describe_gate(gate)}); "
                      f"nothing is planned until it ends (stop-gate ends it)")
             self.orphan_gate = True
@@ -1609,8 +1669,7 @@ class Cycle:
         (every member conflicted at assembly and was returned; nothing gated, #522), 'withdrawn' (a first or re-planned
         set only: every member was held or withdrawn before its gate, #519, #524) or 'abandoned' (#523: stopped from
         outside or no verdict of its own; the cycle ends with every member in the queue)."""
-        infra_left = self.rc.infra_regates
-        flaky_left = self.rc.flaky_regates
+        regates = {"infra": self.rc.infra_regates, "flaky": self.rc.flaky_regates}
         while True:
             if first or replan:
                 # #519, #524: the first set is the plan's, listed minutes ago, and a re-planned set (the rest after a
@@ -1640,70 +1699,79 @@ class Cycle:
             gate_since = now_iso()
             code, log_path, gate_s = self.run_gate(train, sha, f"g{self.gates + 1}", members)
             verdict, line = self.judge(code, log_path, members)
-            self.log(f"{train} ({' '.join('#' + m['issue'] for m in members)}): gate {verdict}" + (f" ({line})" if line else ""))
-            member_ids = ",".join(m["issue"] for m in members)
-            # The train's batch row: assembly and gate seconds and the verdict it judged. The gate wrote the same
-            # id with the seconds it measured and its stages; the report merges the two. A green batch gets a second
-            # row with the publish seconds once the close-out is done.
-            self.timing("batch", "--batch", batch_id, "--members", member_ids, "--assembly-s", assembly_s, "--gate-s", gate_s,
-                        "--verdict", BATCH_VERDICTS[verdict],
-                        *(["--cause", BATCH_CAUSES[verdict]] if verdict in BATCH_CAUSES else []))
-            if verdict in ("infra", "abandoned"):
-                self.gate_end_event(gate_since, train, gate_s, line)
-            if verdict == "green":
-                landed = T.git(self.cfg.repo, "rev-parse", self.cfg.ref).stdout.strip()
-                t_pub = time.time()
-                self.publish(train, members, landed, log_path)
-                self.timing("batch", "--batch", batch_id, "--members", member_ids, "--publish-s", int(time.time() - t_pub), "--verdict", "green")
-                return "green"
-            T.git(self.cfg.repo, "push", "-q", self.cfg.remote, "--delete", train)
-            if verdict == "empty":
-                self.land_nothing(train, members, line, log_path)
-                return "empty"
-            kept = self.keep_log(log_path, train)
-            # A pass that did not land ends with the fast lane drained: a documents-only commit never re-gates
-            # anyone, so it lands between two gate passes instead of waiting for the whole cycle (a bisecting
-            # cycle runs for hours; the lane starved behind it, laird/agents#379).
-            self.drain_lane()
-            if verdict == "abandoned":
-                # #523: stopped from outside, or no verdict of its own: it says nothing about the members. Nobody
-                # is blamed, returned, bisected or re-gated, and the cycle ends here (budget() refuses the rest).
-                self.abandoned = line
-                self.log(f"gate abandoned ({line}): the cycle ends; nobody blamed, returned, bisected or re-gated; every member stays in the queue at its tip")
-                self.say.report(f"{train}: gate abandoned (`{line[:200]}`, log `{kept}`): it was stopped from outside or ended with no verdict line of its own, so it says nothing about its members. Nobody is blamed, returned, bisected or re-gated; every member stays in the queue at its tip.")
-                return "abandoned"
-            # Only a red that can be attributed is the red a bisection cites: an infrastructure refusal or a
-            # flake says nothing about the members and must not overwrite the line a later return names
-            # (a member was once returned "by elimination" citing an INFRASTRUCTURE line, laird/agents#382).
-            if verdict not in ("infra", "flaky"):
-                self.record["lastRed"] = {"train": train, "line": line, "log": str(kept)}
-            if verdict == "infra":
-                if infra_left > 0:
-                    infra_left -= 1
-                    self.log(f"infrastructure red: re-gating the same {len(members)} member(s) once; nobody is dropped, held out or bisected")
-                    self.say.report(f"{train}: infrastructure red (`{line[:200]}`); re-gating the same members once.")
-                    continue
-                return "infra"
-            if verdict == "flaky":
-                # The gate re-ran the failing files on the same tree and they passed: the failure did not
-                # reproduce, so it is nobody's. The same set is re-gated once (never bisected, nobody returned);
-                # a second flaky verdict ends the cycle with everyone in the queue, and the report names the
-                # flaky files so the flake is filed rather than landed over (laird/agents#378).
-                if flaky_left > 0:
-                    flaky_left -= 1
-                    self.log(f"flaky red: the failing files passed on a second run of the same tree; re-gating the same {len(members)} member(s) once; nobody is dropped, held out or bisected")
-                    self.say.report(f"{train}: flaky red (`{line[:200]}`): the failing files passed on a second run of the same tree; re-gating the same members once. File the flake; it is never landed over.")
-                    continue
-                self.say.report(f"{train}: flaky red twice (`{line[:200]}`): the cycle ends with every member in the queue, unfaulted; file the flake.")
-                return "flaky"
-            if verdict == "red-base":
-                base_red = red_base_files(log_path.read_text(errors="replace"))
-                self.red_base_hook(train, line, kept, base_red)
-                self.reoffer_on_red_base(base_red)
-                self.log(f"red {self.cfg.integration}, not a member's: the gate re-ran the failing file(s) on {self.cfg.ref} alone and they fail there too; nobody is dropped, held out, bisected or re-gated")
-                self.say.report(f"{train}: red `{self.cfg.integration}`, not a member's (`{line[:200]}`). The gate re-ran the file(s) that failed on the integrated tree on `{self.cfg.ref}` alone and they fail there too, so no member owns this red: nobody dropped, held out or re-gated (it would fail the same way on the same base); every member stays in the queue as it is. Open or cite the issue for red `{self.cfg.integration}` and fix it forward; the next train takes them.")
-                return "red-base"
-            return "red"
+            verdict = self.settle(train, members, verdict, line, log_path, gate_s, gate_since, assembly_s, regates)
+            if verdict != "regate":
+                return verdict
+
+    def settle(self, train, members, verdict, line, log_path, gate_s, gate_since, assembly_s, regates):
+        """Act on one gate's verdict (gate_set's, or a re-attached gate's, #559): the log line, the batch row, the
+        landing, the report, the train branch. Returns the verdict, or `regate` while `regates` (`infra`, `flaky`:
+        the re-gates left, decremented here) allows the same set again."""
+        self.log(f"{train} ({' '.join('#' + m['issue'] for m in members)}): gate {verdict}" + (f" ({line})" if line else ""))
+        batch_id = train.replace("/", "-")
+        member_ids = ",".join(m["issue"] for m in members)
+        # The train's batch row: assembly and gate seconds and the verdict it judged. The gate wrote the same
+        # id with the seconds it measured and its stages; the report merges the two. A green batch gets a second
+        # row with the publish seconds once the close-out is done.
+        self.timing("batch", "--batch", batch_id, "--members", member_ids, "--assembly-s", assembly_s, "--gate-s", gate_s,
+                    "--verdict", BATCH_VERDICTS[verdict],
+                    *(["--cause", BATCH_CAUSES[verdict]] if verdict in BATCH_CAUSES else []))
+        if verdict in ("infra", "abandoned"):
+            self.gate_end_event(gate_since, train, gate_s, line)
+        if verdict == "green":
+            landed = T.git(self.cfg.repo, "rev-parse", self.cfg.ref).stdout.strip()
+            t_pub = time.time()
+            self.publish(train, members, landed, log_path)
+            self.timing("batch", "--batch", batch_id, "--members", member_ids, "--publish-s", int(time.time() - t_pub), "--verdict", "green")
+            return "green"
+        T.git(self.cfg.repo, "push", "-q", self.cfg.remote, "--delete", train)
+        if verdict == "empty":
+            self.land_nothing(train, members, line, log_path)
+            return "empty"
+        kept = self.keep_log(log_path, train)
+        # A pass that did not land ends with the fast lane drained: a documents-only commit never re-gates
+        # anyone, so it lands between two gate passes instead of waiting for the whole cycle (a bisecting
+        # cycle runs for hours; the lane starved behind it, laird/agents#379).
+        self.drain_lane()
+        if verdict == "abandoned":
+            # #523: stopped from outside, or no verdict of its own: it says nothing about the members. Nobody
+            # is blamed, returned, bisected or re-gated, and the cycle ends here (budget() refuses the rest).
+            self.abandoned = line
+            self.log(f"gate abandoned ({line}): the cycle ends; nobody blamed, returned, bisected or re-gated; every member stays in the queue at its tip")
+            self.say.report(f"{train}: gate abandoned (`{line[:200]}`, log `{kept}`): it was stopped from outside or ended with no verdict line of its own, so it says nothing about its members. Nobody is blamed, returned, bisected or re-gated; every member stays in the queue at its tip.")
+            return "abandoned"
+        # Only a red that can be attributed is the red a bisection cites: an infrastructure refusal or a
+        # flake says nothing about the members and must not overwrite the line a later return names
+        # (a member was once returned "by elimination" citing an INFRASTRUCTURE line, laird/agents#382).
+        if verdict not in ("infra", "flaky"):
+            self.record["lastRed"] = {"train": train, "line": line, "log": str(kept)}
+        if verdict == "infra":
+            if regates["infra"] > 0:
+                regates["infra"] -= 1
+                self.log(f"infrastructure red: re-gating the same {len(members)} member(s) once; nobody is dropped, held out or bisected")
+                self.say.report(f"{train}: infrastructure red (`{line[:200]}`); re-gating the same members once.")
+                return "regate"
+            return "infra"
+        if verdict == "flaky":
+            # The gate re-ran the failing files on the same tree and they passed: the failure did not
+            # reproduce, so it is nobody's. The same set is re-gated once (never bisected, nobody returned);
+            # a second flaky verdict ends the cycle with everyone in the queue, and the report names the
+            # flaky files so the flake is filed rather than landed over (laird/agents#378).
+            if regates["flaky"] > 0:
+                regates["flaky"] -= 1
+                self.log(f"flaky red: the failing files passed on a second run of the same tree; re-gating the same {len(members)} member(s) once; nobody is dropped, held out or bisected")
+                self.say.report(f"{train}: flaky red (`{line[:200]}`): the failing files passed on a second run of the same tree; re-gating the same members once. File the flake; it is never landed over.")
+                return "regate"
+            self.say.report(f"{train}: flaky red twice (`{line[:200]}`): the cycle ends with every member in the queue, unfaulted; file the flake.")
+            return "flaky"
+        if verdict == "red-base":
+            base_red = red_base_files(log_path.read_text(errors="replace"))
+            self.red_base_hook(train, line, kept, base_red)
+            self.reoffer_on_red_base(base_red)
+            self.log(f"red {self.cfg.integration}, not a member's: the gate re-ran the failing file(s) on {self.cfg.ref} alone and they fail there too; nobody is dropped, held out, bisected or re-gated")
+            self.say.report(f"{train}: red `{self.cfg.integration}`, not a member's (`{line[:200]}`). The gate re-ran the file(s) that failed on the integrated tree on `{self.cfg.ref}` alone and they fail there too, so no member owns this red: nobody dropped, held out or re-gated (it would fail the same way on the same base); every member stays in the queue as it is. Open or cite the issue for red `{self.cfg.integration}` and fix it forward; the next train takes them.")
+            return "red-base"
+        return "red"
 
     @staticmethod
     def still_in(members):
@@ -2322,7 +2390,8 @@ class Daemon:
 
     #558: SIGTERM or SIGINT ends the daemon without ending a live gate. The follower stops; the gate runs on in its own
     process group, records its own verdict, and stays named in gate.pid and the cycle record's `gate` entry. No batch
-    row is written for it, so it is never `aborted`. Until it ends, a new cycle plans nothing (reconcile).
+    row is written for it, so it is never `aborted`. #559: the next daemon (or `run`) re-attaches to that gate instead of
+    planning: it follows the gate to its verdict and closes the cycle out (land, return or bisect) once, gating nothing again.
 
     The READY-to-launch gap is a `launched` ledger row per member, written by the cycle (whoever ran
     it), so the weekly report shows the row whether the launch was a person's or the daemon's.
@@ -2547,6 +2616,16 @@ class Daemon:
         if not lease_free(self.state):
             self._record("train-live", [])
             return "train-live"
+        gate = live_gate(self.state)
+        if gate:
+            # #559: a gate an earlier daemon left running (a stop or restart mid-gate, #558): its members are in no
+            # queue state the listing would launch, so the cycle is run for it whatever the queue holds.
+            members = [int(i) for i in gate.get("members") or [] if str(i).isdigit()]
+            self.log(f"a gate left by an earlier daemon is live; re-attaching ({describe_gate(gate)})")
+            self._record("re-attaching", members)
+            code, _ = self.cycle().run()
+            self._record(f"cycle:{code}", members, "re-attached")
+            return f"cycle:{code}"
         # #529: queued tracker writes are retried on every tick, not only when a cycle runs; no train holds the
         # lease here, so nothing else writes pending.json meanwhile.
         Reporter(self.rc, self.state, self.log).flush()
