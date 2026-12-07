@@ -475,6 +475,8 @@ class PlanSteps:
         for m in old.get("members", []):
             if m["status"] in ("landed", "returned", "nothing"):
                 continue
+            # No siblings (#545): after a red gate the record cannot say which members the landed tree held (a member
+            # bisected out stays `gating`), and a false duplicate-add closes work that never landed; a requeue is cheaper.
             proof = T.landing_proof(self.cfg, m["tip"])
             if proof:
                 # The branch's tip now is not necessarily the commit this member landed in (another landing may have
