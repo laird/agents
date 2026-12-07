@@ -103,7 +103,9 @@ class Landing:
         if red_base:
             self.log(f"{train} landed on a red {c.integration}: {red_base.group(0)[:200]}")
             self.say.report(f"{train}: landed on a RED `{c.integration}` (`{red_base.group(0)[:200]}`): the file(s) that failed on the integrated tree fail on `{c.ref}` alone too, so that red is the integration branch's, not this train's; it was red before this landing and is red after it. Open or cite its issue and fix it forward.")
-        proofs = {m["issue"]: T.landing_proof(c, m["tip"], landed) for m in members}
+        # Each member's siblings are the other members' tips: a duplicate-add proof needs one of them to have added
+        # the run the re-merge adds again (#545).
+        proofs = {m["issue"]: T.landing_proof(c, m["tip"], landed, [o["tip"] for o in members if o is not m]) for m in members}
         unlanded = [m for m in members if not proofs[m["issue"]]]
         for m in members:
             if m in unlanded:
@@ -170,7 +172,8 @@ class Landing:
     def _close_out(self, m, landed, train, proof="ancestor", landed_is_this=True):
         c = self.cfg
         cur = remote_tip(c, m["branch"])
-        kept = bool(cur) and not T.landing_proof(c, cur, landed)
+        # The recorded tip is the one the caller proved (with its siblings, #545): only a branch that moved since is kept.
+        kept = bool(cur) and cur != m["tip"] and not T.landing_proof(c, cur, landed)
         self._set_status([m], "landed", landed[:10])
         self.landed_total.append(m["issue"])
         self.timing("change", "--issue", m["issue"], "--event", "landed", "--batch", train.replace("/", "-"), *(["--sha", landed] if landed_is_this else []))

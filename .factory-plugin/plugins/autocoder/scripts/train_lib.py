@@ -432,7 +432,7 @@ def short_tip(cfg: Config, branch: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else "-"
 
 
-def landing_proof(cfg: Config, tip, ref=None) -> str:
+def landing_proof(cfg: Config, tip, ref=None, siblings=()) -> str:
     """How <ref> (default: the integration branch) carries <tip>'s work; "" when it does not.
 
     `ancestor`  tip is in ref's history (a merge or fast-forward landing);
@@ -461,6 +461,18 @@ def landing_proof(cfg: Config, tip, ref=None) -> str:
                 onto an integration branch that moved under it) holds the member's rows in another order,
                 and the re-merge puts them back. Same rows in a driver-owned file: the work is there. A
                 reorder in a file no driver owns is the branch's own change and proves nothing.
+    `duplicate-add: <paths>`
+                merging tip into ref is clean but adds lines to ref, and nothing else: in each differing path
+                (a modification, no custom merge driver) the re-merge only ADDS lines, each re-added run is
+                already in ref's copy, and every non-blank line tip added since the merge base is in ref. Two
+                members that added the same function at the same spot are folded into one copy by the
+                landing; a member's stale hunk then no longer lines up with ref's context, so git adds it a
+                second time instead of recognising it as present (#545). Granted only with <siblings>, the
+                tips of the OTHER members of the same landing: each re-added run must be one this member and
+                a sibling both added. A copy ref holds for another reason (boilerplate the file already had)
+                is not the member's, so without that sibling evidence the member is unproven.
+                The run need not be where the member put it (the fold puts the one copy elsewhere), so a
+                sibling's identical run anywhere in the file counts: the identical code is in the landing.
     A tip with no commit of its own (ref already is its tip) is `ancestor`.
 
     A path merged by one of `regeneratedMergeDrivers` keeps ref's copy in the re-merge (its driver is
@@ -486,6 +498,9 @@ def landing_proof(cfg: Config, tip, ref=None) -> str:
             return "content"
         if same_rows_in_driver_owned_paths(cfg, ref, ref_tree, merged_tree):
             return "rows"
+        dup = duplicate_add_paths(cfg, ref, tip, ref_tree, merged_tree, siblings)
+        if dup:
+            return "duplicate-add: " + ", ".join(dup[:5]) + (f" and {len(dup) - 5} more" if len(dup) > 5 else "")
     conflicted = {ln.split("\t", 1)[1] for ln in lines[1:] if "\t" in ln}
     ignored = differs_only_in_driver_owned_paths(cfg, ref, tip, ref_tree, merged_tree, conflicted)
     if ignored:
@@ -548,6 +563,106 @@ def lines_present_in_conflicted_paths(cfg: Config, ref, tip, ref_tree, merged_tr
         if _first_retained_removal(ref_counts, removed_lines) is not None:
             return [], []
     return sorted(conflicted), ignored
+
+
+def _added_blocks(diff_text):
+    """The runs of added lines of a `git diff -U0`, each as its list of non-blank lines (empty runs dropped)."""
+    blocks, run = [], []
+    for ln in diff_text.split("\n"):
+        if ln.startswith("+") and not ln.startswith("+++"):
+            if ln[1:].strip():
+                run.append(ln[1:].rstrip("\r"))
+            continue
+        if run:
+            blocks.append(run)
+        run = []
+    if run:
+        blocks.append(run)
+    return blocks
+
+
+def _nonblank_lines(cfg: Config, spec):
+    blob = subprocess.run(["git", "-C", str(cfg.repo), "cat-file", "-p", spec], capture_output=True).stdout
+    return [ln.decode("utf-8", "replace").rstrip("\r") for ln in blob.split(b"\n") if ln.strip()]
+
+
+def _holds_block(lines, block):
+    """True when <block> occurs in <lines> as a contiguous run."""
+    n = len(block)
+    return any(lines[i:i + n] == block for i in range(len(lines) - n + 1))
+
+
+def _in_some_block(blocks, block):
+    return any(_holds_block(b, block) for b in blocks)
+
+
+# A re-added run shorter than this is not evidence of a folded duplicate: a single `return None`, `}` or
+# `pass` occurs elsewhere in most files and in most branches' additions (#545).
+DUPLICATE_MIN_LINES = 2
+
+
+def _readded_blocks(cfg: Config, ref_tree, merged_tree, p):
+    """The runs <merged_tree>:<p> adds to <ref_tree>:<p> (non-blank lines, contiguous) when it ONLY adds, each
+    run is at least DUPLICATE_MIN_LINES long and each already occurs in <ref_tree>:<p> as a contiguous run:
+    the duplicate-add shape (#545). None when the path is not that shape."""
+    d = git(cfg.repo, "diff", "-U0", "--no-color", "--no-renames", ref_tree, merged_tree, "--", p)
+    if d.returncode != 0:
+        return None
+    if any(ln.startswith("-") and not ln.startswith("---") for ln in d.stdout.split("\n")):
+        return None
+    blocks = _added_blocks(d.stdout)
+    held = _nonblank_lines(cfg, f"{ref_tree}:{p}")
+    if blocks and all(len(b) >= DUPLICATE_MIN_LINES and _holds_block(held, b) for b in blocks):
+        return blocks
+    return None
+
+
+def _own_added_blocks(cfg: Config, ref, tip, p):
+    """The runs <tip> added to <p> since its merge base with <ref> ([] when it has none, or no such file)."""
+    base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
+    if not base:
+        return []
+    return _added_blocks(git(cfg.repo, "diff", "-U0", "--no-color", "--no-renames", base, tip, "--", p).stdout)
+
+
+def duplicate_add_paths(cfg: Config, ref, tip, ref_tree, merged_tree, siblings=()):
+    """The sorted paths in which a CLEAN re-merge of <tip> into <ref> differs from <ref> only by re-adding
+    lines <ref> already holds, when every differing path is such a path (a modification with a built-in merge
+    driver), every non-blank line <tip> added since the merge base is in <ref> with no removal of <tip>'s
+    retained, and every re-added run is one <tip> and one of <siblings> (the other members of the same
+    landing) both added: the landing folded their two copies into one (#545). [] otherwise, and always []
+    with no siblings: a run <ref> holds that no sibling added is not proven to be this member's."""
+    siblings = [s for s in siblings if s and s != tip]
+    if not siblings:
+        return []
+    status = git(cfg.repo, "diff", "--name-status", "--no-renames", "-z", ref_tree, merged_tree).stdout.split("\0")
+    pairs = [(status[i], status[i + 1]) for i in range(0, len(status) - 1, 2)]
+    if not pairs or any(st != "M" for st, _ in pairs):
+        return []
+    paths = sorted(p for _, p in pairs)
+    drivers = merge_driver_attrs(cfg, ref, paths)
+    if any(drivers.get(p, "") not in BUILTIN_MERGE_DRIVERS for p in paths):
+        return []
+    base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
+    if not base:
+        return []
+    for p in paths:
+        readded = _readded_blocks(cfg, ref_tree, merged_tree, p)
+        if readded is None:
+            return []
+        if any(git(cfg.repo, "rev-parse", "-q", "--verify", f"{side}:{p}").returncode for side in (base, tip)):
+            return []
+        _, added_lines, removed_lines = _net_changed_lines(cfg, f"{base}:{p}", f"{tip}:{p}")
+        ref_counts = _line_counts(cfg, f"{ref}:{p}")
+        if _first_short_added(cfg, f"{tip}:{p}", ref_counts, added_lines) is not None:
+            return []
+        if _first_retained_removal(ref_counts, removed_lines) is not None:
+            return []
+        mine = _own_added_blocks(cfg, ref, tip, p)
+        theirs = [b for s in siblings for b in _own_added_blocks(cfg, ref, s, p)]
+        if not all(_in_some_block(mine, b) and _in_some_block(theirs, b) for b in readded):
+            return []
+    return paths
 
 
 # merge drivers git implements itself, plus the attribute states check-attr reports when no named driver
@@ -682,6 +797,21 @@ def landing_gap(cfg: Config, tip, ref=None) -> str:
         retained = _first_retained_removal(ref_counts, removed_lines)
         if retained is not None:
             return f"{p}: retained removed line {_show_added_line(retained)}"
+    # Nothing missing and nothing retained: say what the re-merge does instead of implying lost work (#545).
+    keep_ours = [x for d in cfg.regenerated_drivers for x in ("-c", f"merge.{d}.driver=true")]
+    merged = git(cfg.repo, *keep_ours, "merge-tree", "--write-tree", "--no-messages", ref, tip)
+    if merged.returncode == 0:
+        merged_tree = merged.stdout.split("\n")[0].strip()
+        ref_tree = git(cfg.repo, "rev-parse", f"{ref}^{{tree}}").stdout.strip()
+        status = git(cfg.repo, "diff", "--name-status", "--no-renames", "-z", ref_tree, merged_tree).stdout.split("\0")
+        pairs = [(status[i], status[i + 1]) for i in range(0, len(status) - 1, 2)]
+        differ = [p for _, p in pairs]
+        kinds = merge_driver_attrs(cfg, ref, differ)
+        dup = [p for st, p in pairs if st == "M" and kinds.get(p, "") in BUILTIN_MERGE_DRIVERS
+               and _readded_blocks(cfg, ref_tree, merged_tree, p) is not None]
+        # Only when every other difference is a driver's artefact: a missing file is not a duplicate.
+        if dup and all(p in dup or kinds.get(p, "") not in BUILTIN_MERGE_DRIVERS for p in differ):
+            return f"re-merge duplicates lines {ref} already holds in {', '.join(dup[:5])}"
     return ""
 
 

@@ -12,6 +12,25 @@ import pytest
 from train_run_fx import fx, ISSUES_FILE, R, sh, T, tips  # noqa: F401 - `fx` is the fixture
 
 
+def test_publish_proves_each_member_with_the_other_members_tips_as_its_siblings(fx, monkeypatch):
+    """#545: a duplicate-add proof needs another member of the same landing to have added the run the re-merge adds
+    again, so the close-out proves each member with the other members' tips, and never with its own."""
+    fx.members(3)
+    before = tips(fx, 3)
+    (fx.state / "squash").write_text("")
+    seen, real = {}, T.landing_proof
+
+    def spy(cfg, tip, ref=None, siblings=()):
+        if ref is not None and siblings:
+            seen[tip] = sorted(siblings)
+        return real(cfg, tip, ref, siblings)
+
+    monkeypatch.setattr(T, "landing_proof", spy)
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1
+    assert seen == {t: sorted(x for x in before if x != t) for t in before}
+
+
 def test_a_squash_landing_closes_every_member_by_its_content(fx):
     """4.38.0+ lands a train as ONE squash commit, so no member tip is an ancestor of master and no member
     commit is patch-equivalent to one there; the content proof closes them."""

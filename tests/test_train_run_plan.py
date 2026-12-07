@@ -679,6 +679,24 @@ def test_a_resumed_close_out_names_no_commit_in_its_landed_row(fx):
     assert len(rows) == 1 and "--sha" not in rows[0]
 
 
+def test_a_dead_process_reconcile_never_proves_a_member_with_siblings(fx, monkeypatch):
+    """#545: a member bisected out of a red gate keeps `gating`, so the record cannot name the landed set; the reconcile
+    passes no siblings and can never grant duplicate-add (a folded member is requeued, never falsely closed)."""
+    issues = fx.members(3)
+    tips = [T.git(fx.work, "rev-parse", f"origin/feature/m{i}").stdout.strip() for i in range(3)]
+    st = R.State(fx.rc())
+    st.save_cycle({"started": "then", "members": [{"issue": str(issues[i]), "branch": f"feature/m{i}", "tip": tips[i],
+                                                   "status": "gating", "note": ""} for i in range(3)]})
+    calls, real = [], T.landing_proof
+
+    def spy(cfg, tip, ref=None, siblings=()):
+        calls.append(list(siblings))
+        return real(cfg, tip, ref, siblings)
+
+    monkeypatch.setattr(T, "landing_proof", spy)
+    R.Cycle(fx.rc(), log=lambda m: None).reconcile()
+    assert calls and all(s == [] for s in calls)
+
 # ── a plan never drops a labelled item silently (every item has a row, the tick's list is compared, a ledger event) ──
 def short_read_for(real, issue):
     """A tracker whose `issue_get` of <issue> comes back short: exit 0 and no comment, the shape a read under transport

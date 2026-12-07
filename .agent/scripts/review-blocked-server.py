@@ -289,10 +289,6 @@ class DeadlineReader(io.RawIOBase):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "review-blocked"
-    # A request line that fails to parse never assigns request_version, so the
-    # stdlib default (HTTP/0.9) would answer with the error page and no status
-    # line. This server speaks HTTP/1.0: the client must see the 400 or 505 (#572).
-    default_request_version = "HTTP/1.0"
     token = ""
     timeout = 30  # per socket operation; the request as a whole has REQUEST_DEADLINE (#571)
     deadline_seconds = REQUEST_DEADLINE
@@ -324,6 +320,27 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("review-blocked-server: %s %s -> %s%s\n" % (
             command, path, status,
             " (repeat, answered from the record)" if self.repeat else ""))
+
+    def send_error(self, code, message=None, explain=None):
+        # parse_request leaves request_version at the HTTP/0.9 default when
+        # the request line fails to parse, so the stdlib send_error sends
+        # only its HTML body: the status line and headers are suppressed for
+        # HTTP/0.9, and the client gets a body with no status line at all
+        # (#572). Answer as HTTP/1.0, by status alone, with no body, and
+        # never quote the raw line: its query string can carry the token.
+        # send_response logs the same status through log_message, and the
+        # "code %d" line below is skipped there, so the message never
+        # reaches the log either.
+        try:
+            shortmsg, _longmsg = self.responses[code]
+        except KeyError:
+            shortmsg = "???"
+        self.log_error("code %d, message %s", code, message)
+        self.request_version = self.protocol_version
+        self.send_response(code, shortmsg)
+        self.send_header("Connection", "close")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _send(self, status, body, ctype="application/json"):
         # The deadline covers receiving the request; the answer gets the usual
