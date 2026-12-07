@@ -496,12 +496,14 @@ class State:
             f.write(f"{issue}\t{tip}\t{now_iso()}\t{reason}\t{' '.join(files)}\n")
 
     # queue verdicts told once per (issue, tip): regenerate-only.tsv, tip-moved.tsv, followed-tip.tsv
-    def told(self, kind, issue, tip):
-        return any(row[:2] == [str(issue), tip] for row in T.read_rows(self.dir / f"{kind}.tsv"))
+    # train-conflict.tsv (#562) adds a third key, the blocking members: issue, tip, members, time
+    def told(self, kind, issue, tip, key=None):
+        want = [str(issue), tip] + ([key] if key is not None else [])
+        return any(row[:len(want)] == want for row in T.read_rows(self.dir / f"{kind}.tsv"))
 
-    def tell(self, kind, issue, tip):
+    def tell(self, kind, issue, tip, key=None):
         with open(self.dir / f"{kind}.tsv", "a") as f:
-            f.write(f"{issue}\t{tip}\t{now_iso()}\n")
+            f.write(f"{issue}\t{tip}\t" + (f"{key}\t" if key is not None else "") + f"{now_iso()}\n")
 
     def launched(self, issue, tip):
         """One `launched` row per issue and tip (#450): a re-gate at the same tip replaces the row, never adds one."""
@@ -1088,6 +1090,7 @@ class Cycle:
             if ln.startswith("train\t"):
                 _, issue, branch, tip, note = (ln.split("\t", 4) + [""])[:5]
                 members.append({"issue": issue, "branch": branch, "tip": self._full(tip, branch), "status": "planned", "note": note})
+        self.tell_train_conflicts(rows, skips, members)
         if not members:
             self.log(f"no clean READY branch to train (planning took {plan_s}s)")
             return 0, []
@@ -1408,6 +1411,33 @@ class Cycle:
                 self.say.say(issue, f"`{r['branch']}`: {r['followed']}. No new READY is needed for a rebase or fast-forward of the same work.")
                 self.state.tell("followed-tip", issue, tip)
                 self.log(f"#{issue} ({r['branch']} @ {tip}): {r['followed']}")
+
+    def tell_train_conflicts(self, rows, skips, members):
+        """A candidate the plan skipped because it conflicts with the integration branch plus the train so far
+        (judge_candidate's merge-tree prefilter) is told ONCE per (issue, tip, blocking members) as `train-conflict`
+        (#562): the files, the members whose candidate merges touched them, the train, and the exit. A new tip or a
+        different set of blocking members tells again. A skip naming no member (the integration branch alone) is the
+        queue's `conflict`, told by tell_queue_verdicts."""
+        tips = {str(r["issue"]): r["tip"] for r in rows}
+        train = " ".join(f"#{m['issue']}" for m in members)
+        for sk in skips:
+            parsed = T.conflict_skip(sk.get("reason"))
+            issue, tip = str(sk["issue"]), tips.get(str(sk["issue"]))
+            if not parsed or not parsed[1] or not tip:
+                continue
+            files, blocking = parsed
+            key = "-".join(sorted(blocking, key=int))
+            if self.state.told("train-conflict", issue, tip, key):
+                continue
+            named = ", ".join(f"`{x}`" for x in files)
+            by = ", ".join(f"#{n}" for n in blocking)
+            self.say.say(issue, f"not trained, `train-conflict`: `{sk['branch']}` @ `{tip}` conflicts in {named} with {by}, "
+                         f"already on this cycle's train ({train}). Nothing to do until that train resolves. If it lands, "
+                         f"this tip conflicts with `{self.cfg.integration}` in the same files: rebase onto it, push with lease, "
+                         f"post READY at the new tip (the queue will say `conflict` until then). If the train returns, "
+                         f"this tip is judged again at the next plan.")
+            self.state.tell("train-conflict", issue, tip, key)
+            self.log(f"#{issue} ({sk['branch']} @ {tip}) is train-conflict with {by} in {', '.join(files)}: told once for this tip and these members")
 
     # ----- preflight and reconcile -----
     def preflight(self):

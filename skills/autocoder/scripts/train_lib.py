@@ -2474,6 +2474,32 @@ def dropped_tip(cfg: Config, issue):
     return tip
 
 
+CONFLICT_SKIP = re.compile(r"conflicts with \S+ plus the train so far in (\S+) \(merge-tree prefilter; no merge driver owns the path\)"
+                           r"(?:; train members that touched it: ((?:#\d+ ?)+))?")
+
+
+def train_members_touching(cfg: Config, scratch, files):
+    """The train members whose candidate merges in the scratch changed any of <files> (#562): each `candidate #N`
+    merge on the scratch's first-parent line since the integration branch, diffed against the train before it."""
+    out = []
+    log = git(scratch, "log", "--merges", "--first-parent", "--format=%H %s", f"{cfg.ref}..HEAD").stdout
+    for ln in reversed(log.splitlines()):
+        sha, _, subject = ln.partition(" ")
+        m = re.match(r"candidate #(\d+)$", subject.strip())
+        if m and git(scratch, "diff", "--quiet", f"{sha}^1", sha, "--", *files).returncode == 1 and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
+def conflict_skip(reason):
+    """(files, blocking members) from a planner skip reason that judge_candidate wrote for a prefilter conflict with
+    the train so far; None for any other skip. Files and members are lists of strings, members without the `#`."""
+    m = CONFLICT_SKIP.search(reason or "")
+    if not m:
+        return None
+    return [f for f in m.group(1).split(",") if f], (m.group(2) or "").replace("#", "").split()
+
+
 def judge_candidate(cfg: Config, scratch, r):
     """One candidate against the scratch (the integration branch plus the train so far).
 
@@ -2498,7 +2524,9 @@ def judge_candidate(cfg: Config, scratch, r):
         return "train", f"train\t{issue}\t{branch}\t{tip}\tcarried by an earlier member (a stack lands at its tip)"
     pre = merge_prefilter(cfg, scratch, ref, "HEAD")
     if pre[0] == "conflict":
-        return "skip", f"skip\t{issue}\t{branch}\tconflicts with {cfg.integration} plus the train so far in {pre[1]} (merge-tree prefilter; no merge driver owns the path)"
+        blocking = train_members_touching(cfg, scratch, pre[1].split(","))
+        return "skip", (f"skip\t{issue}\t{branch}\tconflicts with {cfg.integration} plus the train so far in {pre[1]} (merge-tree prefilter; no merge driver owns the path)"
+                        + (f"; train members that touched it: {' '.join('#' + n for n in blocking)}" if blocking else ""))
     verdict, detail = merge_into(cfg, scratch, ref, message=f"candidate #{issue}")
     if verdict == "clean":
         return "train", f"train\t{issue}\t{branch}\t{tip}\t{r['note']}"

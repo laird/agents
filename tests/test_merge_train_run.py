@@ -3292,3 +3292,57 @@ def test_a_re_attached_first_gate_writes_its_cycles_fill_wait_on_its_batch_row(f
     assert cyc.run()[0] == 0
     rows = _batch_rows(fx)
     assert sum("--fill-wait-s 90 --fill-for 4242" in r for r in rows) == 1 and "--verdict red" in rows[0]
+
+
+# ── #562: a candidate skipped for a conflict with the train so far is told once ─────────
+def _ready_branch(fx, name, files, title):
+    """A READY issue whose branch `name` writes `files` ({path: content}) on top of origin/master (or the branch)."""
+    base = f"origin/{name}" if sh("git", "rev-parse", "--verify", "-q", f"origin/{name}", cwd=fx.work, check=False).returncode == 0 else "origin/master"
+    sh("git", "checkout", "-q", "-B", name, base, cwd=fx.work)
+    for p, c in files.items():
+        (fx.work / p).parent.mkdir(parents=True, exist_ok=True)
+        (fx.work / p).write_text(c)
+    sh("git", "add", "-A", cwd=fx.work)
+    sh("git", "commit", "-q", "-m", f"{name} {len(files)}", cwd=fx.work)
+    sh("git", "push", "-q", "-f", "origin", name, cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    if title is None:
+        return None
+    r = sh(sys.executable, str(ISSUES_FILE), "create", "--title", title, "--body", "", "--label", "ready-for-review", cwd=fx.work)
+    issue = json.loads(r.stdout)["number"]
+    sh(sys.executable, str(ISSUES_FILE), "comment", str(issue), "--body", f"READY on `{name}`", cwd=fx.work)
+    return issue
+
+
+def test_a_candidate_that_conflicts_with_a_train_member_is_told_once_per_tip_and_members(fx):
+    a = _ready_branch(fx, "feature/ta", {"shared.txt": "a\n", "files/a.txt": "a\n"}, "a")
+    c = _ready_branch(fx, "feature/tc", {"files/c.txt": "c\n"}, "c")            # on the train, never touches shared.txt
+    b = _ready_branch(fx, "feature/tb", {"shared.txt": "b\n"}, "b")             # conflicts with a, not with master
+    (fx.state / "infra.script").write_text("infra\ninfra\n")                   # the cycle ends with a and c still queued
+    code, _ = fx.run()
+    assert code == 0
+    told = fx.comments(b)
+    assert told.count("`train-conflict`") == 1
+    assert "`shared.txt`" in told and f"#{a}" in told and f"#{c}," not in told and f"with #{a}," in told
+    assert f"#{a} #{c}" in told and "rebase onto it" in told and "judged again at the next plan" in told
+    assert "`train-conflict`" not in fx.comments(a) + fx.comments(c)
+    rows = [ln.split("\t") for ln in (fx.rc().cfg.state_dir / "train-conflict.tsv").read_text().splitlines()]
+    assert [r[:3] for r in rows] == [[str(b), rows[0][1], str(a)]]
+
+    (fx.state / "infra.script").write_text("infra\ninfra\n")
+    fx.run()                                                                     # the same tip and members: no second comment
+    assert fx.comments(b).count("`train-conflict`") == 1
+
+    _ready_branch(fx, "feature/tb", {"shared.txt": "b2\n"}, None)              # a new tip that still conflicts with a
+    sh(sys.executable, str(ISSUES_FILE), "comment", str(b), "--body", "READY on `feature/tb`", cwd=fx.work)
+    (fx.state / "infra.script").write_text("infra\ninfra\n")
+    fx.run()
+    assert fx.comments(b).count("`train-conflict`") == 2
+
+
+def test_conflict_skip_reads_the_files_and_members_judge_candidate_writes():
+    assert T.conflict_skip("conflicts with master plus the train so far in a.txt,b/c.txt (merge-tree prefilter; no merge driver owns the path)"
+                           "; train members that touched it: #12 #7") == (["a.txt", "b/c.txt"], ["12", "7"])
+    assert T.conflict_skip("conflicts with master plus the train so far in a.txt (merge-tree prefilter; no merge driver owns the path)") == (["a.txt"], [])
+    assert T.conflict_skip("does not merge clean onto master plus the train so far (a.txt)") is None
+    assert T.conflict_skip("queue-held: x") is None
