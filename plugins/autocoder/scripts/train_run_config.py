@@ -41,7 +41,7 @@ class RunConfig:
     report_issue: str = ""         # where batch-level notes go; empty = member issues only
     swarm: str = "merge-train"     # every tracker write starts with this
     timings_cmd: str = ""          # default: landing-timings.py beside this file, when present
-    hooks: dict = field(default_factory=dict)   # preflight, regenerate, attribute, landed (plus slice 1's)
+    hooks: dict = field(default_factory=dict)   # preflight, regenerate, attribute, landed, returned (plus slice 1's)
     attribute_search: str = "halving"   # #557: how a regeneration failure that names nobody is attributed: halving | serial
     attribute_parallel: int = 1    # #561: serial: members tried alone at once, each in its own scratch
     attribute_max_load: float = 0  # #561: at or above this 1-minute load the serial search runs one at a time (0: no cap)
@@ -73,7 +73,7 @@ def load_run_config(repo, config_file=None, env=None) -> RunConfig:
     gate, gateIssue, testCmd, batchStart, batchMin, batchMax, maxGates, infraRegates, flakyRegates, infraPattern,
     emptyPattern, reportIssue, swarm, timingsCmd, gateLogDir, tickCmd, tickCmdEverySeconds, tickCmdTimeoutSeconds,
     fillCmd, fillWaitSeconds, fillPollSeconds, attributeSearch, attributeParallel, attributeMaxLoad, regenPaths,
-    nudge, nudgeText, hooks.{preflight, regenerate, attribute, landed}."""
+    nudge, nudgeText, hooks.{preflight, regenerate, attribute, landed, returned}."""
     env = os.environ if env is None else env
     cfg = T.load_config(repo, config_file, env)
     path = Path(config_file) if config_file else T._main_worktree(cfg.repo) / ".autocoder.json"

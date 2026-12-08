@@ -174,7 +174,8 @@ class Attribution:
             return self._default_attribute(base, members, text)
         rows = "\n".join(f"{m['issue']}\t{m['tip']}" for m in members)
         r = subprocess.run(["bash", "-c", hook], input=text, capture_output=True, text=True, cwd=str(self.cfg.repo),
-                           env={**os.environ, "AUTOCODER_TRAIN_MEMBERS": rows, "AUTOCODER_TRAIN_BASE": base})
+                           env={**os.environ, "AUTOCODER_TRAIN_MEMBERS": rows, "AUTOCODER_TRAIN_BASE": base,
+                                **self.cycle_env()})
         named = set(r.stdout.split()) if r.returncode == 0 else set()
         hits = [m for m in members if m["issue"] in named]
         own, own_why = self._default_attribute(base, members, text)

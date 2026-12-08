@@ -144,12 +144,34 @@ class Landing:
             return
         env = {**os.environ, "AUTOCODER_TRAIN_BRANCH": train, "AUTOCODER_TRAIN_BASE": self.record.get("base", ""),
                "AUTOCODER_TRAIN_INTEGRATION": self.cfg.integration, "AUTOCODER_RED_BASE_FILES": "\n".join(files),
-               "AUTOCODER_RED_BASE_LINE": line, "AUTOCODER_RED_BASE_LOG": str(log_path or "")}
+               "AUTOCODER_RED_BASE_LINE": line, "AUTOCODER_RED_BASE_LOG": str(log_path or ""), **self.cycle_env()}
         r = subprocess.run(["bash", "-c", hook], capture_output=True, text=True, cwd=str(self.cfg.repo), env=env)
         if r.returncode != 0:
             tail = ((r.stdout + r.stderr).strip().splitlines() or ["(no output)"])[-1][:200]
             self.log(f"redBase hook exited {r.returncode} for {train} (the members stay in the queue unfaulted): {tail}")
             self.say.report(f"{train}: the `redBase` hook exited {r.returncode} (`{tail}`); file or cite the issue for red `{self.cfg.integration}` by hand.")
+
+    def cycle_env(self):
+        """The cycle's id for every hook (`AUTOCODER_TRAIN_CYCLE`): the cycle record's `id`, so a consumer's close-out can
+        pair an attribution, a landing or a return with the cycle that made it. Empty outside a cycle (a late landing)."""
+        return {"AUTOCODER_TRAIN_CYCLE": str((self.record or {}).get("id") or "")}
+
+    def returned_hook(self, m, why, cause, log_path):
+        """The project's close-out after a member is returned to its owner, whatever the cause (a red it caused, a
+        conflict at assembly, a failed regeneration). Run once per returned member, in the repo, with the cycle, the
+        member, the cause, the reason and the kept gate log in its environment. It cannot undo the return: a failure
+        is logged and reported, the member stays returned."""
+        hook = self.rc.hooks.get("returned")
+        if not hook:
+            return
+        env = {**os.environ, "AUTOCODER_TRAIN_BASE": self.record.get("base", ""), "AUTOCODER_TRAIN_INTEGRATION": self.cfg.integration,
+               "AUTOCODER_TRAIN_RETURNED": f"{m['issue']}\t{m['tip']}\t{m['branch']}", "AUTOCODER_TRAIN_RETURN_CAUSE": cause,
+               "AUTOCODER_TRAIN_RETURN_WHY": why, "AUTOCODER_TRAIN_RETURN_LOG": str(log_path or ""), **self.cycle_env()}
+        r = subprocess.run(["bash", "-c", hook], capture_output=True, text=True, cwd=str(self.cfg.repo), env=env)
+        if r.returncode != 0:
+            tail = ((r.stdout + r.stderr).strip().splitlines() or ["(no output)"])[-1][:200]
+            self.log(f"returned hook exited {r.returncode} for #{m['issue']} (the return stands): {tail}")
+            self.say.report(f"#{m['issue']}: the `returned` hook exited {r.returncode} (`{tail}`); the return stands, run the hook by hand.")
 
     def landed_hook(self, train, members, unlanded, landed):
         """The project's close-out after a landing (an upstream sync, a drift check, a deploy note), run in
@@ -162,7 +184,7 @@ class Landing:
         rows = lambda ms: "\n".join(f"{m['issue']}\t{m['tip']}\t{m['branch']}" for m in ms)
         env = {**os.environ, "AUTOCODER_TRAIN_LANDED": landed, "AUTOCODER_TRAIN_BASE": self.record.get("base", ""),
                "AUTOCODER_TRAIN_BRANCH": train, "AUTOCODER_TRAIN_INTEGRATION": self.cfg.integration,
-               "AUTOCODER_TRAIN_MEMBERS": rows(members), "AUTOCODER_TRAIN_UNLANDED": rows(unlanded)}
+               "AUTOCODER_TRAIN_MEMBERS": rows(members), "AUTOCODER_TRAIN_UNLANDED": rows(unlanded), **self.cycle_env()}
         r = subprocess.run(["bash", "-c", hook], capture_output=True, text=True, cwd=str(self.cfg.repo), env=env)
         if r.returncode != 0:
             tail = ((r.stdout + r.stderr).strip().splitlines() or ["(no output)"])[-1][:200]
