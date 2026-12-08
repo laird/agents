@@ -9,14 +9,6 @@ every manifest at once (Version Management in `docs/maintaining.md`).
 
 ### Added
 
-- A pane started by a launcher script (`start-parallel-agents.sh`,
-  `add-worker.sh`, `restart-worker.sh`, `idle-sentinel.sh`, and the headless
-  `claude-worker-loop.sh`) now takes its `--model` from `workerModel` /
-  `managerModel` in `.autocoder.json` when no model environment variable is
-  set. Precedence is env, then `.autocoder.json`, then no flag, matching
-  `fix-config.sh`. Previously the config key was honoured by `/fix` but a
-  launched pane ignored it and ran the user's default model.
-
 - Crew/fleet handoff for decomposed issues (#148). Decomposition posts a
   **Parent design note** on the parent (shared decisions, interfaces,
   conventions) before creating sub-tasks. The sub-task template links to it
