@@ -30,7 +30,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-import train_keep as K   # #583: keepReady; train_keep reads this module only at call time
 
 SCRIPTS = Path(__file__).resolve().parent
 ISSUE_FNS = SCRIPTS / "issue-fns.sh"
@@ -370,11 +369,38 @@ def load_config(repo, config_file=None, env=None) -> Config:
         depbot=dict(raw["depbot"]) if isinstance(raw.get("depbot"), dict) else None,
         lockfile_checks=_lockfile_checks(raw.get("lockfileChecks"), path),
         keep_open_labels=_keep_open_labels(top.get("keepOpenOnLandLabels") if isinstance(top, dict) else None, path),
-        keep_ready=K.parse(raw.get("keepReady"), path),
+        keep_ready=keep_parse(raw.get("keepReady"), path),
     )
     if cfg.size < 1:
         raise SystemExit(f"merge-train: train size must be a positive integer, got {cfg.size}")
     return cfg
+
+
+def _keep_module():
+    """train_keep.py beside this file (#583), loaded by path so a caller that loaded train_lib by path (a test,
+    a launcher's copy) finds it too; None where it is absent, and keepReady then reads as off."""
+    mod = sys.modules.get("train_keep")
+    if mod is None:
+        path = SCRIPTS / "train_keep.py"
+        if not path.is_file():
+            return None
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("train_keep", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        sys.modules["train_keep"] = mod
+    return mod
+
+
+def keep_parse(raw, path):
+    mod = _keep_module()
+    return mod.parse(raw, path) if mod else {"on": False}
+
+
+def keep_verdict(cfg, picked, now=None):
+    """(kept, base, note) of train_keep.verdict, or (None, None, "") without the module."""
+    mod = _keep_module()
+    return mod.verdict(cfg, picked, now) if mod else (None, None, "")
 
 
 # ── git and tracker plumbing ────────────────────────────────────────────────────────────
@@ -1129,7 +1155,7 @@ def ready_pick(cfg: Config, comments, issue, rc=0, err=""):
     tip = git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{cfg.remote_ref(picked['branch'])}^{{commit}}").stdout.strip()
     out = {"branch": picked["branch"], "sha": picked["named"], "tip": tip or None, "comment_id": picked.get("id"),
            "created_at": picked.get("createdAt"), "flags": ["preflight"] if picked["basis"] == "preflight" else []}
-    kept, base, note = K.verdict(cfg, picked)   # #583: `base`, and `keep` when keepReady is on
+    kept, base, note = keep_verdict(cfg, picked)   # #583: `base`, and `keep` when keepReady is on
     out["base"] = base
     if kept is not None:
         out["keep"] = {"kept": kept, "note": note}
@@ -2191,7 +2217,7 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     state, tip, note = _classify_merge(cfg, ov, issue, ref, tip)
     if retried and state in ("queue", "launched"):
         note = retried if note == "-" else f"{retried}; {note}"
-    kept = K.verdict(cfg, picked, now) if state in ("queue", "launched") else (None, None, "")
+    kept = keep_verdict(cfg, picked, now) if state in ("queue", "launched") else (None, None, "")
     if kept[0] is not None:   # #583: whether the READY's pre-bank still stands on the moved integration branch
         note = kept[2] if note == "-" else f"{note}; {kept[2]}"
     return (state, tip, note, named)

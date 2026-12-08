@@ -29,7 +29,7 @@ import re
 import subprocess
 from datetime import datetime, timezone
 
-import train_lib as T
+HOOK_TIMEOUT_S = 120
 
 DEFAULT_MAX_BEHIND = 200
 DEFAULT_MAX_AGE_DAYS = 3
@@ -42,13 +42,13 @@ GLOBAL_PATHS = [
     ".github/**", ".gitlab-ci.yml", ".circleci/**", ".autocoder.json", ".gitattributes",
     ".tool-versions", ".nvmrc", ".node-version", ".python-version", "rust-toolchain*",
     "**/conftest.py", "**/fixtures/**", "**/jest.config.*", "**/vitest.config.*", "**/tsconfig*.json",
-    "**/pytest.ini", "**/setup.cfg", "**/tox.ini", "Makefile", "**/*.gen.*",
+    "**/pytest.ini", "**/setup.cfg", "**/tox.ini", "**/Makefile", "**/*.gen.*",
 ]
 _SPEC_RES = [
     re.compile(r"""\bfrom\s+['"]([^'"\n]+)['"]"""),                    # JS/TS import ... from 'x'
     re.compile(r"""\bimport\s*\(?\s*['"]([^'"\n]+)['"]"""),            # import 'x', import('x')
     re.compile(r"""\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)"""),       # require('x')
-    re.compile(r"""^\s*from\s+(\.*[\w.]*)\s+import\b""", re.M),       # Python from a.b import c
+    re.compile(r"""^\s*from\s+(\.*[\w.]*\s+import\s+\(?[\w ,]+)""", re.M),  # Python from a.b import c, d
     re.compile(r"""^\s*import\s+([\w.]+(?:\s*,\s*[\w.]+)*)""", re.M),  # Python import a.b, c
     re.compile(r"""^\s*#\s*include\s+"([^"\n]+)\"""", re.M),            # C include "x.h"
 ]
@@ -98,9 +98,20 @@ def _glob_re(glob):
     return re.compile(out + r"\Z")
 
 
+def git(cfg, *args):
+    """git in the repository, paths unquoted (a non-ASCII path must match its glob and reach `git show` as is).
+    Standalone on purpose: train_lib loads this module by path, so it must not import train_lib back."""
+    return subprocess.run(["git", "-C", str(cfg.repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True)
+
+
+def _rev(cfg, rev):
+    return git(cfg, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}").stdout.strip()
+
+
 def _names(cfg, *args):
-    r = T.git(cfg.repo, *args)
-    return None if r.returncode != 0 else [ln for ln in r.stdout.splitlines() if ln]
+    """The NUL-separated path list of `git diff -z --name-only ...`, or None when git fails."""
+    r = git(cfg, "diff", "-z", "--name-only", "--no-renames", *args)
+    return None if r.returncode != 0 else [p for p in r.stdout.split("\0") if p]
 
 
 def _hook(cfg, name, files, env):
@@ -109,8 +120,13 @@ def _hook(cfg, name, files, env):
     hook = cfg.hooks.get(name)
     if not hook:
         return None, None
-    r = subprocess.run(["bash", "-c", f'{hook} "$@"', name, *files], capture_output=True, text=True,
-                       cwd=str(cfg.repo), env={**os.environ, **env})
+    try:
+        r = subprocess.run(["bash", "-c", f'{hook} "$@"', name, *files], capture_output=True, text=True,
+                           cwd=str(cfg.repo), env={**os.environ, **env}, timeout=HOOK_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return None, f"hooks.{name} ran past {HOOK_TIMEOUT_S}s"
+    except OSError as e:   # an argument list too long for one exec, a missing bash
+        return None, f"hooks.{name} could not run ({e.strerror or e})"
     out = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
     if r.returncode != 0:
         return None, f"hooks.{name} exited {r.returncode}"
@@ -120,10 +136,19 @@ def _hook(cfg, name, files, env):
 
 
 def _specs(text):
+    """Every import specifier in <text>. `from m import a, b` yields m, m.a and m.b (a name may be a submodule;
+    for a relative `m` of dots only, `.a`)."""
     found = []
     for rx in _SPEC_RES:
         for m in rx.finditer(text or ""):
-            found += [s.strip() for s in m.group(1).split(",") if s.strip()]
+            spec = m.group(1)
+            if " import" in spec:
+                mod, names = re.split(r"\s+import\s+\(?", spec, maxsplit=1)
+                found.append(mod)
+                sep = "" if mod.endswith(".") else "."
+                found += [mod + sep + n.strip() for n in names.split(",") if n.strip()]
+            else:
+                found += [s.strip() for s in spec.split(",") if s.strip()]
     return found
 
 
@@ -157,11 +182,11 @@ def _fallback_touch(cfg, F, D, tip, head):
     and files of D that a file of F (at <tip>) imports."""
     hit = set()
     for d in D:
-        text = T.git(cfg.repo, "show", f"{head}:{d}").stdout
+        text = git(cfg, "show", f"{head}:{d}").stdout
         if any(_resolves(s, d, F) for s in _specs(text)):
             hit.add(d)
     for f in F:
-        text = T.git(cfg.repo, "show", f"{tip}:{f}").stdout
+        text = git(cfg, "show", f"{tip}:{f}").stdout
         for s in _specs(text):
             hit |= _resolves(s, f, D)
     return hit
@@ -178,32 +203,35 @@ def verdict(cfg, picked, now=None):
 
     def refuse(why):
         return False, base, f"READY base `{base[:10]}` not kept: {why}"
-    B = T.git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").stdout.strip()
-    M = T.git(cfg.repo, "rev-parse", cfg.ref).stdout.strip()
-    tip = T.git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{cfg.remote_ref(branch)}^{{commit}}").stdout.strip()
+    B, M, tip = _rev(cfg, base), _rev(cfg, cfg.ref), _rev(cfg, cfg.remote_ref(branch))
     if not B:
         return refuse("this clone cannot resolve the base")
-    if T.git(cfg.repo, "merge-base", "--is-ancestor", B, M).returncode != 0:
+    if not M or not tip:
+        return refuse(f"this clone cannot resolve {cfg.integration} or the branch")
+    if git(cfg, "merge-base", "--is-ancestor", B, M).returncode != 0:
         return refuse(f"the base is not in {cfg.integration}'s history (rewritten)")
     named = picked.get("named")
-    named_full = T.git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{named}^{{commit}}").stdout.strip() if named else ""
+    named_full = _rev(cfg, named) if named else ""
     if not named_full:
         return refuse("the READY names no tip this clone can resolve")
     if named_full != tip:
         return refuse(f"the branch no longer points at the named tip `{named_full[:10]}`")
-    behind = int(T.git(cfg.repo, "rev-list", "--count", f"{B}..{M}").stdout.strip() or 0)
+    behind = int(git(cfg, "rev-list", "--count", f"{B}..{M}").stdout.strip() or 0)
     if behind > rule["max_behind"]:
         return refuse(f"{behind} commits behind the cap of {rule['max_behind']}")
     created = picked.get("createdAt")
     if not created:
         return refuse("the READY carries no time")
-    age = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(created.replace("Z", "+00:00"))).total_seconds() / 86400
+    try:
+        age = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(str(created).replace("Z", "+00:00"))).total_seconds() / 86400
+    except (TypeError, ValueError):
+        return refuse(f"the READY's time `{created}` does not parse")
     if age > rule["max_age_days"]:
         return refuse(f"the READY is {age:.1f} days old, past the cap of {rule['max_age_days']:g}")
     if behind == 0:
         return True, base, f"READY base `{base[:10]}` kept: it is the {cfg.integration} tip"
-    D = _names(cfg, "diff", "--name-only", "--no-renames", B, M)
-    F = _names(cfg, "diff", "--name-only", "--no-renames", f"{B}...{tip}")
+    D = _names(cfg, B, M)
+    F = _names(cfg, f"{B}...{tip}")
     if D is None or F is None:
         return refuse("git could not list the changed files")
     D, F = set(D), set(F)

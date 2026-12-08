@@ -71,7 +71,7 @@ def test_off_says_nothing_and_pick_ready_still_reports_the_base(tmp_path):
     n = fx.issue("k")
     fx.comment(n, f"READY `feature/k` @ {tip(fx, 'origin/feature/k')[:12]} on origin/master {base[:12]}")
     out = json.loads(sh(sys.executable, str(CLI), "pick-ready", str(n), cwd=fx.work).stdout)
-    assert out["base"] == base[:12] and "keep" not in out
+    assert out["base"] == base[:12] and "keep" not in out   # magic-ok: a key of the parsed JSON, not text
 
 
 def test_unrelated_master_commits_keep_the_ready_and_the_queue_says_so(tmp_path):
@@ -139,3 +139,39 @@ def test_caps_a_moved_tip_and_a_rewritten_base_are_not_kept(tmp_path):
     assert "no longer points at the named tip" in K.verdict(fx2.cfg(), picked(fx2, base2, named=named[:12]))[2]
     fx2.branch("side", {"side.txt": "1\n"})
     assert "rewritten" in K.verdict(fx2.cfg(), picked(fx2, tip(fx2, "origin/side")))[2]
+
+
+def test_a_non_ascii_global_path_and_a_submodule_import_are_not_kept(tmp_path):
+    fx = make(tmp_path)
+    base = banked(fx, {"a.txt": "1\n"})
+    advance(fx, {"déploy/package.json": "{}\n"})
+    kept, _, note = K.verdict(fx.cfg(), picked(fx, base))
+    assert kept is False and "déploy/package.json" in note
+    fx2 = make(tmp_path / "2")
+    base = banked(fx2, {"pkg/mod.py": "M = 1\n"})
+    advance(fx2, {"pkg/other.py": "from pkg import mod\n"})
+    kept, _, note = K.verdict(fx2.cfg(), picked(fx2, base))
+    assert kept is False and "pkg/other.py" in note
+
+
+def test_a_ready_time_that_does_not_parse_is_refused_not_raised(tmp_path):
+    fx = make(tmp_path)
+    base = banked(fx, {"a.txt": "1\n"})
+    advance(fx, {"x.txt": "1\n"})
+    kept, _, note = K.verdict(fx.cfg(), picked(fx, base, created="yesterday"))
+    assert kept is False and "does not parse" in note
+
+
+def test_train_lib_loaded_by_path_without_train_keep_reads_keep_ready_as_off(tmp_path):
+    import importlib.util
+    import shutil
+    shutil.copy(T.__file__, tmp_path / "train_lib.py")
+    saved = sys.modules.pop("train_keep")
+    try:
+        spec = importlib.util.spec_from_file_location("train_lib_copy", tmp_path / "train_lib.py")
+        lib = sys.modules["train_lib_copy"] = importlib.util.module_from_spec(spec)   # dataclasses look the module up
+        spec.loader.exec_module(lib)
+        assert lib.keep_parse("on", "x") == {"on": False} and lib.keep_verdict(None, None) == (None, None, "")
+    finally:
+        sys.modules.pop("train_lib_copy", None)
+        sys.modules["train_keep"] = saved

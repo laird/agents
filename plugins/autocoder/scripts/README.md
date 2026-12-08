@@ -982,7 +982,9 @@ lines one hop each way); D touches no global path (`keepReady.globalPaths`, defa
 gate and harness configuration, shared fixtures, tool pins); B is an ancestor of M and the READY's named tip is
 the branch's remote tip; and M is at most `maxBehind` commits past B (200) and the READY at most `maxAgeDays`
 old (3). A configured hook that fails or prints nothing refuses the keep. Hooks run in the repository with
-`AUTOCODER_TRAIN_BASE`, `AUTOCODER_TRAIN_HEAD` and `AUTOCODER_TRAIN_TIP` set. A queue row in `queue` or
+`AUTOCODER_TRAIN_BASE`, `AUTOCODER_TRAIN_HEAD` and `AUTOCODER_TRAIN_TIP` set; the checkout is whatever the
+main worktree holds, so a hook reads the branch's files with `git show "$AUTOCODER_TRAIN_TIP:<path>"`, not from
+disk, and one that runs past 120 s refuses the keep. A queue row in `queue` or
 `launched` carries the verdict in its note (`READY base <B> kept: <n> master commit(s) touch none of ...`, or
 `not kept: 214 commits behind the cap of 200`), and `pick-ready` adds `base` (always) and
 `keep: {kept, note}` (when on), which is what a lane reads to skip a re-bank. Forms: `"keepReady": "on"`, or
