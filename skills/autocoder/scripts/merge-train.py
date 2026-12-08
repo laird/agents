@@ -30,7 +30,9 @@
                                               (train_lib.pick_ready), as one JSON object: exit 0 with
                                               {branch, sha, tip, comment_id, created_at, flags} (`sha` the sha the
                                               READY names, or null; `tip` the branch's remote tip; `flags` holds
-                                              `preflight` for an enqueue.sh READY), else exit 1 with {reason, note},
+                                              `preflight` for an enqueue.sh READY; `base` the pre-bank base the
+                                              READY names, or null; `keep` {kept, note} when keepReady is on),
+                                              else exit 1 with {reason, note},
                                               reason `unread` (the read failed or came back empty), `no-ready`,
                                               `no-branch` or `foreign-branch` (a failed fetch is `unread` too,
                                               exit 1; a tracker error `unread`, exit 3). --body classifies one comment body
