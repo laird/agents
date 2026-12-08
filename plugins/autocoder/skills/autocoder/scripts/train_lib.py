@@ -410,11 +410,14 @@ def tracker(cfg: Config, *args, check=True, sleep=time.sleep, env=None, input=No
                            capture_output=True, text=True, cwd=str(cfg.repo), env={**os.environ, **env} if env else None,
                            input=input)
         out = (r.stderr or r.stdout).strip()
-        if r.returncode != 0 and attempt < len(TRACKER_RETRY_PAUSES) and TRACKER_TRANSPORT_ERROR.search(out):
+        # A `timeout(1)`-wrapped call that was killed (124, or 137 for SIGKILL) with nothing on stderr is the shape a transport stall
+        # takes on a host whose wrapper cuts the call off before the client can name an error.
+        stalled = r.returncode in (124, 137) and not out
+        if r.returncode != 0 and attempt < len(TRACKER_RETRY_PAUSES) and (stalled or TRACKER_TRANSPORT_ERROR.search(out)):
             pause = TRACKER_RETRY_PAUSES[attempt]
             attempt += 1
             print(f"tracker call `{' '.join(args)}` died in transport (attempt {attempt} of {len(TRACKER_RETRY_PAUSES) + 1}): "
-                  f"{out[:160]}; retrying in {pause}s", file=sys.stderr)
+                  f"{out[:160] or f'exit {r.returncode}, no output (the call was cut off)'}; retrying in {pause}s", file=sys.stderr)
             sleep(pause)
             continue
         if check and r.returncode != 0:
@@ -1693,6 +1696,9 @@ def complete_listing(cfg: Config, state, log=None, sleep=None):
         short += 1
         say(LISTING_SHORT_NOTE.format(n=len(got) - len(missed), m=len(got), state=state, label=label,
                                       why="; unchanged since the last complete listing: " + ",".join(f"#{n}" for n in missed)))
+    if len(got) < len(last):   # fewer than the last complete listing held: planned, and the vanished items named
+        gone = sorted(n for n in last if n not in got)
+        say(f"listing shrank {len(last)} -> {len(got)} (state {state}); the missing items: " + ", ".join(f"#{n}" for n in gone))
     if agreed:   # only a listing two listings agreed on is the next cycle's "last complete listing"
         try:
             last_path.parent.mkdir(parents=True, exist_ok=True)

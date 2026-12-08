@@ -291,7 +291,7 @@ class Daemon:
             return "error"
         try:
             # A short listing is logged at the tick too (#452); the planner's per-item lines are the cycle's to log.
-            tick_log = lambda line: self.log(f"tick: {line}") if line.startswith("listing short") else None
+            tick_log = lambda line: self.log(f"tick: {line}") if line.startswith(("listing short", "listing shrank")) else None
             rows = T.plan_queue(c, log=tick_log)
             if self.watch_lifted_ci(rows):
                 rows = T.plan_queue(c, log=tick_log)   # a red CI puts the hold back; a green close drops the red (#429)
