@@ -175,3 +175,27 @@ def test_train_lib_loaded_by_path_without_train_keep_reads_keep_ready_as_off(tmp
     finally:
         sys.modules.pop("train_lib_copy", None)
         sys.modules["train_keep"] = saved
+
+
+def test_a_binary_file_on_master_and_a_parenthesised_import_are_read_not_raised(tmp_path):
+    fx = make(tmp_path)
+    base = banked(fx, {"pkg/mod.py": "M = 1\n"})
+    (fx.work / "img.bin").write_bytes(b"\xff\xfe\x00\x89PNG")
+    advance(fx, {"pkg/other.py": "from pkg import (\n    other,\n    mod as m,\n)\n"})
+    kept, _, note = K.verdict(fx.cfg(), picked(fx, base))
+    assert kept is False and "pkg/other.py" in note
+    fx2 = make(tmp_path / "2")
+    base = banked(fx2, {"a.txt": "1\n"})
+    sh("git", "checkout", "-q", "-B", "master", "origin/master", cwd=fx2.work)
+    (fx2.work / "img.bin").write_bytes(b"\xff\xfe\x00\x89PNG")
+    sh("git", "add", "img.bin", cwd=fx2.work)
+    sh("git", "commit", "-q", "-m", "binary", cwd=fx2.work)
+    sh("git", "push", "-q", "origin", "master", cwd=fx2.work)
+    sh("git", "fetch", "-q", "origin", cwd=fx2.work)
+    kept, _, note = K.verdict(fx2.cfg(), picked(fx2, base))
+    assert kept is True, note
+
+
+def test_specs_reads_aliases_and_multi_line_imports():
+    specs = K._specs("from a import (\n  b,\n  c as d,\n)\nimport e as f, g\n")
+    assert {"a", "a.b", "a.c", "e", "g"} <= set(specs) and not any(" as " in s for s in specs)

@@ -376,20 +376,25 @@ def load_config(repo, config_file=None, env=None) -> Config:
     return cfg
 
 
+_KEEP_MODULE = []   # the loaded train_keep, once
+
+
 def _keep_module():
     """train_keep.py beside this file (#583), loaded by path so a caller that loaded train_lib by path (a test,
-    a launcher's copy) finds it too; None where it is absent, and keepReady then reads as off."""
-    mod = sys.modules.get("train_keep")
-    if mod is None:
-        path = SCRIPTS / "train_keep.py"
-        if not path.is_file():
-            return None
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("train_keep", path)
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        sys.modules["train_keep"] = mod
-    return mod
+    a launcher's copy) finds it too; None where it is absent, and keepReady then reads as off. A train_keep
+    imported from another directory is never used."""
+    path = (SCRIPTS / "train_keep.py").resolve()
+    if not path.is_file():
+        return None
+    if not _KEEP_MODULE:
+        mod = sys.modules.get("train_keep")
+        if mod is None or Path(getattr(mod, "__file__", "") or "").resolve() != path:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("train_keep", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        _KEEP_MODULE.append(mod)
+    return _KEEP_MODULE[0]
 
 
 def keep_parse(raw, path):

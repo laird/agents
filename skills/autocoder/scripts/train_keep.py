@@ -48,8 +48,8 @@ _SPEC_RES = [
     re.compile(r"""\bfrom\s+['"]([^'"\n]+)['"]"""),                    # JS/TS import ... from 'x'
     re.compile(r"""\bimport\s*\(?\s*['"]([^'"\n]+)['"]"""),            # import 'x', import('x')
     re.compile(r"""\brequire\s*\(\s*['"]([^'"\n]+)['"]\s*\)"""),       # require('x')
-    re.compile(r"""^\s*from\s+(\.*[\w.]*\s+import\s+\(?[\w ,]+)""", re.M),  # Python from a.b import c, d
-    re.compile(r"""^\s*import\s+([\w.]+(?:\s*,\s*[\w.]+)*)""", re.M),  # Python import a.b, c
+    re.compile(r"""^\s*from\s+(\.*[\w.]*\s+import\s+(?:\([^)]*\)|[\w ,]+))""", re.M),  # from a import b, (c,\n d)
+    re.compile(r"""^[ \t]*import[ \t]+([\w., \t]+)$""", re.M),      # Python import a.b, c as d
     re.compile(r"""^\s*#\s*include\s+"([^"\n]+)\"""", re.M),            # C include "x.h"
 ]
 _EXTS = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".py", ".rs", ".go", ".rb", ".h", ".hpp", ".json"]
@@ -101,7 +101,8 @@ def _glob_re(glob):
 def git(cfg, *args):
     """git in the repository, paths unquoted (a non-ASCII path must match its glob and reach `git show` as is).
     Standalone on purpose: train_lib loads this module by path, so it must not import train_lib back."""
-    return subprocess.run(["git", "-C", str(cfg.repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True)
+    return subprocess.run(["git", "-C", str(cfg.repo), "-c", "core.quotePath=false", *args], capture_output=True, text=True,
+                          errors="replace")   # a binary file in D or F is read, not raised on
 
 
 def _rev(cfg, rev):
@@ -142,13 +143,13 @@ def _specs(text):
     for rx in _SPEC_RES:
         for m in rx.finditer(text or ""):
             spec = m.group(1)
-            if " import" in spec:
-                mod, names = re.split(r"\s+import\s+\(?", spec, maxsplit=1)
+            if re.search(r"\simport\s", spec):
+                mod, names = re.split(r"\s+import\s+", spec, maxsplit=1)
                 found.append(mod)
                 sep = "" if mod.endswith(".") else "."
-                found += [mod + sep + n.strip() for n in names.split(",") if n.strip()]
+                found += [mod + sep + n.split()[0] for n in names.strip("()").split(",") if n.split()]
             else:
-                found += [s.strip() for s in spec.split(",") if s.strip()]
+                found += [s.split()[0] for s in spec.split(",") if s.split()]   # `import a as b` is a
     return found
 
 
@@ -216,7 +217,10 @@ def verdict(cfg, picked, now=None):
         return refuse("the READY names no tip this clone can resolve")
     if named_full != tip:
         return refuse(f"the branch no longer points at the named tip `{named_full[:10]}`")
-    behind = int(git(cfg, "rev-list", "--count", f"{B}..{M}").stdout.strip() or 0)
+    counted = git(cfg, "rev-list", "--count", f"{B}..{M}")
+    if counted.returncode != 0 or not counted.stdout.strip().isdigit():
+        return refuse(f"git could not count the commits from the base to {cfg.integration}")
+    behind = int(counted.stdout.strip())
     if behind > rule["max_behind"]:
         return refuse(f"{behind} commits behind the cap of {rule['max_behind']}")
     created = picked.get("createdAt")
