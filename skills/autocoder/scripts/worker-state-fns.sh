@@ -63,21 +63,66 @@ _worker_session_id() {
   printf '%s' "${CLAUDE_CODE_SESSION_ID:-}"
 }
 
+# What counts as a worker's own free-text claim (a comment it wrote by hand rather
+# than the gate's `🔒 claim <pane> <ms>` marker): a first line that starts with the
+# word "Claim", or a line that opens with a `who:`, `branch:` or `acceptance:`
+# field. An Oniguruma regex, matched case-insensitively; AUTOCODER_CLAIM_COMMENT_PATTERN
+# replaces it. A comment that merely mentions one of those words mid-sentence does not match.
+_WORKER_CLAIM_PATTERN_DEFAULT='\A\s*claim\b|(?:\A|\n)\s*[*_]*(who|branch|acceptance)[*_]*\s*:'
+
+# jq definitions shared by the ownership test and the "whose claim" report. Both
+# read comments in the order the backend lists them, so "after ours" is positional:
+# the gate's machine claim carrying our recorded ms marks our place, and only
+# comments below it can be somebody else's claim.
+_WORKER_CLAIM_JQ='
+  def machine: "^\\s*🔒 claim \\S+ (?<ms>[0-9]+)( start=[0-9]+)?( wt=[^\\n]*)?\\s*$";
+  def comments: [.comments[]? | {body: (.body // ""), who: ((.author | objects | .login) // (.user | objects | .login) // "")}];
+  def free_text_after_ours($t; $p):
+    comments as $c
+    | ($c | map([.body | capture(machine)? | .ms | tonumber] | first)) as $ms
+    | ($ms | index($t)) as $mine
+    | if $mine == null then empty
+      else $c[$mine + 1:] | map(select(.body | test($p; "i"))) | .[]
+      end;
+'
+
 # _worker_still_ours <issue-json> <recorded-ms> → exit 0 when the issue is open,
 # `working`, and nobody has claimed it since our claim's race settled. Racers that
 # lost to us posted within the gate's claim window (AUTOCODER_CLAIM_WINDOW_S) and
 # their comments stay on the issue, so only a claim AFTER that window — a re-claim
-# once ours was released — means it is no longer ours. With no recorded claim (the
-# file backend's atomic claim leaves no comment) the label alone decides.
+# once ours was released — means it is no longer ours. A free-text claim comment
+# (see _WORKER_CLAIM_PATTERN_DEFAULT) listed after our own claim marker is another
+# holder at once: a live worker claims by hand, not with the machine marker. With
+# no recorded claim (the file backend's atomic claim leaves no comment) the label
+# alone decides.
 _worker_still_ours() {
-  printf '%s' "$1" | MS="$2" WINDOW_MS="$(( ${AUTOCODER_CLAIM_WINDOW_S:-120} * 1000 ))" jq -e '
+  printf '%s' "$1" | MS="$2" WINDOW_MS="$(( ${AUTOCODER_CLAIM_WINDOW_S:-120} * 1000 ))" \
+    PAT="${AUTOCODER_CLAIM_COMMENT_PATTERN:-$_WORKER_CLAIM_PATTERN_DEFAULT}" jq -e "$_WORKER_CLAIM_JQ"'
     ((.state | ascii_upcase) == "OPEN")
     and ([.labels[]?.name] | index("working") != null)
     and (env.MS == ""
-         or ([.comments[]?.body // ""
-              | capture("^\\s*🔒 claim \\S+ (?<ms>[0-9]+)( start=[0-9]+)?( wt=[^\\n]*)?\\s*$")?.ms | tonumber]
-             | all(. <= ((env.MS | tonumber) + (env.WINDOW_MS | tonumber)))))
+         or (([.comments[]?.body // ""
+               | capture(machine)?.ms | tonumber]
+              | all(. <= ((env.MS | tonumber) + (env.WINDOW_MS | tonumber))))
+             and ([free_text_after_ours(env.MS | tonumber; env.PAT)] | length == 0)))
   ' >/dev/null 2>&1
+}
+
+# _worker_later_claimer <issue-json> <recorded-ms> → one line naming whose claim
+# came after ours, for the message a record-only release prints. Empty when none.
+_worker_later_claimer() {
+  local who
+  who=$(printf '%s' "$1" | MS="$2" PAT="${AUTOCODER_CLAIM_COMMENT_PATTERN:-$_WORKER_CLAIM_PATTERN_DEFAULT}" \
+    jq -r "$_WORKER_CLAIM_JQ"'
+      (if env.MS == "" then empty else free_text_after_ours(env.MS | tonumber; env.PAT) end)
+      | "\(if .who == "" then "a worker" else .who end): \(.body | split("\n")[0] | .[0:80])"
+    ' 2>/dev/null | head -n 1)
+  if [ -n "$who" ]; then printf '%s' "$who"; return 0; fi
+  printf '%s' "$1" | MS="$2" jq -r '
+    [.comments[]?.body // "" | capture("^\\s*🔒 claim (?<pane>\\S+) (?<ms>[0-9]+)")?
+     | select(env.MS != "" and ((.ms | tonumber) > (env.MS | tonumber)))]
+    | last | select(. != null) | "\(.pane) (machine claim)"
+  ' 2>/dev/null | head -n 1
 }
 
 # worker_resume_plan → exit 0 and print a work-plan JSON line when this worktree
