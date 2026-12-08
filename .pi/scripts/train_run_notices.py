@@ -384,8 +384,8 @@ class Notices:
     def _return_to_owner(self, m, why, cause, log_path, drop=True, note=""):
         self._set_status([m], "returned", why[:200])
         self.returned_total.append(m["issue"])
+        files = failing_test_files(Path(log_path).read_text(errors="replace")) if log_path and Path(log_path).is_file() else []
         if drop:
-            files = failing_test_files(Path(log_path).read_text(errors="replace")) if log_path and Path(log_path).is_file() else []
             self.state.drop(m["issue"], m["tip"][:10], why[:200], files)
         else:
             self.state.unlaunch([m])   # not dropped, and never left `awaiting its gate`
@@ -396,4 +396,4 @@ class Notices:
                 "failure is this branch's, fix, push with lease and post READY; a second path-scan return at this tip drops it.")
         self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep}{then}{note}")
         self.log(f"returned #{m['issue']} ({m['branch']} @ {m['tip'][:10]}): {why[:160]}")
-        self.returned_hook(m, why, cause, log_path)
+        self.returned_hook(m, why, cause, log_path, files)
