@@ -58,6 +58,22 @@ if git show-ref --verify --quiet "refs/heads/feature/issue-${N}"; then
   exit 1
 fi
 
+# A branch on origin alone whose tip was committed AFTER our claim means a live
+# worker is on the issue (it may never have posted a claim comment): the label is
+# its, so clear the record and leave the issue. A tip older than our claim is a
+# banked branch (a READY waiting to land), where the label is only the gate's and
+# the release below still gives it back. Without a recorded claim time there is
+# nothing to compare with, so the branch decides nothing.
+if [ -n "$HELD_MS" ] && [ -n "$(git ls-remote --heads origin "feature/issue-${N}" 2>/dev/null)" ] \
+   && git fetch -q origin "feature/issue-${N}" 2>/dev/null; then
+  TIP_MS=$(( $(git log -1 --format=%ct FETCH_HEAD 2>/dev/null || echo 0) * 1000 ))
+  if [ "$TIP_MS" -gt "$HELD_MS" ]; then
+    echo "release-gate-claim: feature/issue-${N} on origin was pushed after this worktree's claim, so a live worker holds #${N}; clearing the record only" >&2
+    worker_state_clear
+    exit 0
+  fi
+fi
+
 # An issue that cannot be read back is left alone, as the gate's own #204
 # release does: removing the label blind could strip a lock that is not ours.
 if ! JSON="$(issue_get "$N" 2>/dev/null)" || ! printf '%s' "$JSON" | jq -e 'type == "object"' >/dev/null 2>&1; then
@@ -65,11 +81,13 @@ if ! JSON="$(issue_get "$N" 2>/dev/null)" || ! printf '%s' "$JSON" | jq -e 'type
   exit 1
 fi
 
-# Still ours: open, `working`, and no `🔒 claim` posted after our claim's race
-# window (a takeover or a re-claim after a release), the rule a resume uses too.
+# Still ours: open, `working`, no `🔒 claim` posted after our claim's race window
+# (a takeover or a re-claim after a release) and no hand-written claim comment
+# listed after ours, the rule a resume uses too.
 # Otherwise the claim has already ended or passed to someone else: forget it.
 if ! _worker_still_ours "$JSON" "$HELD_MS"; then
-  echo "release-gate-claim: #${N} is no longer this worktree's claim (ended or re-claimed); clearing the record only" >&2
+  LATER="$(_worker_later_claimer "$JSON" "$HELD_MS")"
+  echo "release-gate-claim: #${N} is no longer this worktree's claim (ended or re-claimed${LATER:+; kept the claim of ${LATER}}); clearing the record only" >&2
   worker_state_clear
   exit 0
 fi
