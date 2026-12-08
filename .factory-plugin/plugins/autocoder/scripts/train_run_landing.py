@@ -156,17 +156,26 @@ class Landing:
         pair an attribution, a landing or a return with the cycle that made it. Empty outside a cycle (a late landing)."""
         return {"AUTOCODER_TRAIN_CYCLE": str((self.record or {}).get("id") or "")}
 
-    def returned_hook(self, m, why, cause, log_path):
+    def red_env(self):
+        """The red the hook judges, from the cycle record's `lastRed` (set before attribution runs): the train branch
+        (`AUTOCODER_TRAIN_BRANCH`), the kept gate log (`AUTOCODER_TRAIN_LOG`) and the verdict line the gate judged
+        (`AUTOCODER_TRAIN_VERDICT_LINE`), so a hook never re-derives them from the text it was handed. Empty with no red."""
+        red = (self.record or {}).get("lastRed") or {}
+        return {"AUTOCODER_TRAIN_BRANCH": str(red.get("train") or ""), "AUTOCODER_TRAIN_LOG": str(red.get("log") or ""),
+                "AUTOCODER_TRAIN_VERDICT_LINE": str(red.get("line") or "")}
+
+    def returned_hook(self, m, why, cause, log_path, files=()):
         """The project's close-out after a member is returned to its owner, whatever the cause (a red it caused, a
         conflict at assembly, a failed regeneration). Run once per returned member, in the repo, with the cycle, the
-        member, the cause, the reason and the kept gate log in its environment. It cannot undo the return: a failure
+        member, the cause, the reason, the kept gate log and the failing test files in its environment. It cannot undo the return: a failure
         is logged and reported, the member stays returned."""
         hook = self.rc.hooks.get("returned")
         if not hook:
             return
         env = {**os.environ, "AUTOCODER_TRAIN_BASE": self.record.get("base", ""), "AUTOCODER_TRAIN_INTEGRATION": self.cfg.integration,
                "AUTOCODER_TRAIN_RETURNED": f"{m['issue']}\t{m['tip']}\t{m['branch']}", "AUTOCODER_TRAIN_RETURN_CAUSE": cause,
-               "AUTOCODER_TRAIN_RETURN_WHY": why, "AUTOCODER_TRAIN_RETURN_LOG": str(log_path or ""), **self.cycle_env()}
+               "AUTOCODER_TRAIN_RETURN_WHY": why, "AUTOCODER_TRAIN_RETURN_LOG": str(log_path or ""),
+               "AUTOCODER_TRAIN_RETURN_FILES": "\n".join(files), **self.cycle_env()}
         r = subprocess.run(["bash", "-c", hook], capture_output=True, text=True, cwd=str(self.cfg.repo), env=env)
         if r.returncode != 0:
             tail = ((r.stdout + r.stderr).strip().splitlines() or ["(no output)"])[-1][:200]
