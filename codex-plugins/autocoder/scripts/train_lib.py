@@ -1175,8 +1175,22 @@ def read_rows(path):
     return [ln.split() for ln in p.read_text().splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
 
 
+def _row_ids(tokens):
+    """The issue ids on an override row, up to an inline comment: every token until one that starts a comment
+    (`#` alone, or `#` and a non-digit). A `#123` is the id 123, as a person writes it."""
+    ids = []
+    for t in tokens:
+        if t.startswith("#") and not re.fullmatch(r"#\d+", t):
+            break
+        ids.append(t.lstrip("#"))
+    return ids
+
+
 @dataclass
 class Overrides:
+    """The overrides file: one row per intent. `first A B C` and `retry A B C` take every id on the row (in that
+    order for `first`), up to an inline `# comment`. `hold <id> <reason...>` takes one id and a free-text reason;
+    a row whose words after the id are all ids (`hold A B C`) holds every one of them with no reason."""
     hold: dict
     first: list
     retry: set
@@ -1187,13 +1201,20 @@ class Overrides:
         for row in read_rows(path):
             if len(row) < 2:
                 continue
-            kind, issue = row[0], row[1]
+            kind = row[0]
             if kind == "hold":
-                hold[issue] = " ".join(row[2:])
-            elif kind == "first" and issue not in first:
-                first.append(issue)
+                ids = _row_ids(row[1:])
+                if len(ids) > 1 and all(re.fullmatch(r"[0-9]+", i) for i in ids):
+                    for i in ids:
+                        hold[i] = ""
+                else:
+                    reason = row[2:]
+                    cut = next((n for n, t in enumerate(reason) if t.startswith("#") and not re.fullmatch(r"#\d+", t)), len(reason))
+                    hold[row[1]] = " ".join(reason[:cut])
+            elif kind == "first":
+                first.extend(i for i in _row_ids(row[1:]) if i not in first)
             elif kind == "retry":
-                retry.add(issue)
+                retry.update(_row_ids(row[1:]))
         return cls(hold, first, retry)
 
     def first_rank(self, issue):
