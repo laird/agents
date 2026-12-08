@@ -2117,6 +2117,75 @@ def test_tracker_does_not_retry_a_trackers_own_answer(fx, tmp_path, monkeypatch)
     assert count.read_text().strip() == "1"
 
 
+@pytest.mark.parametrize("code", [124, 137])
+def test_a_call_cut_off_by_timeout_with_no_output_is_retried_like_a_transport_error(fx, tmp_path, monkeypatch, capsys, code):
+    fns = tmp_path / "fns.sh"
+    count = tmp_path / "count"
+    fns.write_text(f"""issue_get() {{
+  n=$(cat {count} 2>/dev/null || echo 0); echo $((n + 1)) > {count}
+  if [ "$n" -lt 1 ]; then exit {code}; fi
+  echo '{{"number": 1, "state": "OPEN", "labels": [], "comments": [{{"body": "READY on `feature/x`"}}]}}'
+}}
+""")
+    monkeypatch.setattr(T, "ISSUE_FNS", fns)
+    paused = []
+    r = T.tracker(fx.cfg(), "issue_get", "1", sleep=paused.append)
+    assert r.returncode == 0 and paused == [T.TRACKER_RETRY_PAUSES[0]] and count.read_text().strip() == "2"
+    assert f"exit {code}, no output" in capsys.readouterr().err
+
+
+def test_a_cut_off_call_that_wrote_a_message_or_exited_otherwise_is_not_retried(fx, tmp_path, monkeypatch):
+    fns = tmp_path / "fns.sh"
+    count = tmp_path / "count"
+    fns.write_text(f"""issue_get() {{
+  n=$(cat {count} 2>/dev/null || echo 0); echo $((n + 1)) > {count}
+  echo "label not found" >&2; exit 124
+}}
+""")
+    monkeypatch.setattr(T, "ISSUE_FNS", fns)
+    with pytest.raises(RuntimeError, match="exited 124"):
+        T.tracker(fx.cfg(), "issue_get", "1", sleep=lambda s: None)
+    assert count.read_text().strip() == "1"           # a message is the tracker's answer, not a stall
+
+
+def test_a_listing_that_stalls_is_retried_and_one_that_keeps_failing_ends_the_plan(fx, tmp_path, monkeypatch, capsys):
+    fns = tmp_path / "fns.sh"
+    count = tmp_path / "count"
+    fns.write_text(f"""issue_list() {{
+  n=$(cat {count} 2>/dev/null || echo 0); echo $((n + 1)) > {count}
+  if [ "$n" -lt "$LIST_STALLS" ]; then exit 124; fi
+  echo '[]'
+}}
+""")
+    monkeypatch.setattr(T, "ISSUE_FNS", fns)
+    monkeypatch.setattr(T.time, "sleep", lambda s: None)
+    monkeypatch.setenv("LIST_STALLS", "1")
+    assert T._listing(fx.cfg(), "open") == {}                       # one stall: retried, then the answer
+    assert count.read_text().strip() == "2" and "no output (the call was cut off)" in capsys.readouterr().err
+    count.unlink()
+    monkeypatch.setenv("LIST_STALLS", "99")                         # never answers: no listing, so no plan
+    with pytest.raises(RuntimeError, match="issue_list.*exited 124 after 4 attempts"):
+        T.plan_queue(fx.cfg())
+    assert count.read_text().strip() == str(len(T.TRACKER_RETRY_PAUSES) + 1)
+
+
+def test_a_listing_that_shrank_against_the_last_complete_one_is_planned_and_names_the_missing_items(fx, monkeypatch):
+    fx.branch("feature/a", {"a.txt": "a\n"}); fx.branch("feature/b", {"b.txt": "b\n"})
+    a, b = fx.ready("a", "feature/a"), fx.ready("b", "feature/b")
+    monkeypatch.setattr(T.time, "sleep", lambda s: None)
+    cfg = fx.cfg()
+    T.plan_queue(cfg)                                              # a complete listing of two: remembered
+    saved = cfg.state_dir / "listing-open.json"
+    marks = json.loads(saved.read_text())
+    marks[str(b)]["labels"] = sorted(marks[str(b)]["labels"] + ["working"])   # b left for a reason: not put back
+    saved.write_text(json.dumps(marks))
+    monkeypatch.setattr(T, "tracker", short_listing(T.tracker, b, times=None))
+    lines = []
+    rows = {r["issue"]: r for r in T.plan_queue(cfg, log=lines.append)}
+    assert rows.keys() == {a}                                      # planned from what is there
+    assert lines == [f"listing shrank 2 -> 1 (state open); the missing items: #{b}"]
+
+
 def short_read(real, issue):
     def fake(cfg, *args, **kw):
         if args[0] == "issue_get" and str(args[1]) == str(issue):
@@ -2262,7 +2331,7 @@ def test_an_item_whose_labels_changed_since_the_last_complete_listing_is_not_put
     monkeypatch.setattr(T, "tracker", short_listing(T.tracker, b, times=None))
     lines, listing = [], {}
     rows = {r["issue"]: r for r in T.plan_queue(cfg, log=lines.append, listing=listing)}
-    assert rows.keys() == {a} and lines == [] and listing["open"]["missed"] == []
+    assert rows.keys() == {a} and lines == [f"listing shrank 2 -> 1 (state open); the missing items: #{b}"] and listing["open"]["missed"] == []
     assert list(json.loads(saved.read_text())) == [str(a)]
 
 
@@ -2299,7 +2368,8 @@ def test_an_item_that_left_the_queue_since_the_last_complete_listing_is_not_put_
     (cfg.state_dir / "listing-open.json").write_text(json.dumps({str(gone): then, "98765": then}))   # 98765: no such issue
     lines, listing = [], {}
     rows = {r["issue"]: r for r in T.plan_queue(cfg, log=lines.append, listing=listing)}
-    assert rows.keys() == {a} and lines == [] and listing["open"]["missed"] == []
+    assert rows.keys() == {a} and listing["open"]["missed"] == []
+    assert lines == [f"listing shrank 2 -> 1 (state open); the missing items: #{gone}, #98765"]
     assert list(json.loads((cfg.state_dir / "listing-open.json").read_text())) == [str(a)]
 
 

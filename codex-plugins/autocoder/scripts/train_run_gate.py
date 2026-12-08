@@ -306,7 +306,11 @@ class GateRun:
         """Act on one gate's verdict (gate_set's, or a re-attached gate's, #559): the log line, the batch row, the
         landing, the report, the train branch. Returns the verdict, or `regate` while `regates` (`infra`, `flaky`:
         the re-gates left, decremented here) allows the same set again."""
-        self.log(f"{train} ({' '.join('#' + m['issue'] for m in members)}): gate {verdict}" + (f" ({line})" if line else ""))
+        # The gate's own log is kept per gate beside the capture: a consumer wrapper's detached gate writes ONE log
+        # per gate issue that its next gate overwrites, so the red's evidence is gone once the remainder re-gates.
+        # The verdict line names the log that holds the whole run, and a red keeps that one.
+        log_path = self.keep_own_log(log_path)
+        self.log(f"{train} ({' '.join('#' + m['issue'] for m in members)}): gate {verdict}" + (f" ({line})" if line else "") + f"; log {log_path}")
         batch_id = train.replace("/", "-")
         member_ids = ",".join(m["issue"] for m in members)
         # The train's batch row: assembly and gate seconds and the verdict it judged. The gate wrote the same
@@ -394,6 +398,34 @@ class GateRun:
                         f"every member marked landed nothing and dropped at its tip; no bisection.")
         self.log(f"{train}: nothing to land; {len(members)} member(s) marked landed nothing, no bisection")
         self.drain_lane()
+
+    def keep_own_log(self, log_path):
+        """The log that holds this gate's whole run: the gate's own log copied beside the capture as
+        `<capture>.own.log` when a wrapper's detached gate wrote one (named by its `gate launched` line, or
+        merge-launch.sh's name), else the capture itself. Retention prunes by count after every copy."""
+        log_path = Path(log_path)
+        try:
+            own = self.gate_own_log(log_path.read_text(errors="replace"))
+            if own and own.resolve() != log_path.resolve():
+                dest = log_path.with_name(log_path.stem + ".own.log")
+                shutil.copyfile(own, dest)
+                log_path = dest
+        except OSError:
+            pass   # a log that cannot be copied stays where it is; the verdict never depends on keeping it
+        self.prune_logs()
+        return log_path
+
+    def prune_logs(self):
+        """Keep the newest `logKeep` train logs in each log directory; the red log a return cites is never pruned."""
+        keep = {Path((self.record.get("lastRed") or {}).get("log") or "/")} if getattr(self, "record", None) else set()
+        for d in {self.rc.gate_log_dir, self.rc.cfg.state_dir / "logs"}:
+            try:
+                files = sorted((p for p in d.glob("train-*.log") if p.is_file()), key=lambda p: p.stat().st_mtime, reverse=True)
+            except OSError:
+                continue
+            for p in files[self.rc.log_keep:]:
+                if p not in keep:
+                    p.unlink(missing_ok=True)
 
     def keep_log(self, log_path, train):
         dest = self.rc.cfg.state_dir / "logs" / f"{train.replace('/', '-')}.red.log"

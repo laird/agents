@@ -4,6 +4,7 @@ Part of train_run.py (see its docstring for the whole runner and README-merge-tr
 
 from __future__ import annotations
 
+import re
 import os
 import shlex
 import subprocess
@@ -252,7 +253,8 @@ class PlanSteps:
         if not members:
             self.log(f"no clean READY branch to train (planning took {plan_s}s)")
             return 0, []
-        self.record = {"started": now_iso(), "limit": limit, "members": members, "sets": [], "skips": skips, "listing": listing,
+        started = now_iso()
+        self.record = {"id": re.sub(r"[^0-9TZ]", "", started), "started": started, "limit": limit, "members": members, "sets": [], "skips": skips, "listing": listing,
                        **({"fill": self.fill} if self.fill else {})}
         self.state.save_cycle(self.record)
         # One `launched` row per member at the moment a cycle took it: the report's READY-to-launch gap

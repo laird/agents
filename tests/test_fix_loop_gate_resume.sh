@@ -136,6 +136,12 @@ _worker_still_ours "$RECLAIM202" 1000 && bad "a new-format (#202) re-claim was i
   || ok "a new-format (#202) re-claim after the race window is not ours"
 _worker_still_ours "$RECLAIM202" 601000 && ok "a new-format re-claimer's own record is ours" \
   || bad "new-format re-claimer's record rejected"
+# A live worker's hand-written claim, listed after ours, is another holder; one listed before is not.
+FREE='{"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"🔒 claim hostA-1 1000"},{"body":"Claim: worker-7 ... branch feature/issue-9 ... acceptance ..."}]}'
+_worker_still_ours "$FREE" 1000 && bad "a later free-text claim was not seen as another holder" \
+  || ok "a free-text claim after ours takes the issue from the resume check"
+FREE_OLD='{"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"Claim: worker-7 earlier"},{"body":"🔒 claim hostA-1 1000"}]}'
+_worker_still_ours "$FREE_OLD" 1000 && ok "a free-text claim before ours does not" || bad "an older free-text claim disowned us"
 _worker_still_ours '{"state":"OPEN","labels":[{"name":"working"}],"comments":[]}' "" \
   && ok "file backend (no claim comments, none recorded) is ours" || bad "file-backend record rejected"
 _worker_still_ours '{"state":"CLOSED","labels":[{"name":"working"}],"comments":[]}' "" \

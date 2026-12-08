@@ -173,3 +173,37 @@ def test_a_member_landed_after_an_infra_cycle_is_closed_out_not_planned_again(fx
     assert fx.gates()[2:] == [["files/m1.txt"]]                                     # only the other member was planned
     assert fx.state_of(issues[1]) == "CLOSED" and fx.on_master(1)
     assert R.State(fx.rc()).undecided() == []
+
+
+def test_every_hook_of_a_cycle_gets_the_cycle_s_id_and_the_returned_hook_runs_per_return(fx):
+    # a consumer's close-out pairs an attribution, a landing and a return with the cycle that made them
+    issues = fx.members(3, bad={2})
+    row = 'printf "%s|%s\\n" "$AUTOCODER_TRAIN_CYCLE" '
+    fx.train["hooks"] = {
+        "attribute": 'cat >/dev/null; ' + row + '"attribute" >> "$FX_STATE/hooks.log"; exit 0',
+        "landed": row + '"landed" >> "$FX_STATE/hooks.log"',
+        "returned": row + '"returned $AUTOCODER_TRAIN_RETURN_CAUSE $AUTOCODER_TRAIN_RETURNED $AUTOCODER_TRAIN_RETURN_LOG" >> "$FX_STATE/hooks.log"',
+    }
+    fx.write_config()
+    code, cyc = fx.run()
+    assert code == 0
+    cycle = cyc.record          # the cycle's own record; cycle.json is removed when the cycle ends
+    rows = [ln.split("|", 1) for ln in (fx.state / "hooks.log").read_text().splitlines()]
+    assert cycle["id"] and cycle["id"] == cycle["started"].replace("-", "").replace(":", "")
+    assert rows and {r[0] for r in rows} == {cycle["id"]}                     # one id, on every hook that ran
+    kinds = [r[1].split()[0] for r in rows]
+    assert "landed" in kinds and kinds.count("returned") == 1
+    returned = next(r[1] for r in rows if r[1].startswith("returned")).split()
+    assert returned[1] == "defect" and returned[2].split("\t")[0] == str(issues[2])
+
+
+def test_a_failing_returned_hook_cannot_undo_the_return_and_is_reported(fx):
+    issues = fx.members(2, bad={1})
+    report = fx.member(9)
+    fx.train["hooks"] = {"returned": "echo 'tracker unreachable'; exit 5"}
+    fx.train["reportIssue"] = str(report)
+    fx.write_config()
+    code, _ = fx.run()
+    assert code == 0 and fx.state_of(issues[0]) == "CLOSED" and fx.state_of(issues[1]) == "OPEN"
+    assert [d[0] for d in fx.dropped()] == [str(issues[1])]                   # still returned and dropped
+    assert "`returned` hook exited 5" in fx.comments(report) and "tracker unreachable" in fx.comments(report)

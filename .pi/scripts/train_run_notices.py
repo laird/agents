@@ -396,3 +396,4 @@ class Notices:
                 "failure is this branch's, fix, push with lease and post READY; a second path-scan return at this tip drops it.")
         self.say.say(m["issue"], f"returned: `{m['branch']}` @ `{m['tip'][:10]}`: {why}{keep}{then}{note}")
         self.log(f"returned #{m['issue']} ({m['branch']} @ {m['tip'][:10]}): {why[:160]}")
+        self.returned_hook(m, why, cause, log_path)

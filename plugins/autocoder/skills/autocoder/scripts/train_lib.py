@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+
 SCRIPTS = Path(__file__).resolve().parent
 ISSUE_FNS = SCRIPTS / "issue-fns.sh"
 TEST_CMD_FNS = SCRIPTS / "test-cmd-fns.sh"   # is_docs_only_diff: the one documents rule (merge-to-integration.sh applies the same)
@@ -142,6 +143,7 @@ class Config:
     # `.autocoder.json` top-level `keepOpenOnLandLabels` (#532): a member carrying any of these labels is landed but not
     # closed, because a second half (an environment apply, an approval) happens after the landing. Empty = always close.
     keep_open_labels: list = field(default_factory=list)
+    keep_ready: dict = field(default_factory=dict)   # `keepReady` (#583, train_keep.py): off unless {"on": True, ...}
 
     @property
     def ref(self):
@@ -314,7 +316,8 @@ def load_config(repo, config_file=None, env=None) -> Config:
     keys: readyLabels, anyLabels, readyStates, readyTip, branchOwnership, swarm, priorityLabels, laneLabels, redMaster{label, titlePrefix}, redHold{releaseOn}, gateLogDir, readyPattern, notePattern, preflightPattern, size,
     staleDays, classifyLimit, integration, remote, stateDir, overridesFile, launchedFile, scratch,
     seedDirs, seedMarker, regeneratedMergeDrivers, regeneratedAdvice, gateDirs, hooks{preflight, prepareScratch, mergeFault, regenerate, attribute, landed, redBase},
-    depbot{enabled, authors, labels, priority, everySeconds, titlePrefix, limit} (train_depbot.py), lockfileChecks (#547);
+    depbot{enabled, authors, labels, priority, everySeconds, titlePrefix, limit} (train_depbot.py), lockfileChecks (#547),
+    keepReady (#583: train_keep.py; hooks{selectedTests, readers, imports});
     `enqueue` is enqueue.sh's (see there). One top-level key is read too: keepOpenOnLandLabels (#532).
     """
     env = os.environ if env is None else env
@@ -366,10 +369,43 @@ def load_config(repo, config_file=None, env=None) -> Config:
         depbot=dict(raw["depbot"]) if isinstance(raw.get("depbot"), dict) else None,
         lockfile_checks=_lockfile_checks(raw.get("lockfileChecks"), path),
         keep_open_labels=_keep_open_labels(top.get("keepOpenOnLandLabels") if isinstance(top, dict) else None, path),
+        keep_ready=keep_parse(raw.get("keepReady"), path),
     )
     if cfg.size < 1:
         raise SystemExit(f"merge-train: train size must be a positive integer, got {cfg.size}")
     return cfg
+
+
+_KEEP_MODULE = []   # the loaded train_keep, once
+
+
+def _keep_module():
+    """train_keep.py beside this file (#583), loaded by path so a caller that loaded train_lib by path (a test,
+    a launcher's copy) finds it too; None where it is absent, and keepReady then reads as off. A train_keep
+    imported from another directory is never used."""
+    path = (SCRIPTS / "train_keep.py").resolve()
+    if not path.is_file():
+        return None
+    if not _KEEP_MODULE:
+        mod = sys.modules.get("train_keep")
+        if mod is None or Path(getattr(mod, "__file__", "") or "").resolve() != path:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("train_keep", path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        _KEEP_MODULE.append(mod)
+    return _KEEP_MODULE[0]
+
+
+def keep_parse(raw, path):
+    mod = _keep_module()
+    return mod.parse(raw, path) if mod else {"on": False}
+
+
+def keep_verdict(cfg, picked, now=None):
+    """(kept, base, note) of train_keep.verdict, or (None, None, "") without the module."""
+    mod = _keep_module()
+    return mod.verdict(cfg, picked, now) if mod else (None, None, "")
 
 
 # ── git and tracker plumbing ────────────────────────────────────────────────────────────
@@ -410,11 +446,14 @@ def tracker(cfg: Config, *args, check=True, sleep=time.sleep, env=None, input=No
                            capture_output=True, text=True, cwd=str(cfg.repo), env={**os.environ, **env} if env else None,
                            input=input)
         out = (r.stderr or r.stdout).strip()
-        if r.returncode != 0 and attempt < len(TRACKER_RETRY_PAUSES) and TRACKER_TRANSPORT_ERROR.search(out):
+        # A `timeout(1)`-wrapped call that was killed (124, or 137 for SIGKILL) with nothing on stderr is the shape a transport stall
+        # takes on a host whose wrapper cuts the call off before the client can name an error.
+        stalled = r.returncode in (124, 137) and not out
+        if r.returncode != 0 and attempt < len(TRACKER_RETRY_PAUSES) and (stalled or TRACKER_TRANSPORT_ERROR.search(out)):
             pause = TRACKER_RETRY_PAUSES[attempt]
             attempt += 1
             print(f"tracker call `{' '.join(args)}` died in transport (attempt {attempt} of {len(TRACKER_RETRY_PAUSES) + 1}): "
-                  f"{out[:160]}; retrying in {pause}s", file=sys.stderr)
+                  f"{out[:160] or f'exit {r.returncode}, no output (the call was cut off)'}; retrying in {pause}s", file=sys.stderr)
             sleep(pause)
             continue
         if check and r.returncode != 0:
@@ -1122,8 +1161,13 @@ def ready_pick(cfg: Config, comments, issue, rc=0, err=""):
     if not picked["branch"]:
         return 1, {"reason": "no-branch", "note": no_branch_note(picked.get("body"), picked["candidates"])}
     tip = git(cfg.repo, "rev-parse", "--verify", "--quiet", f"{cfg.remote_ref(picked['branch'])}^{{commit}}").stdout.strip()
-    return 0, {"branch": picked["branch"], "sha": picked["named"], "tip": tip or None, "comment_id": picked.get("id"),
-               "created_at": picked.get("createdAt"), "flags": ["preflight"] if picked["basis"] == "preflight" else []}
+    out = {"branch": picked["branch"], "sha": picked["named"], "tip": tip or None, "comment_id": picked.get("id"),
+           "created_at": picked.get("createdAt"), "flags": ["preflight"] if picked["basis"] == "preflight" else []}
+    kept, base, note = keep_verdict(cfg, picked)   # #583: `base`, and `keep` when keepReady is on
+    out["base"] = base
+    if kept is not None:
+        out["keep"] = {"kept": kept, "note": note}
+    return 0, out
 
 
 # ── overrides, launched tips, train state ───────────────────────────────────────────────
@@ -1134,8 +1178,22 @@ def read_rows(path):
     return [ln.split() for ln in p.read_text().splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
 
 
+def _row_ids(tokens):
+    """The issue ids on an override row, up to an inline comment: every token until one that starts a comment
+    (`#` alone, or `#` and a non-digit). A `#123` is the id 123, as a person writes it."""
+    ids = []
+    for t in tokens:
+        if t.startswith("#") and not re.fullmatch(r"#\d+", t):
+            break
+        ids.append(t.lstrip("#"))
+    return ids
+
+
 @dataclass
 class Overrides:
+    """The overrides file: one row per intent. `first A B C` and `retry A B C` take every id on the row (in that
+    order for `first`), up to an inline `# comment`. `hold <id> <reason...>` takes one id and a free-text reason;
+    a row whose words after the id are all ids (`hold A B C`) holds every one of them with no reason."""
     hold: dict
     first: list
     retry: set
@@ -1146,13 +1204,20 @@ class Overrides:
         for row in read_rows(path):
             if len(row) < 2:
                 continue
-            kind, issue = row[0], row[1]
+            kind = row[0]
             if kind == "hold":
-                hold[issue] = " ".join(row[2:])
-            elif kind == "first" and issue not in first:
-                first.append(issue)
+                ids = _row_ids(row[1:])
+                if len(ids) > 1 and all(re.fullmatch(r"[0-9]+", i) for i in ids):
+                    for i in ids:
+                        hold[i] = ""
+                else:
+                    reason = row[2:]
+                    cut = next((n for n, t in enumerate(reason) if t.startswith("#") and not re.fullmatch(r"#\d+", t)), len(reason))
+                    hold[row[1]] = " ".join(reason[:cut])
+            elif kind == "first":
+                first.extend(i for i in _row_ids(row[1:]) if i not in first)
             elif kind == "retry":
-                retry.add(issue)
+                retry.update(_row_ids(row[1:]))
         return cls(hold, first, retry)
 
     def first_rank(self, issue):
@@ -1693,6 +1758,9 @@ def complete_listing(cfg: Config, state, log=None, sleep=None):
         short += 1
         say(LISTING_SHORT_NOTE.format(n=len(got) - len(missed), m=len(got), state=state, label=label,
                                       why="; unchanged since the last complete listing: " + ",".join(f"#{n}" for n in missed)))
+    if len(got) < len(last):   # fewer than the last complete listing held: planned, and the vanished items named
+        gone = sorted(n for n in last if n not in got)
+        say(f"listing shrank {len(last)} -> {len(got)} (state {state}); the missing items: " + ", ".join(f"#{n}" for n in gone))
     if agreed:   # only a listing two listings agreed on is the next cycle's "last complete listing"
         try:
             last_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2181,6 +2249,9 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     state, tip, note = _classify_merge(cfg, ov, issue, ref, tip)
     if retried and state in ("queue", "launched"):
         note = retried if note == "-" else f"{retried}; {note}"
+    kept = keep_verdict(cfg, picked, now) if state in ("queue", "launched") else (None, None, "")
+    if kept[0] is not None:   # #583: whether the READY's pre-bank still stands on the moved integration branch
+        note = kept[2] if note == "-" else f"{note}; {kept[2]}"
     return (state, tip, note, named)
 
 
