@@ -133,6 +133,11 @@ section. The script files each fragment's entries under their sections, closes
 `## [Unreleased]` as the new version, opens an empty one, and deletes the folded
 fragments. `--dry-run` prints the result without changing anything.
 
+`python3 scripts/check-changelog-edit.py` enforces it: it fails a branch whose diff against
+its merge base with `origin/master` adds or removes any line in a `CHANGELOG.md`, unless the diff adds a
+dated version heading (the release fold). The failure prints the fragment path to create. The shell suite
+runs it through `tests/test_changelog_edit_guard.py`, so the merge gate refuses a hand edit.
+
 **Example workflow:**
 ```bash
 # When updating autocoder from 3.5.0 to 3.6.0:

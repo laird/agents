@@ -138,6 +138,61 @@ OUT=$(FAKE_UNLABEL_FAIL=1 run_gh 50 "compact"); rc=$?
 [ -f "$STATE" ] && ok "github: record kept when the label stays" || bad "github: record dropped on label failure"
 rm -f "$STATE"
 
+# 6b. A live worker's claim that is not the machine marker (#free-text claim): the
+#     hand-written "Claim: ..." / who:, branch:, acceptance: comment, listed after
+#     ours, keeps the issue. The release is record-only and names whose claim it kept.
+untouched() { [ "$(grep -cE '^(release|update|comment) 50' "$FAKE_LOG")" -eq 0 ]; }
+
+printf '50 %s -\n' "$NOW_MS" > "$STATE"
+gh_issue "🔒 claim me-1 $NOW_MS wt=/x" "Claim: worker-7 on branch feature/issue-50, acceptance: tests pass"
+OUT=$(run_gh 50 "compact"); rc=$?
+[ "$rc" -eq 0 ] && untouched && ok "free-text claim: issue untouched" || bad "free-text claim touched the issue: rc=$rc $(cat "$FAKE_LOG")"
+[ ! -f "$STATE" ] && ok "free-text claim: record cleared" || bad "free-text claim: record kept"
+echo "$OUT" | grep -q 'kept the claim of .*worker-7' && ok "free-text claim: message names whose claim it kept" || bad "free-text claim: message was: $OUT"
+
+printf '50 %s -\n' "$NOW_MS" > "$STATE"
+gh_issue "🔒 claim me-1 $NOW_MS wt=/x" $'**Who:** worker-9\n**Branch:** feature/issue-50\n**Acceptance:** green gate'
+OUT=$(run_gh 50 "compact"); rc=$?
+[ "$rc" -eq 0 ] && untouched && ok "claim fields (who:/branch:/acceptance:) count as a holder" || bad "claim fields ignored: rc=$rc $(cat "$FAKE_LOG")"
+
+printf '50 %s -\n' "$NOW_MS" > "$STATE"
+gh_issue "Claim: worker-3 earlier, before the gate" "🔒 claim me-1 $NOW_MS wt=/x"
+OUT=$(run_gh 50 "compact"); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^release 50' "$FAKE_LOG" && ok "a free-text claim BEFORE ours does not hold the issue" || bad "older free-text claim blocked the release: $(cat "$FAKE_LOG")"
+
+printf '50 %s -\n' "$NOW_MS" > "$STATE"
+gh_issue "🔒 claim me-1 $NOW_MS wt=/x" "Looks fine to me, I will claim it later if nobody objects. The branch is stale."
+OUT=$(run_gh 50 "compact"); rc=$?
+[ "$rc" -eq 0 ] && grep -q '^release 50' "$FAKE_LOG" && ok "prose that only mentions claim or branch is not a claim" || bad "prose treated as a claim: $(cat "$FAKE_LOG")"
+
+printf '50 %s -\n' "$NOW_MS" > "$STATE"
+gh_issue "🔒 claim me-1 $NOW_MS wt=/x" "Taking: worker-5 starts now"
+OUT=$(AUTOCODER_CLAIM_COMMENT_PATTERN='^taking' run_gh 50 "compact"); rc=$?
+[ "$rc" -eq 0 ] && untouched && ok "AUTOCODER_CLAIM_COMMENT_PATTERN replaces the default pattern" || bad "custom pattern ignored: rc=$rc $(cat "$FAKE_LOG")"
+
+printf '50 %s -\n' "$NOW_MS" > "$STATE"
+gh_issue "🔒 claim me-1 $NOW_MS wt=/x" "🔒 claim other-2 $(( NOW_MS + 600000 )) wt=/y"
+OUT=$(run_gh 50 "compact")
+echo "$OUT" | grep -q 'kept the claim of other-2' && ok "machine re-claim: message names whose claim it kept" || bad "machine re-claim message: $OUT"
+rm -f "$STATE"
+
+# 6c. A branch pushed to origin after our claim is a holder with no comment at
+#     all; a branch older than our claim is banked work and the release goes ahead.
+reset 47
+git init --quiet --bare "$TMP/origin2.git"
+git remote add origin "$TMP/origin2.git" 2>/dev/null || git remote set-url origin "$TMP/origin2.git"
+git push --quiet origin HEAD:refs/heads/feature/issue-47
+TIP_MS=$(( $(git log -1 --format=%ct) * 1000 ))
+printf '47 %s -\n' "$(( TIP_MS - 60000 ))" > "$STATE"
+OUT=$(bash "$REL" 47 "compact" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$(labels 47)" = "bug working" ] && ok "branch pushed after our claim: label left on" || bad "branch-only holder: rc=$rc labels $(labels 47): $OUT"
+[ ! -f "$STATE" ] && ok "branch-only holder: record cleared" || bad "branch-only holder: record kept"
+comments 47 | grep -q '^🔓' && bad "branch-only holder: posted a release" || ok "branch-only holder: no release comment"
+printf '47 %s -\n' "$(( TIP_MS + 600000 ))" > "$STATE"
+OUT=$(bash "$REL" 47 "compact" 2>&1); rc=$?
+[ "$rc" -eq 0 ] && [ "$(labels 47)" = "bug" ] && ok "branch older than our claim: banked, released" || bad "banked branch: rc=$rc labels $(labels 47): $OUT"
+git remote remove origin
+
 # 7. The gate command tells a declining session to run it.
 grep -q 'release-gate-claim.sh' "$ROOT/plugins/autocoder/commands/gate.md" \
   && ok "gate.md documents the release" || bad "gate.md does not mention release-gate-claim.sh"
