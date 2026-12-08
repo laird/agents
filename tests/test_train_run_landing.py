@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -207,3 +208,40 @@ def test_a_failing_returned_hook_cannot_undo_the_return_and_is_reported(fx):
     assert code == 0 and fx.state_of(issues[0]) == "CLOSED" and fx.state_of(issues[1]) == "OPEN"
     assert [d[0] for d in fx.dropped()] == [str(issues[1])]                   # still returned and dropped
     assert "`returned` hook exited 5" in fx.comments(report) and "tracker unreachable" in fx.comments(report)
+
+
+def test_the_attribute_hook_gets_the_red_s_train_log_and_verdict_line(fx):
+    issues = fx.members(3, bad={2})
+    fx.train["hooks"] = {"attribute": 'cat >/dev/null; printf "%s|%s|%s\\n" "$AUTOCODER_TRAIN_BRANCH" "$AUTOCODER_TRAIN_LOG" "$AUTOCODER_TRAIN_VERDICT_LINE" >> "$FX_STATE/attr.log"; exit 0'}
+    fx.write_config()
+    code, _ = fx.run()
+    assert code == 0
+    branch, log, line = (fx.state / "attr.log").read_text().splitlines()[0].split("|", 2)
+    assert branch.startswith("train/") and Path(log).is_file() and branch.replace("/", "-") in Path(log).name
+    assert line and line in Path(log).read_text()            # the verdict line the gate judged is in the log the hook is pointed at
+
+
+def test_the_returned_hook_gets_the_failing_test_files_the_drop_stores(fx, tmp_path):
+    fx.members(2)
+    fx.train["hooks"] = {"returned": 'printf "%s\\n" "$AUTOCODER_TRAIN_RETURN_FILES" >> "$FX_STATE/files.log"'}
+    fx.write_config()
+    log = tmp_path / "red.log"
+    log.write_text("::error::tests failed: `src/a.test.ts` and `src/b.test.ts` are red on the integrated tree\n")
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc.record = {"base": "", "id": "x", "members": [{"issue": "5", "tip": "abc1234567", "branch": "feature/m5", "status": "gating", "note": ""}]}
+    m = {"issue": "5", "tip": "abc1234567", "branch": "feature/m5"}
+    cyc._return_to_owner(m, "the gate failed and this branch is the one the failure names", cause="defect", log_path=log)
+    stored = [d for d in fx.dropped() if d[0] == "5"][0][4].split()
+    got = [ln for ln in (fx.state / "files.log").read_text().splitlines() if ln]
+    assert stored == ["src/a.test.ts", "src/b.test.ts"] and got == stored   # one path per line, the list the drop record keeps
+
+
+def test_the_returned_hook_gets_no_files_for_a_return_with_no_log(fx):
+    fx.members(2)
+    fx.train["hooks"] = {"returned": 'printf "[%s]\\n" "$AUTOCODER_TRAIN_RETURN_FILES" >> "$FX_STATE/files.log"'}
+    fx.write_config()
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc.record = {"base": "", "id": "x"}
+    m = {"issue": "5", "tip": "abc1234567", "branch": "feature/m5"}
+    cyc.returned_hook(m, "conflict at assembly", "conflict", None)
+    assert (fx.state / "files.log").read_text().strip() == "[]"
