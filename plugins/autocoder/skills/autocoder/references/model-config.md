@@ -33,6 +33,10 @@ Via `.autocoder.json` (persisted, lower precedence than env):
 
 Precedence: env vars → `.autocoder.json` → built-in defaults above.
 
+Launched panes (swarm workers, the manager pane and the headless worker loop)
+follow the same order for `--model`, except that with neither set they pass no
+`--model` flag and the Claude Code default applies.
+
 ## Auto-escalation rule
 
 Workers start at Balanced and escalate to Deep when:
