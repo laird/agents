@@ -424,3 +424,55 @@ def test_a_regenerate_only_item_is_told_once_per_tip_and_never_planned(fx):
     assert fx.dropped() == []                                      # never trained, so never dropped: the queue state keeps it out
     q = {r["issue"]: r for r in T.plan_queue(fx.rc().cfg)}
     assert q[gen]["state"] == "regenerate-only"
+
+
+def test_a_gate_s_own_log_is_kept_per_gate_and_a_red_keeps_that_one(fx, tmp_path):
+    # a consumer's detached gate writes ONE log that its next gate overwrites: the train copies it beside the
+    # capture per gate, names the copy in the verdict line, and the red log it keeps is that copy
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    own = tmp_path / "own-gate.log"
+    own.write_text("stage output of gate one\n❌ Tests fail on the integrated tree 73ed0986.\n")
+    cap = fx.rc().gate_log_dir / "train-20260101T000000Z-1-g1.log"
+    cap.parent.mkdir(parents=True, exist_ok=True)
+    cap.write_text(f"gate launched: issue 0 pid 4242 log {own}\n⏳ waiting on the gate\n")
+    kept = cyc.keep_own_log(cap)
+    assert kept.name == "train-20260101T000000Z-1-g1.own.log" and "stage output of gate one" in kept.read_text()
+    own.write_text("the next gate overwrote the log\n")                 # the consumer's file is reused
+    assert "stage output of gate one" in kept.read_text()               # the copy is not
+    red = cyc.keep_log(kept, "train/20260101T000000Z-1")
+    assert red.name == "train-20260101T000000Z-1.red.log" and "stage output of gate one" in red.read_text()
+    # no own log: the capture is the log that holds the run
+    cap2 = cap.with_name("train-20260101T000000Z-1-g2.log")
+    cap2.write_text("everything is here\n")
+    assert cyc.keep_own_log(cap2) == cap2
+
+
+def test_the_verdict_line_names_the_gate_log(fx):
+    fx.members(2, bad={1})
+    logs = []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    cyc.run()
+    verdicts = [m for m in logs if ": gate " in m]
+    assert verdicts and all("; log " in m for m in verdicts)
+    named = [Path(m.rsplit("; log ", 1)[1]) for m in verdicts]
+    assert all(p.is_file() for p in named)
+
+
+def test_train_logs_are_pruned_by_count_and_the_cited_red_is_kept(fx):
+    fx.rc().gate_log_dir.mkdir(parents=True, exist_ok=True)
+    fx.train["logKeep"] = 10
+    fx.write_config()
+    d = fx.rc().gate_log_dir
+    for i in range(14):
+        p = d / f"train-20260101T0000{i:02d}Z-1-g1.log"
+        p.write_text("x\n")
+        os.utime(p, (1000 + i, 1000 + i))
+    cited = d / "train-20260101T000000Z-1.red.log"
+    cited.write_text("the red\n")
+    os.utime(cited, (1, 1))                                              # the oldest of all
+    cyc = R.Cycle(fx.rc(), log=lambda m: None)
+    cyc.record = {"lastRed": {"log": str(cited)}}
+    cyc.prune_logs()
+    left = sorted(p.name for p in d.glob("train-*.log"))
+    assert len(left) == 11 and cited.name in left                        # the newest 10, plus the cited red
+    assert "train-20260101T000013Z-1-g1.log" in left and "train-20260101T000003Z-1-g1.log" not in left
