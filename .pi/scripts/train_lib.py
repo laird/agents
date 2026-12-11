@@ -1622,6 +1622,8 @@ def _parents_trusted(p: Path, what: str, setting: str):
         try:
             st = os.lstat(nxt)
         except FileNotFoundError:
+            if ".." in todo:  # a `..` past the missing part would climb back into directories not checked
+                refuse(nxt, "it does not exist and a later `..` would leave it")
             return  # a missing tail is created later, by you
         except OSError as e:
             refuse(nxt, e.strerror or str(e))
@@ -1631,7 +1633,10 @@ def _parents_trusted(p: Path, what: str, setting: str):
             hops += 1
             if hops > 40:
                 refuse(nxt, "too many levels of symlinks")
-            target = os.readlink(nxt)
+            try:
+                target = os.readlink(nxt)
+            except OSError as e:
+                refuse(nxt, e.strerror or str(e))
             if target.startswith("/"):
                 cur = Path("/")
             todo = target.split("/") + todo

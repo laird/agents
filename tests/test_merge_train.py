@@ -2637,6 +2637,23 @@ def test_scratch_prepare_refuses_your_own_symlink_in_a_directory_anyone_can_writ
     T._scratch_owned(ww / "link" / ".." / "real" / "scratch")
 
 
+def test_scratch_prepare_reads_dotdot_after_a_symlink_as_the_kernel_does(fx):
+    # #593 review: safe/link/.. is where link points, then up; read lexically it would be `safe` and pass
+    safe, ww = fx.root / "safe", fx.root / "ww"
+    safe.mkdir()
+    (ww / "inner").mkdir(parents=True)
+    (safe / "link").symlink_to(ww / "inner")
+    ww.chmod(0o777)
+    try:
+        with pytest.raises(SystemExit, match=r"its parent .*ww is not safe"):
+            T._scratch_owned(safe / "link" / ".." / "scratch")
+        # a `..` after a missing part would climb into directories the walk never saw
+        with pytest.raises(SystemExit, match="a later `..` would leave it"):
+            T._scratch_owned(safe / "missing" / ".." / ".." / "ww" / "scratch")
+    finally:
+        ww.chmod(0o755)
+
+
 def test_scratch_prepare_refuses_a_parent_that_is_a_file_with_a_message(fx):
     # #593 review: an unusable parent is refused with the train's message, not a traceback
     (fx.root / "afile").write_text("x\n")
