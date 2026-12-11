@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1587,6 +1588,29 @@ def scratch_prepare(cfg: Config, ref=None, path=None):
     return s
 
 
+def queue_scratch(cfg: Config) -> Path:
+    """#589: the scratch a queue classification or a hand-run `plan` merges in, never the train's own
+    (`cfg.scratch`). scratch_prepare resets a scratch on every use, so a reader sharing the assembler's
+    reset it mid-assembly and the gate was handed the integration branch's tip instead of the train."""
+    return Path(f"{cfg.scratch}-queue")
+
+
+@contextmanager
+def scratch_lock(path):
+    """An exclusive flock on `<path>.lock` while a reader prepares and merges in that scratch, so two hand
+    runs of `queue` or `plan` wait for each other instead of resetting the tree under one another. The OS
+    drops the lock when its holder dies."""
+    import fcntl
+    lock = Path(f"{path}.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def seed_scratch(cfg: Config, scratch):
     """Hardlink-copy each configured directory (an installed dependency tree) from the repo into the scratch.
 
@@ -2290,11 +2314,13 @@ def _classify_merge(cfg: Config, ov: Overrides, issue, ref, tip):
         owned = f"; a merge driver owns the other conflicting path(s) {pre[2]}, which the real merge decides" if pre[2] else ""
         return ("conflict", tip, f"needs rebase (conflicts in {pre[1]}; merge-tree prefilter, no merge driver owns them{owned})")
     if pre[0] != "clean":
-        scratch = scratch_prepare(cfg)
-        ok, why = prepare_toolchain(cfg, scratch)
+        qs = queue_scratch(cfg)   # #589: never the train's scratch, which a live assembly may be using
+        with scratch_lock(qs):
+            scratch = scratch_prepare(cfg, path=qs)
+            ok, why = prepare_toolchain(cfg, scratch)
+            verdict, detail = merge_into(cfg, scratch, ref) if ok else (None, None)
         if not ok:
             return ("driver-fault", tip, f"the scratch toolchain is not working ({why}); a fault of the scratch, not of the branch")
-        verdict, detail = merge_into(cfg, scratch, ref)
         if verdict == "driver-fault":
             return ("driver-fault", tip, f"the merge driver could not run in the scratch ({detail}); a fault of the scratch, not of the branch")
         if verdict == "generator-failed":
@@ -2761,7 +2787,14 @@ def judge_candidate(cfg: Config, scratch, r):
     return "skip", f"skip\t{issue}\t{branch}\tdoes not merge clean onto {cfg.integration} plus the train so far ({detail})"
 
 
-def plan_train(cfg: Config, rows, size=None, on_candidate=None):
+def plan_train(cfg: Config, rows, size=None, on_candidate=None, path=None):
+    """plan_train_in, holding the lock on the scratch it merges in. `path` names another scratch than the
+    train's own: a hand-run `plan` passes queue_scratch (#589), so it never resets a live assembly."""
+    with scratch_lock(path or cfg.scratch):
+        return plan_train_in(cfg, rows, size, on_candidate, path)
+
+
+def plan_train_in(cfg: Config, rows, size=None, on_candidate=None, path=None):
     """Pick up to <size> members from the queue, each merged for real onto the integration branch
     plus the train so far, so the output is a train that assembles.
 
@@ -2781,7 +2814,7 @@ def plan_train(cfg: Config, rows, size=None, on_candidate=None):
     """
     size = size or cfg.size
     out, members = [], 0
-    scratch = scratch_prepare(cfg)
+    scratch = scratch_prepare(cfg, path=path)
     ok, why = prepare_toolchain(cfg, scratch)
     if not ok:
         return out, f"the scratch toolchain is not working ({why}); fix the scratch at {scratch}, then plan again"

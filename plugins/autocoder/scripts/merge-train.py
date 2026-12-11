@@ -165,7 +165,8 @@ def main(argv=None):
         elif a.cmd == "plan":
             rows = T.plan_queue(cfg, _ints(a.in_flight), log=lambda line: print(f"# queue: {line}", file=sys.stderr))
             # Each candidate's probe time on stderr (a dry plan is not a cycle, so no timing row is written).
-            out, fault = T.plan_train(cfg, rows, a.size, on_candidate=lambda i, k, s: print(f"# plan: #{i} {k} {s}s", file=sys.stderr))
+            out, fault = T.plan_train(cfg, rows, a.size, on_candidate=lambda i, k, s: print(f"# plan: #{i} {k} {s}s", file=sys.stderr),
+                                     path=T.queue_scratch(cfg))   # #589: a dry plan never resets the train's scratch
             print("\n".join(out))
             if fault:
                 print(f"fault\t{fault}")

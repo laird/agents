@@ -527,12 +527,28 @@ class PlanSteps:
         if not assembled:
             return None, None, [], conflicted
         self.regenerate(scratch, base, assembled)
-        r = T.git(scratch, "push", "-q", c.remote, f"HEAD:refs/heads/{train}")
+        sha = self.assembled_sha(scratch, base, assembled)
+        r = T.git(scratch, "push", "-q", c.remote, f"{sha}:refs/heads/{train}")
         if r.returncode != 0:
             raise FaultError(f"push of {train} to {c.remote} failed: {r.stderr.strip()}")
-        sha = T.git(scratch, "rev-parse", "HEAD").stdout.strip()
         self.record.setdefault("trainBranches", []).append(train)
         return train, sha, assembled, [m for m, _ in conflicted]
+
+    @staticmethod
+    def assembled_sha(scratch, base, assembled):
+        """The scratch's HEAD, read ONCE and proven to be the assembly (#589): it must carry the base and every
+        assembled member's tip. Another process that reset the scratch mid-assembly (a hand `queue` or `plan`
+        from an older checkout) left HEAD on the integration branch, and the gate then judged that tip and
+        found nothing to merge. That is now a named fault of the scratch; the push and the gate both use this
+        sha, never HEAD again."""
+        sha = T.git(scratch, "rev-parse", "HEAD").stdout.strip()
+        missing = [m for m in assembled if T.git(scratch, "merge-base", "--is-ancestor", m["tip"], sha or "HEAD").returncode != 0]
+        if not sha or missing or T.git(scratch, "merge-base", "--is-ancestor", base, sha).returncode != 0:
+            who = ", ".join("#" + str(m["issue"]) for m in missing) or "the base"
+            raise FaultError(f"the scratch moved under the assembly: HEAD `{sha[:10] or '?'}` does not carry {who}; "
+                             f"another process prepared the scratch at {scratch} while the train was assembled (a hand-run "
+                             f"`merge-train.py queue` or `plan`?); nothing is blamed and no member leaves the queue")
+        return sha
 
     @staticmethod
     def still_in(members):

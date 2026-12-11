@@ -326,6 +326,50 @@ def test_a_failing_regeneration_blames_nobody_and_gates_nothing(fx):
     assert [fx.state_of(i) for i in issues] == ["OPEN", "OPEN"]
 
 
+def test_a_scratch_reset_by_another_process_mid_assembly_is_a_named_fault_and_gates_nothing(fx):
+    """#589: a second reader of the train's scratch (a hand-run queue from an older checkout) reset it to the
+    integration branch while the assembly ran its hooks; the gate was handed master's tip and found nothing to
+    merge. The reset here comes from inside the regenerate hook, which runs in the scratch: the cycle must name
+    the moved scratch, push no train branch at master and launch no gate, and blame nobody."""
+    issues = fx.members(2)
+    fx.train["hooks"] = {"regenerate": "git checkout -q --detach origin/master && git reset -q --hard origin/master"}
+    fx.write_config()
+    logs = []
+    code, _ = R.Cycle(fx.rc(), log=logs.append).run()
+    assert code == 0 and fx.gates() == [] and fx.dropped() == []
+    assert [fx.state_of(i) for i in issues] == ["OPEN", "OPEN"]
+    assert any("the scratch moved under the assembly" in m and "#" in m for m in logs), logs
+    assert sh("git", "ls-remote", "--heads", "origin", "train/*", cwd=fx.work).stdout == ""
+
+
+def test_a_queue_classification_that_needs_a_real_merge_never_touches_the_train_s_scratch(fx, monkeypatch):
+    """#589: the queue's real merge (a prefilter that cannot decide) runs in its own scratch, under its lock,
+    so a queue run during an assembly leaves the assembled tree alone."""
+    issue = fx.member(0)
+    cfg = fx.rc().cfg
+    tip = T.git(fx.work, "rev-parse", "origin/feature/m0").stdout.strip()
+    train_scratch = T.scratch_prepare(cfg, ref=tip)   # stands for an assembly in progress
+    monkeypatch.setattr(T, "merge_prefilter", lambda *a, **k: ("unknown",))
+    state, _, note = T._classify_merge(cfg, T.Overrides.read(cfg.overrides), str(issue), cfg.remote_ref("feature/m0"), tip)
+    assert state == "queue", note
+    assert T.git(train_scratch, "rev-parse", "HEAD").stdout.strip() == tip
+    assert (T.queue_scratch(cfg) / ".git").exists()
+    assert T.queue_scratch(cfg) != cfg.scratch
+
+
+def test_a_hand_run_plan_merges_in_the_queue_scratch_not_the_train_s(fx, monkeypatch):
+    """#589: `merge-train.py plan` is a dry run; its merges must not reset a live assembly's scratch."""
+    fx.members(2)
+    cfg = fx.rc().cfg
+    tip = T.git(fx.work, "rev-parse", "origin/feature/m1").stdout.strip()
+    train_scratch = T.scratch_prepare(cfg, ref=tip)
+    r = sh(sys.executable, str(Path(T.__file__).parent / "merge-train.py"), "plan", cwd=fx.work, check=False)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.count("train\t") == 2, r.stdout
+    assert T.git(train_scratch, "rev-parse", "HEAD").stdout.strip() == tip
+    assert (T.queue_scratch(cfg) / ".git").exists()
+
+
 def test_the_assembly_s_chain_merges_carry_the_train_switch_for_merge_drivers(fx):
     """#364: the assembly's merges are chain merges too; a regenerate driver keeps ours under the switch and
     the regenerate hook rewrites the assembled tree once."""
