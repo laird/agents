@@ -89,6 +89,17 @@ def test_a_failure_the_base_reproduces_names_nobody(fx):
     assert any("the base alone fails the regeneration too" in ln for ln in logs), logs
 
 
+
+def test_a_prepare_hook_whose_ignored_output_a_reset_removes_is_run_for_every_pass(fx):
+    # #595: the reset drops ignored files too, so ignored toolchain output must also trigger a prepare per pass
+    ignore = 'x="$(git rev-parse --git-path info/exclude)"; mkdir -p "$(dirname "$x")"; grep -qx toolchain.out "$x" 2>/dev/null || echo toolchain.out >> "$x"; '
+    returned, logs, issues, runs = attribute_directly_with(fx, 4, "[ -f files/m3.txt ]",
+                                               prepare=ignore + 'echo prep >> "$FX_STATE/preps"; echo tool > toolchain.out',
+                                               regen_needs="[ -f toolchain.out ]")
+    assert any("prepareScratch leaves changes a reset undoes" in ln for ln in logs), logs
+    assert len((fx.state / "preps").read_text().split()) == 1 + runs
+    assert returned == [issues[3]], logs
+
 @pytest.mark.parametrize("search", ["halving", "serial"])
 def test_a_member_that_does_not_merge_alone_is_left_out_of_the_search(fx, monkeypatch, search):
     real = T.merge_into

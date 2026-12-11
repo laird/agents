@@ -152,8 +152,8 @@ class Regeneration:
 
         #557: the toolchain is prepared once per attribution, not once per pass: every pass starts from the same
         base, so it needs the same toolchain, and each pass only resets the scratch to the base and merges onto it.
-        That reset (`git clean -fd`) keeps ignored files but removes untracked ones, so when `prepareScratch`
-        leaves files git neither tracks nor ignores (or edits tracked ones), every pass prepares it again. The
+        That reset (`git clean -ffdx`, #595) removes untracked and ignored files alike, keeping only the seeded
+        dirs, so when `prepareScratch` leaves any other file (or edits tracked ones), every pass prepares it again. The
         search is `attributeSearch`: `halving` (the default) regenerates half the suspects assembled and
         follows the half that fails, about log2(N) + 2 regenerations for one culprit among N; `serial`
         regenerates every member alone, N regenerations, and returns every member that fails alone. Every
@@ -182,7 +182,7 @@ class Regeneration:
         if not ok:
             self.log(f"regeneration attribution stopped: the scratch toolchain is not working ({why})")
             return []
-        left = T.git(scratch, "status", "--porcelain").stdout.strip()
+        left = T.reset_undoes(self.cfg, scratch)
         self._prepare_each_pass = bool(left)
         if left:
             self.log("regeneration attribution: prepareScratch leaves changes a reset undoes "

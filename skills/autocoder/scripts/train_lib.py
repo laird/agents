@@ -1695,6 +1695,17 @@ def scratch_prepare(cfg: Config, ref=None, path=None):
     return s
 
 
+def reset_undoes(cfg: Config, scratch) -> str:
+    """What the next scratch_prepare reset would undo in <scratch>: changed tracked files and every untracked
+    or ignored path outside the kept seed dirs, as `git status --porcelain --ignored` lines. A caller that
+    prepares a toolchain once and resets between passes (#557) must prepare again when this is not empty:
+    since #595 the reset drops ignored output too."""
+    seeds = [str(d).strip("/") for d in cfg.seed_dirs]
+    out = git(scratch, "status", "--porcelain", "--ignored").stdout.splitlines()
+    return "\n".join(l for l in out
+                     if not any(l[3:].rstrip("/") == d or l[3:].startswith(d + "/") for d in seeds)).strip()
+
+
 def queue_scratch(cfg: Config) -> Path:
     """#589: the scratch a queue classification or a hand-run `plan` merges in, never the train's own
     (`cfg.scratch`). scratch_prepare resets a scratch on every use, so a reader sharing the assembler's
