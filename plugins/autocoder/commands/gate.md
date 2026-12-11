@@ -67,11 +67,11 @@ Branch on `$GATE_RC`:
 
 ### phase = `triage`
 
-For each `N` in `.issues[]`: read body via `issue_view N`, apply matrix, then:
+For each `N` in `.issues[]`: read it via `issue_get N`, apply matrix, then:
 
 ```bash
 issue_update N --add-label "<P0|P1|P2|P3>"
-issue_comment N "Triage: <priority> — <one-line rationale>"
+issue_comment N --body "Triage: <priority> — <one-line rationale>"
 ```
 
 | Indicator | P0 | P1 | P2 | P3 |
