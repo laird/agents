@@ -15,7 +15,9 @@ cd "$ROOT" || exit 1
 ok()  { echo "PASS: $1"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 
-DOCS=$(ls plugins/*/commands/*.md .agent/workflows/*.md 2>/dev/null)
+# Command docs, their shared references, and the skills that quote them.
+DOCS=$(find plugins/*/commands .agent/workflows .agent/shared skills plugins/*/skills \
+  -name '*.md' -type f 2>/dev/null)
 
 # 1. issue_comment always passes --body.
 missing=$(grep -nE '(^|[^_[:alnum:]])issue_comment [^|]*$' $DOCS \
