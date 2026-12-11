@@ -1009,6 +1009,28 @@ def test_seed_dirs_are_hardlink_copies_and_reseeded_when_the_marker_changes(fx):
     assert "deps is not present" in T.seed_scratch(cfg, scratch)[0]
 
 
+def test_seed_copy_holding_a_file_we_do_not_own_is_reseeded(fx, monkeypatch):
+    # #596: a file another user planted in a seed copy must not survive the reset because the marker matches.
+    fx.root.joinpath("c.json").write_text(json.dumps({"train": {"branchOwnership": "any", "seedDirs": ["deps"], "seedMarker": "stamp"}}))
+    deps = fx.work / "deps"
+    deps.mkdir()
+    (deps / "stamp").write_text("1")
+    (deps / "lib.txt").write_text("lib")
+    cfg = T.load_config(fx.work, fx.root / "c.json")
+    scratch = T.scratch_prepare(cfg)
+    assert T.seed_scratch(cfg, scratch) == []
+    real_uid = os.getuid()
+    monkeypatch.setattr(T.os, "getuid", lambda: real_uid + 1)   # we now run as someone else
+    # a copy whose entries all match the repo's owners is kept as is
+    kept = os.stat(scratch / "deps").st_ino
+    assert T.seed_scratch(cfg, scratch) == [] and os.stat(scratch / "deps").st_ino == kept
+    # a planted file owned by neither us nor the repo's copy forces a fresh copy
+    (scratch / "deps/planted.sh").write_text("evil")
+    assert T.seed_scratch(cfg, scratch) == []
+    assert not (scratch / "deps/planted.sh").exists()
+    assert os.stat(scratch / "deps/lib.txt").st_ino == os.stat(deps / "lib.txt").st_ino
+
+
 
 def test_scratch_reset_drops_ignored_files_but_keeps_seeded_dirs(fx):
     # #595: a reset cleans ignored files too, so a file planted in the scratch never reaches the gated tree;

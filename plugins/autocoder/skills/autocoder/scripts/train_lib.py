@@ -1730,6 +1730,39 @@ def scratch_lock(path):
         os.close(fd)
 
 
+def _seed_copy_has_foreign_entries(src, dst):
+    """True when the scratch copy of a seed dir holds an entry neither we nor the repo's copy own (#596).
+
+    The marker inode only says the repo's tree was not reinstalled. A file another local user planted
+    inside the copy (a scratch that was once world-writable) keeps that marker and would survive every
+    reset into the tree the train gates. An entry passes when it is owned by us or by the owner of the
+    same path in the repo (a hardlink keeps its source's owner).
+    """
+    me = os.getuid()
+    try:
+        if os.lstat(dst).st_uid not in (me, os.lstat(src).st_uid):
+            return True
+    except OSError:
+        return True
+    unreadable = []
+    for root, dirs, files in os.walk(dst, onerror=unreadable.append):
+        for name in dirs + files:
+            p = os.path.join(root, name)
+            try:
+                uid = os.lstat(p).st_uid
+            except OSError:
+                return True
+            if uid == me:
+                continue
+            try:
+                if os.lstat(os.path.join(src, os.path.relpath(p, dst))).st_uid == uid:
+                    continue
+            except OSError:
+                pass
+            return True
+    return bool(unreadable)   # a directory we could not list is not known to be clean
+
+
 def seed_scratch(cfg: Config, scratch):
     """Hardlink-copy each configured directory (an installed dependency tree) from the repo into the scratch.
 
@@ -1747,9 +1780,10 @@ def seed_scratch(cfg: Config, scratch):
             continue
         if dst.is_dir():
             ms, md = src / cfg.seed_marker, dst / cfg.seed_marker
-            if ms.exists() and md.exists() and os.stat(ms).st_ino == os.stat(md).st_ino:
+            if (ms.exists() and md.exists() and os.stat(ms).st_ino == os.stat(md).st_ino
+                    and not _seed_copy_has_foreign_entries(src, dst)):
                 continue
-            shutil.rmtree(dst)
+            shutil.rmtree(dst)   # a copy we cannot clear raises: the train fails closed, never gates it
         dst.parent.mkdir(parents=True, exist_ok=True)
         r = subprocess.run(["cp", "-al", str(src), str(dst)], capture_output=True, text=True)
         if r.returncode != 0:  # a different filesystem cannot hardlink: fall back to a real copy
