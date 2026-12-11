@@ -2563,3 +2563,22 @@ def test_a_ready_naming_a_bare_branch_without_a_tip_says_why_it_is_skipped(fx):
     assert row["state"] == "no-branch" and "`issue-8-stacked` did not match the branch pattern (no `/`)" in row["note"]
     rc, out = pick_cli(fx, str(n))
     assert rc == 1 and out["reason"] == "no-branch" and "no `/`" in out["note"]
+
+
+def test_default_scratch_lives_in_the_per_user_state_dir_not_tmp(fx):
+    # #592: with no train.scratch, the scratch sits in the per-user state dir, never at a guessable /tmp path
+    env = {k: v for k, v in os.environ.items() if k != "AUTOCODER_TRAIN_SCRATCH"}
+    cfg = T.load_config(fx.work, env=env)
+    assert cfg.scratch == cfg.state_dir / "scratch"
+    assert str(cfg.scratch).startswith(str(fx.root / "state"))
+
+
+def test_scratch_prepare_refuses_a_symlinked_scratch(fx):
+    # #592: a planted symlink at the scratch path is refused before anything is reset, cleaned or removed in it
+    target = fx.root / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("not the train's\n")
+    (fx.root / "scratch").symlink_to(target)
+    with pytest.raises(SystemExit, match="symlink"):
+        T.scratch_prepare(fx.cfg())
+    assert (target / "keep.txt").read_text() == "not the train's\n"

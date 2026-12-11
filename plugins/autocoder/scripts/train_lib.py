@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import time
@@ -360,7 +361,8 @@ def load_config(repo, config_file=None, env=None) -> Config:
         state_dir=state_root,
         overrides=Path(raw.get("overridesFile") or state_root / "overrides"),
         launched=Path(raw.get("launchedFile") or state_root / "launched.tsv"),
-        scratch=Path(env.get("AUTOCODER_TRAIN_SCRATCH") or raw.get("scratch") or Path(env.get("TMPDIR") or "/tmp") / f"autocoder-train-scratch-{key}"),
+        # The default lives in the per-user state dir, never at a predictable path in a shared /tmp (#592).
+        scratch=Path(env.get("AUTOCODER_TRAIN_SCRATCH") or raw.get("scratch") or state_root / "scratch"),
         seed_dirs=list(raw.get("seedDirs") or []),
         seed_marker=raw.get("seedMarker") or ".package-lock.json",
         hooks=dict(raw.get("hooks") or {}),
@@ -1571,15 +1573,31 @@ def merge_into(cfg: Config, scratch, ref, message=None, phase="plan"):
 
 
 # ── the scratch tree ────────────────────────────────────────────────────────────────────
+def _scratch_owned(s: Path):
+    """Refuse a scratch path that is a symlink or belongs to another user (#592): the train resets, cleans
+    and merges in it, so on a shared /tmp another user could otherwise plant the tree it works in."""
+    try:
+        st = os.lstat(s)
+    except FileNotFoundError:
+        return
+    if stat.S_ISLNK(st.st_mode):
+        raise SystemExit(f"merge-train: refusing the scratch {s}: it is a symlink; set train.scratch to a directory you own")
+    if st.st_uid != os.getuid():
+        raise SystemExit(f"merge-train: refusing the scratch {s}: it is owned by uid {st.st_uid}, not you ({os.getuid()}); "
+                         "set train.scratch to a directory you own")
+
+
 def scratch_prepare(cfg: Config, ref=None, path=None):
     """A detached worktree of the repo at <ref>, reset and cleaned; created on first use. `path` names another
     scratch than the train's own (#561: one per parallel regeneration-attribution worker)."""
     ref = ref or cfg.ref
     s = Path(path) if path else cfg.scratch
+    _scratch_owned(s)
     if not (s / ".git").exists():
         shutil.rmtree(s, ignore_errors=True)
         git(cfg.repo, "worktree", "prune")
         git(cfg.repo, "worktree", "add", "-q", "--detach", str(s), ref, check=True)
+        _scratch_owned(s)  # an empty directory planted between the removal and the add is adopted by git
     else:
         git(s, "merge", "--abort")
         git(s, "checkout", "-q", "--detach", ref, check=True)
