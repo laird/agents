@@ -100,6 +100,7 @@ def test_a_prepare_hook_whose_ignored_output_a_reset_removes_is_run_for_every_pa
     assert len((fx.state / "preps").read_text().split()) == 1 + runs
     assert returned == [issues[3]], logs
 
+
 @pytest.mark.parametrize("search", ["halving", "serial"])
 def test_a_member_that_does_not_merge_alone_is_left_out_of_the_search(fx, monkeypatch, search):
     real = T.merge_into

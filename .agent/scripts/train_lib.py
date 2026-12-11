@@ -1702,8 +1702,9 @@ def reset_undoes(cfg: Config, scratch) -> str:
     since #595 the reset drops ignored output too."""
     seeds = [str(d).strip("/") for d in cfg.seed_dirs]
     out = git(scratch, "status", "--porcelain", "--ignored").stdout.splitlines()
-    return "\n".join(l for l in out
-                     if not any(l[3:].rstrip("/") == d or l[3:].startswith(d + "/") for d in seeds)).strip()
+    return "\n".join(l for l in out   # only untracked or ignored paths under a seed dir survive the reset
+                     if not (l[:2] in ("??", "!!")
+                             and any(l[3:].rstrip("/") == d or l[3:].startswith(d + "/") for d in seeds))).strip()
 
 
 def queue_scratch(cfg: Config) -> Path:
