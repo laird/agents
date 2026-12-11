@@ -41,6 +41,11 @@ AUTOCODER_EVENT_REASON="${BLOCKING_REASON:0:200}" issue_update "$ISSUE_NUM" --ad
 # Build the comment body. needs-design gets a specialized template that
 # explicitly captures *what* needs designing.
 if [ "$BLOCKING_LABEL" = "needs-design" ]; then
+  # The next step comes from the one shared rule, so a parked issue names the
+  # PM stage (with nlyu-pm installed) or /brainstorm-issue (without it). It is
+  # printed for the manager only; nothing here runs it.
+  NEXT_STEP=$(bash "${SCRIPT_DIR}/needs-design-next-step.sh" "$ISSUE_NUM" 2>/dev/null) \
+    || NEXT_STEP="Next step for #${ISSUE_NUM}: /brainstorm-issue ${ISSUE_NUM}"
   COMMENT_BODY="🎨 **Blocked — Needs Design**
 
 This issue cannot be implemented autonomously because the design space is not yet resolved. A human designer/architect needs to make decisions before a worker can proceed.
@@ -51,6 +56,7 @@ ${BLOCKING_REASON}
 
 ### Next steps
 
+- ${NEXT_STEP}
 - Resolve the design questions above (in this comment thread, an ADR, or a spec doc).
 - Link the design artifact in a follow-up comment.
 - Remove the \`needs-design\` label once decisions are recorded — autocoder will then pick the issue up.

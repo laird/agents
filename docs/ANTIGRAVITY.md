@@ -169,6 +169,10 @@ Protocols define standardized methodologies:
 
 autocoder and modernize use [pstack](https://github.com/michael-denyer/pstack-claude) skills when they are installed. For this platform's install command and what the commands use pstack for, see [PSTACK.md](PSTACK.md).
 
+## nlyu-pm product definition (optional)
+
+[nlyu-pm](https://github.com/niancilyu-2/nlyu-pm) ships for Claude Code and Codex only. On this platform `/brainstorm-issue` can still file the requirements of an approved PRD that nlyu-pm wrote elsewhere into the repository. See [NLYU-PM.md](NLYU-PM.md).
+
 ## See Also
 
 - [CLAUDE-CODE.md](./CLAUDE-CODE.md) - Claude Code integration

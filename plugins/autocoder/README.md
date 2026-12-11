@@ -406,7 +406,7 @@ token in the URL can approve and close issues: keep it to yourself.
 | `/approve-proposal <number>` | Approve a proposal for implementation |
 | `/list-needs-design` | List issues requiring design/architecture work |
 | `/list-needs-feedback` | List issues requiring human feedback |
-| `/brainstorm-issue [number]` | Brainstorm design for an issue |
+| `/brainstorm-issue [number]` | Brainstorm design for an issue; on a feature issue with the optional [nlyu-pm](https://github.com/niancilyu-2/nlyu-pm) plugin installed, offer its scout → prototype → PRD stages instead and file the approved PRD as implementation issues ([docs/NLYU-PM.md](../../docs/NLYU-PM.md)) |
 | `/improve-test-coverage` | Analyze and improve test coverage |
 | `/install` | Install stop hook, parallel agent scripts, and check dependencies |
 | `/autocoder-help` | Show help and workflow overview |

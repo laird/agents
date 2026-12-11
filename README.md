@@ -101,7 +101,7 @@ Optional companions (not required):
 /plugin install pstack@pstack-claude
 ```
 
-When those are present, `/fix` can invoke them. When they are not, the workflow still runs. pstack install for other CLIs is in [docs/PSTACK.md](docs/PSTACK.md).
+When those are present, `/fix` can invoke them. When they are not, the workflow still runs. pstack install for other CLIs is in [docs/PSTACK.md](docs/PSTACK.md). With the [nlyu-pm](https://github.com/niancilyu-2/nlyu-pm) product-management plugin installed, `/brainstorm-issue` offers its scout, prototype and PRD stages on a feature issue and files the approved PRD as implementation issues: [docs/NLYU-PM.md](docs/NLYU-PM.md).
 
 ### Codex
 

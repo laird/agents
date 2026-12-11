@@ -4,7 +4,7 @@ Use AI-powered brainstorming to explore design options, clarify requirements, an
 
 ## Optional skill enhancements
 
-<!-- BEGIN optional-skills-prelude v3 — keep in sync across all command files; see plugins/shared/optional-skills-prelude.md -->
+<!-- BEGIN optional-skills-prelude v4 — keep in sync across all command files; see plugins/shared/optional-skills-prelude.md -->
 
 If a named skill appears in your available skills list (delivered in the session-start system-reminder), invoke it via the `Skill` tool at the indicated step. Otherwise, follow the inline protocol below — it remains the source of truth and is unchanged by this section.
 
@@ -43,24 +43,30 @@ Three deliberate exclusions:
 - **`completion-review` is never substituted.** It is a plan-vs-delivery audit, not a diff review, and it runs on Document deliverables (`/retro`, `/fix`'s Document row) where a code reviewer has nothing to read. Run it as the mapping tables specify, alongside the code reviewer (`pstack:interrogate` or `ce-code-review`) rather than replaced by it.
 - **Review feedback with no PR open.** When findings came from an in-session reviewer (`pstack:interrogate` or `ce-code-review`) and no PR exists yet, act on them via the inline protocol or `superpowers:receiving-code-review`; `ce-resolve-pr-feedback` requires GitHub PR threads.
 
-**Failure semantics.** Not-installed: silent fallback. Mid-run failure or interruption of an installed skill: surface the failure message, fall back to the inline protocol for the rest of that step, no retry. Self-skip (e.g., `<SUBAGENT-STOP>`): silent fallback, not treated as failure. If at least one `superpowers:*` skill named in this command's mapping table is missing from your available-skills list **and no installed pstack or Compound Engineering skill covers its role**, emit one consolidated recommendation line at command entry: *Tip: this command works best with the `superpowers` plugin (https://github.com/obra/superpowers) — install via `/plugin install superpowers@claude-plugins-official`.* Never emit such notices for pstack, Compound Engineering, or personal toolkit skills.
+**nlyu-pm precedence.** For the role *product / feature definition* (turning a feature idea or a `needs-design` issue into requirements, before any engineering design), the `nlyu-pm` plugin (PM Toolkit, https://github.com/niancilyu-2/nlyu-pm) comes ahead of `ce-brainstorm`, `thorough-brainstorming`, and `superpowers:brainstorming` when it is present and the person accepts it. Its skills are user-invoked commands, so they may be missing from your available-skills list and the `Skill` tool cannot start them. Treat nlyu-pm as present when autocoder's `needs-design-next-step.sh --installed` succeeds (the shared check, which also names the next step for any `needs-design` issue), when `nlyu-pm:scout`, `nlyu-pm:prototype`, or `nlyu-pm:prd` (Codex: `$scout`, `$prototype`, `$prd`) appears among your skills or commands, when `nlyu-pm:prd-reviewer` or `nlyu-pm:discovery-reviewer` is among your agent types, or when the person says it is installed. Offer it; never start it unasked. Then ask at each stage (run `scout`? build a `prototype`? write the `prd`?); the person types each command they accept, and each stage's output file carries into the next. A declined offer falls back to the brainstorming skills above. Engineering design and planning (`ce-plan`, `thorough-writing-plans`, `superpowers:writing-plans`) still apply afterwards, per implementation issue. nlyu-pm needs a person for every decision, so an unattended run (a `/fix` or `/fix-loop` worker, any dispatched agent) never runs or offers it, and leaves the issue `needs-design` for an interactive session.
+
+**Failure semantics.** Not-installed: silent fallback. Mid-run failure or interruption of an installed skill: surface the failure message, fall back to the inline protocol for the rest of that step, no retry. Self-skip (e.g., `<SUBAGENT-STOP>`): silent fallback, not treated as failure. If at least one `superpowers:*` skill named in this command's mapping table is missing from your available-skills list **and no installed pstack or Compound Engineering skill covers its role**, emit one consolidated recommendation line at command entry: *Tip: this command works best with the `superpowers` plugin (https://github.com/obra/superpowers) — install via `/plugin install superpowers@claude-plugins-official`.* Never emit such notices for pstack, Compound Engineering, nlyu-pm, or personal toolkit skills.
 
 **Skills are advisory, not gating.** A command's completion criteria are defined by its inline protocol. Optional skill outcomes are surfaced and considered, but do not override inline success criteria. "Always applied" in a mapping table means the skill is invoked when installed; outcomes remain advisory. When a command claims success while an advisory skill earlier in the run surfaced a failure, the success summary acknowledges the advisory finding.
 
 **Version trust.** Skills are matched by name; the integration does not pin or verify versions. If a tracked skill's contract changes in a way that breaks the chain, the integration is stale and must be updated.
 
-<!-- END optional-skills-prelude v3 -->
+<!-- END optional-skills-prelude v4 -->
 
-<!-- BEGIN optional-skills-mapping brainstorm-issue v2 — keep in sync between Claude/Antigravity mirrors of this command -->
+<!-- BEGIN optional-skills-mapping brainstorm-issue v3 — keep in sync between Claude/Antigravity mirrors of this command -->
 
 | Step | Skill mapping |
 |---|---|
 | Ground the design in the existing code | `pstack:how` (when the issue touches an existing subsystem) |
-| Design exploration / requirements dialogue | `thorough-brainstorming` (preferred) or `superpowers:brainstorming` |
+| Product / feature definition (Step 2a: a feature or `needs-design` issue, a person answering, nlyu-pm present) | offered first, in place of the next row: `nlyu-pm:scout` (skippable when the problem and evidence are already clear) → `nlyu-pm:prototype` (optional, mainly for user-facing flows) → `nlyu-pm:prd`; the person decides each stage and runs it |
+| Design exploration / requirements dialogue (when Step 2a does not run or the person declines it) | `thorough-brainstorming` (preferred) or `superpowers:brainstorming` |
 | Self-review of written spec → apply review findings | `critical-design-review` → `update-design-doc` |
 | Final prose pass on the written spec | `pstack:unslop` |
+| Approved PRD → implementation issues (Step 5) | inline protocol only; no skill. Engineering design and planning (`ce-plan`, `thorough-writing-plans`, `superpowers:writing-plans`) happen later, per implementation issue, in `/fix` |
 
-<!-- END optional-skills-mapping brainstorm-issue v2 -->
+The prelude's **nlyu-pm precedence** paragraph defines when nlyu-pm counts as present, how its stages are run, and why it never runs unattended.
+
+<!-- END optional-skills-mapping brainstorm-issue v3 -->
 
 ## Usage
 
@@ -75,10 +81,12 @@ Three deliberate exclusions:
 ## What This Does
 
 1. Fetches the specified GitHub issue (or first `needs-design` issue)
-2. Checks for available brainstorming/design skills and uses them if present
-3. Explores design alternatives, trade-offs, and implementation approaches
-4. Posts brainstorming results as a comment on the issue
-5. Optionally removes the `needs-design` label if design is complete
+2. For a feature or product issue, with a person present and the optional `nlyu-pm` plugin installed, offers its product-definition path (scout, prototype, PRD) in place of brainstorming, asking at each stage
+3. Otherwise checks for available brainstorming/design skills and uses them if present
+4. Explores design alternatives, trade-offs, and implementation approaches
+5. Posts brainstorming results as a comment on the issue
+6. Optionally removes the `needs-design` label if design is complete
+7. With an approved PRD, turns its requirements into implementation issues linked to the PRD and the parent issue
 
 ## Instructions
 
@@ -129,6 +137,8 @@ if [ -z "$ISSUE_NUM" ]; then
     echo "Use '/update-issue <number> --add-label needs-design' to flag an issue."
     exit 0
   fi
+  # Name the next step from the one shared rule (nlyu-pm stage or brainstorming).
+  bash "${SCRIPT_DIR}/needs-design-next-step.sh" "$ISSUE_NUM" 2>/dev/null || true
 fi
 
 echo "🧠 Brainstorming issue #$ISSUE_NUM..."
@@ -155,6 +165,24 @@ echo ""
 echo "═══════════════════════════════════════════════════════════════"
 echo ""
 ```
+
+### Step 2a: Product definition with nlyu-pm (offered first when installed)
+
+Offer this step only when all three hold. Otherwise go straight to Step 2 and say nothing about it.
+
+- The issue defines a feature or another change to what users get (a feature issue, or one labelled `needs-design` for that reason), not a bug, refactor, performance or security fix.
+- A person is answering in this session. Never in an unattended run: a `/fix` or `/fix-loop` worker, a dispatched agent, or any run with nobody answering leaves the issue `needs-design` for an interactive session.
+- nlyu-pm is present, as the prelude's **nlyu-pm precedence** paragraph defines it, or the repository already holds a PRD it wrote.
+
+nlyu-pm's stages are user-invoked commands: you ask, the person types the command (`/nlyu-pm:scout` in Claude Code, `$scout` in Codex), the stage runs as its own interactive discussion, and you pick up the file it wrote. Ask at each stage; every answer is the person's.
+
+1. **Offer the PM path.** Say that nlyu-pm is installed and offer it in place of brainstorming: evidence, an optional prototype, then a reviewed PRD that autocoder turns into implementation issues. If the person declines, go to Step 2. First look for an approved PRD for this issue: `outputs/03-prd.md`, or `pm-outputs/03-prd.md` when `outputs/` already held other files, or a path the person gives when they ran nlyu-pm in a separate folder. Approved means its `Status` row begins `ready-for-engineering-review` (it has passed nlyu-pm's `prd-reviewer`); a `draft` is not. Ask whether it is the PRD for this issue; if it is, record it as in 5 and continue below this list.
+2. **Run scout?** Start from the stage that fits the issue's state, worded by the shared rule `needs-design-next-step.sh <number> --stage <stage>`: scout when the problem, the users, or the evidence for it is unclear; prototype when the problem is chosen but the user flow is unsettled; prd when it is ready to specify. Say scout can be skipped when the issue already states the problem and its evidence. If yes, the person runs `/nlyu-pm:scout` (`$scout`). It writes `outputs/01-discovery.md` and the evidence under `.pm/`.
+3. **Build a prototype?** Optional; recommend it mainly for a user-facing flow. If yes, the person runs `/nlyu-pm:prototype` (`$prototype`), which builds on the chosen opportunity and writes `outputs/02-prototype.md` and `outputs/prototype/index.html`.
+4. **Write the PRD?** If yes, the person runs `/nlyu-pm:prd` (`$prd`). It reads whichever earlier outputs exist and takes a short intake for any it lacks, then writes `outputs/03-prd.md` and its review, `outputs/03-prd-review.md`. If the person stops here, keep `needs-design` and say that `/brainstorm-issue <number>` resumes from the files already written.
+5. **Record each artifact as it lands.** After each stage, comment on the issue with the paths it wrote (`outputs/…`, `.pm/…`) and its status line; keep `needs-design` until Step 5 files the work. Do not commit `outputs/`, `pm-outputs/` or `.pm/` as part of this command: nlyu-pm writes there and may have listed them in `.gitignore`.
+
+With an approved PRD, skip Step 2: the PRD is the design record for this command. Post the Step 3 comment as a summary of the PRD (problem, goals, non-goals, REQ / AC counts, open engineering questions), then go to Step 5. A PRD that is still `draft` holds an open product question: keep `needs-design`, add `needs-feedback`, and stop.
 
 ### Step 2: Invoke Brainstorming
 
@@ -212,6 +240,8 @@ issue_comment "$ISSUE_NUM" --body "$(cat <<'BRAINSTORM_BODY'
 ### Problem Understanding
 
 [Summary of the problem and user intent]
+
+[With an approved PRD from Step 2a: **PRD**: <path> rev <n>, <n> REQ / <n> AC]
 
 ### Design Alternatives
 
@@ -277,6 +307,15 @@ echo "  2. Add 'needs-feedback' label (awaiting human input)"
 echo "  3. Leave as-is (more brainstorming needed)"
 ```
 
+### Step 5: Implementation Issues from an Approved PRD
+
+Only when Step 2a produced an approved PRD. Each issue follows the sub-task rules in `.agent/shared/fix-decomposition.md`: it fits one agent session, touches files no concurrent sibling touches (overlap is chained with a `Depends on: #<n>` line), and is testable on its own.
+
+1. **Split the requirements.** One issue per `REQ-###`, or per small group of REQs that change the same files. Every `AC-###` goes to the issue holding the REQ it verifies. A REQ the person defers gets no issue; name it in the parent comment instead.
+2. **Write each body** in that file's sub-task template, starting `## Sub-task of #<number>` so the existing parent-closing check finds it. Add the PRD's path, revision and REQ ids, then copy each REQ's text and each AC's Given / When / Then verbatim. The PRD may be untracked or ignored, so a worker in another worktree cannot read it; the issue must stand alone. Take `Files Affected` and `Touches:` from the PRD's Appendix A touchpoints, checked against the code, and list any nonblocking, engineering-owned `OPEN-###` that bears on the issue.
+3. **Show the proposed issues to the person** (title, REQs, ACs, Touches, dependencies) and create only the ones they approve, with `issue_create` as `/record-issue` does, labelled `enhancement`, `subtask` and the parent's priority unless the person sets another.
+4. **Update the parent** as that file does: a **Parent design note** comment with the decisions every issue shares (the PRD's scope boundary, non-goals, persona and `CON-###` constraints), the **Issue Decomposed into Sub-Tasks** checklist comment, the `decomposed` label, and remove `needs-design`.
+
 ## Brainstorming Focus Areas
 
 Depending on the issue type, the brainstorming will focus on different aspects:
@@ -284,7 +323,7 @@ Depending on the issue type, the brainstorming will focus on different aspects:
 | Issue Type | Focus Areas |
 |------------|-------------|
 | **Bug Fix** | Root cause analysis, fix strategies, regression prevention |
-| **New Feature** | User stories, architecture options, API design |
+| **New Feature** | User stories, architecture options, API design; with nlyu-pm, its scout → prototype → PRD path in place of brainstorming (Step 2a) |
 | **Refactoring** | Current pain points, target state, migration path |
 | **Performance** | Bottleneck analysis, optimization strategies, trade-offs |
 | **Security** | Threat model, mitigation options, implementation approach |

@@ -15,7 +15,7 @@
 | `/approve-proposal` | Remove the `proposal` label after validating the request |
 | `/list-needs-design` | Query issues with `needs-design` |
 | `/list-needs-feedback` | Query issues with feedback-related blocking labels |
-| `/brainstorm-issue` | Produce implementation options and recommended direction for one issue |
+| `/brainstorm-issue` | Produce implementation options and recommended direction for one issue; on a feature issue with `nlyu-pm` installed and a person present, offer `$scout` → `$prototype` → `$prd` in place of brainstorming and file the approved PRD's requirements as implementation issues |
 | `/retro` | Follow `plugins/autocoder/commands/retro.md`: analyze the history log, git log and tracker, and write `IMPROVEMENTS.md` |
 | `/retro-apply` | Follow `plugins/autocoder/commands/retro-apply.md` (shared with modernize) to apply the approved `IMPROVEMENTS.md` recommendations |
 | `/set-issue-source` | Switch issue backend (file or GitHub) |

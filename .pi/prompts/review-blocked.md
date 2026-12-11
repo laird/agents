@@ -403,7 +403,7 @@ AskUserQuestion with:
   A) "Approve Option A (Recommended)" - "Remove blocking label and add approval comment. Fix-loop will implement this approach."
   B) "Approve Option B" - "Remove blocking label with this alternative approach."
   C) "Approve Option C" - (if 3 options presented)
-  D) "Explore further" - "Ask more questions or use other skills (/brainstorm, /q1-hypothesize) before deciding."
+  D) "Explore further" - "Ask more questions or use other skills (/brainstorm, /q1-hypothesize) before deciding." For a `needs-design` issue, name the next step `needs-design-next-step.sh "$ISSUE_NUM" --stage <stage>` prints, with the stage that fits the issue (scout: problem or evidence unclear; prototype: flow unsettled; prd: ready to specify).
   E) "Reject this issue" - "Close the issue as it shouldn't be worked on."
   F) "Skip for now" - "Leave blocked and move to next issue."
 ```
@@ -428,8 +428,13 @@ echo ""
 
 **If Explore Further:**
 ```bash
+: "${SCRIPT_DIR:?set SCRIPT_DIR to the path the Instructions block resolved}"
 echo ""
 echo "💡 You can now use other skills to explore this issue:"
+if [ "$BLOCKING_LABEL" = "needs-design" ]; then
+  # One shared rule: the nlyu-pm stage that fits (when installed) or /brainstorm-issue.
+  echo "   - $(bash "$SCRIPT_DIR/needs-design-next-step.sh" "$ISSUE_NUM" 2>/dev/null || echo "Next step for #$ISSUE_NUM: /brainstorm-issue $ISSUE_NUM")"
+fi
 echo "   - /brainstorm for design discussion"
 echo "   - /q1-hypothesize for systematic hypothesis generation"
 echo "   - Ask follow-up questions about the issue"

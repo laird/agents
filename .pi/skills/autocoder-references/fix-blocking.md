@@ -47,6 +47,11 @@ fi
 #    - SSE: matches existing infra but only server-push.
 #    - WebSocket: bidirectional but new infra surface.
 #    Needs an ADR or a decision from the platform owner before implementation."
+#
+# add-blocking-label.sh adds the next step to the needs-design comment from the
+# one shared rule (needs-design-next-step.sh): the nlyu-pm stage that fits when
+# nlyu-pm is installed, otherwise /brainstorm-issue <N>. A worker only leaves
+# that line for the manager; it never runs or offers an nlyu-pm stage itself.
 if [multiple approaches possible, no clear winner]; then
   BLOCKING_LABEL="needs-design"
   BLOCKING_REASON="$(cat <<'NEEDS_DESIGN_REASON'

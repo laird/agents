@@ -130,6 +130,10 @@ npm run build
 
 autocoder and modernize use [pstack](https://github.com/michael-denyer/pstack-claude) skills when they are installed. For this platform's install command and what the commands use pstack for, see [PSTACK.md](PSTACK.md).
 
+## nlyu-pm product definition (optional)
+
+With the [nlyu-pm](https://github.com/niancilyu-2/nlyu-pm) plugin installed, `/brainstorm-issue` offers its scout, prototype and PRD stages on a feature issue in place of brainstorming, asking at each stage, and files the approved PRD's requirements as implementation issues. Workers never run it. See [NLYU-PM.md](NLYU-PM.md).
+
 ## See Also
 
 - [ANTIGRAVITY.md](./ANTIGRAVITY.md) - Antigravity integration

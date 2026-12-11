@@ -274,6 +274,111 @@ for skill in $replaced; do
   fi
 done
 
+# ── nlyu-pm: product definition, offered, staged, never unattended ───────
+# nlyu-pm's skills are user-invoked commands: the agent cannot start them and
+# may not even see them listed. Each check pins a property that, if lost,
+# would either start a person-driven tool in an unattended worker or route
+# product definition back to brainstorming without telling anyone.
+NLYU_PM_SKILLS="scout prototype prd log weekly create-skill"
+nlyu_cache="$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nlyu-pm/nlyu-pm/*/skills 2>/dev/null | sort -V | tail -1)"
+if [ -n "$nlyu_cache" ]; then
+  NLYU_PM_SKILLS="$(ls "$nlyu_cache" | tr '\n' ' ')"
+fi
+
+if echo "$PRELUDE" | grep -q '\*\*nlyu-pm precedence\.\*\*'; then
+  ok "prelude carries the nlyu-pm precedence paragraph"
+else
+  bad "prelude has no nlyu-pm precedence paragraph"
+fi
+NLYU_PARA="$(echo "$PRELUDE" | grep '\*\*nlyu-pm precedence\.\*\*')"
+for replaced in ce-brainstorm thorough-brainstorming superpowers:brainstorming; do
+  if echo "$NLYU_PARA" | grep -q "\`$replaced\`"; then
+    ok "nlyu-pm precedence names $replaced as what it comes ahead of"
+  else
+    bad "nlyu-pm precedence never names $replaced"
+  fi
+done
+if echo "$NLYU_PARA" | grep -q 'unattended run .* never runs or offers it' && echo "$NLYU_PARA" | grep -q 'needs-design'; then
+  ok "nlyu-pm is barred from unattended runs, which leave needs-design"
+else
+  bad "nlyu-pm precedence does not bar unattended runs or name needs-design"
+fi
+if echo "$NLYU_PARA" | grep -q 'never start it unasked' && echo "$NLYU_PARA" | grep -q 'nlyu-pm:prd-reviewer'; then
+  ok "nlyu-pm is offered, not started, and detected without the skills list"
+else
+  bad "nlyu-pm precedence lacks the offer rule or the agent-type detection"
+fi
+if echo "$PRELUDE" | grep 'Never emit such notices' | grep -q 'nlyu-pm'; then
+  ok "no install tip is emitted for nlyu-pm"
+else
+  bad "the notice rule does not exclude nlyu-pm"
+fi
+# Engineering planning must not be swept into the product-definition role.
+for kept in ce-plan thorough-writing-plans; do
+  if echo "$NLYU_PARA" | grep -q "\`$kept\` .*still apply\|\`$kept\`.*still apply"; then
+    ok "nlyu-pm leaves $kept in force afterwards"
+  else
+    bad "nlyu-pm precedence does not keep $kept for engineering planning"
+  fi
+done
+
+BRAIN_MAP="$(awk '/BEGIN optional-skills-mapping brainstorm-issue /,/END optional-skills-mapping brainstorm-issue /' plugins/autocoder/commands/brainstorm-issue.md)"
+if echo "$BRAIN_MAP" | grep -q '`nlyu-pm:scout`.*→.*`nlyu-pm:prototype`.*→.*`nlyu-pm:prd`'; then
+  ok "/brainstorm-issue sequences scout → prototype → prd"
+else
+  bad "/brainstorm-issue does not sequence nlyu-pm scout → prototype → prd"
+fi
+BRAIN_BODY="$(sed -n '/^### Step 2a:/,/^### Step 2: /p' plugins/autocoder/commands/brainstorm-issue.md)"
+for q in 'Run scout?' 'Build a prototype?' 'Write the PRD?'; do
+  if echo "$BRAIN_BODY" | grep -qF "$q"; then
+    ok "/brainstorm-issue Step 2a asks: $q"
+  else
+    bad "/brainstorm-issue Step 2a never asks: $q"
+  fi
+done
+STEP5="$(sed -n '/^### Step 5:/,/^## /p' plugins/autocoder/commands/brainstorm-issue.md)"
+if echo "$STEP5" | grep -q 'fix-decomposition.md' && echo "$STEP5" | grep -q 'Sub-task of #' \
+   && echo "$STEP5" | grep -q 'verbatim' && echo "$STEP5" | grep -qi 'show the proposed issues'; then
+  ok "/brainstorm-issue files the PRD through the decomposition path, ACs verbatim, after showing the list"
+else
+  bad "/brainstorm-issue Step 5 lost the decomposition path, the verbatim ACs, or the show-first rule"
+fi
+
+if echo "$FIX_MAP" | grep '^| New feature' | grep -q 'Never `nlyu-pm:\*`' \
+   && echo "$FIX_MAP" | grep '^| New feature' | grep -q 'needs-design'; then
+  ok "/fix never runs nlyu-pm and blocks with needs-design"
+else
+  bad "/fix does not bar nlyu-pm on the New feature row"
+fi
+for f in plugins/autocoder/commands/fix-loop.md .agent/workflows/fix-loop.md \
+         plugins/modernize/commands/modernize.md .agent/workflows/modernize.md; do
+  if grep -F 'Worker dispatch' "$f" | grep -q 'nlyu-pm'; then
+    bad "$f dispatch list hands nlyu-pm to unattended workers"
+  else
+    ok "$f dispatch list does not hand nlyu-pm to workers"
+  fi
+done
+if echo "$MANIFEST" | grep -q 'nlyu-pm:'; then
+  bad "worker manifest names an nlyu-pm skill"
+else
+  ok "worker manifest names no nlyu-pm skill"
+fi
+
+named_nlyu="$(grep -rhoE '`nlyu-pm:[a-z-]+`' plugins/*/commands/*.md plugins/shared/optional-skills-prelude.md .agent/workflows/*.md | tr -d '`' | sed 's/^nlyu-pm://' | sort -u)"
+for skill in $named_nlyu; do
+  case "$skill" in prd-reviewer|discovery-reviewer) ok "nlyu-pm:$skill is an nlyu-pm agent type"; continue ;; esac
+  if echo " $NLYU_PM_SKILLS " | grep -q " $skill "; then
+    ok "nlyu-pm:$skill is a real nlyu-pm skill"
+  else
+    bad "nlyu-pm:$skill is named but nlyu-pm ships no such skill"
+  fi
+done
+if [ -f docs/NLYU-PM.md ] && grep -qF 'docs/NLYU-PM.md' README.md; then
+  ok "docs/NLYU-PM.md exists and README links it"
+else
+  bad "docs/NLYU-PM.md missing or not linked from README"
+fi
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

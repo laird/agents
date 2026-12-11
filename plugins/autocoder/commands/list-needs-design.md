@@ -84,14 +84,20 @@ else
   VIEW_CMD_TMPL="gh issue view {num}"
 fi
 
+# The next step for each issue comes from the one shared rule (nlyu-pm stage
+# when installed, /brainstorm-issue otherwise); {num} is filled in per issue.
+NEXT_STEP_TMPL=$(bash "${SCRIPT_DIR}/needs-design-next-step.sh" "{num}" 2>/dev/null) \
+  || NEXT_STEP_TMPL="Next step for #{num}: /brainstorm-issue {num}"
+
 # Display each issue
-cat /tmp/needs-design.json | VIEW_CMD_TMPL="$VIEW_CMD_TMPL" python3 -c "
+cat /tmp/needs-design.json | VIEW_CMD_TMPL="$VIEW_CMD_TMPL" NEXT_STEP_TMPL="$NEXT_STEP_TMPL" python3 -c "
 import json
 import os
 import sys
 from datetime import datetime
 
 view_cmd_tmpl = os.environ['VIEW_CMD_TMPL']
+next_step_tmpl = os.environ['NEXT_STEP_TMPL']
 issues = json.load(sys.stdin)
 
 for i in issues:
@@ -110,6 +116,8 @@ for i in issues:
     print(f'┌─ #{num} [{priority}] {title}')
     print(f'│  Created: {created}')
     print(f'│  {body}...')
+    print(f'│')
+    print(f'│  {next_step_tmpl.replace("{num}", str(num))}')
     print(f'│')
     print(f'│  Actions:')
     print(f'│    Brainstorm:    /brainstorm-issue {num}')
@@ -191,7 +199,7 @@ echo "════════════════════════�
 
 ## See Also
 
-- `/brainstorm-issue` - Use AI to brainstorm design for an issue
+- `/brainstorm-issue` - Use AI to brainstorm design for an issue; on a feature issue with the optional `nlyu-pm` plugin installed, it offers nlyu-pm's scout, prototype and PRD stages instead and files the PRD's requirements as implementation issues (`docs/NLYU-PM.md`)
 - `/list-needs-feedback` - List issues needing feedback
 - `/list-proposals` - List AI-generated proposals awaiting approval
 - `/fix` - Autonomous issue resolution

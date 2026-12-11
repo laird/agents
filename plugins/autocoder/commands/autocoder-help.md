@@ -70,6 +70,10 @@ Based on what you find, give contextual guidance:
 | `/list-needs-design` | List issues needing design work |
 | `/list-needs-feedback` | List issues needing human feedback |
 
+With the optional `nlyu-pm` plugin installed, `/brainstorm-issue` offers its product-definition path (scout, prototype, PRD) on a feature issue in place of brainstorming, and turns the approved PRD into implementation issues. See `docs/NLYU-PM.md`.
+
+For any `needs-design` issue, `needs-design-next-step.sh <number>` (in the plugin's scripts) names what to run next: the nlyu-pm stage that fits (`nlyu-pm:scout` when the problem or evidence is unclear, `nlyu-pm:prototype` when the flow is unsettled, `nlyu-pm:prd` when it is ready to specify) when nlyu-pm is installed, otherwise `/brainstorm-issue <number>`. Parked-issue comments, `/list-needs-design` and `/review-blocked` print the same line.
+
 ### Proposal Management
 
 | Command | Purpose |
