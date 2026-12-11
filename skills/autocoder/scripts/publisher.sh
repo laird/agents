@@ -30,7 +30,12 @@
 #
 # Exit codes: 0 done; 1 failed (enqueue: the entry failed; health: a problem); 2 usage;
 # 3 stale (not landable on the branch as it is now; re-gate on the new tip); 4 push refused after
-# retries; 5 a lease was not taken in time; 6 not eligible for the fast lane.
+# retries; 5 a lease was not taken in time; 6 not eligible for the fast lane; 12 judged red (the
+# candidate judge failed the tree; the branch is untouched); 13 the judge could not rule.
+#
+# CANDIDATE MODE (opt-in; candidate-fns.sh): with AUTOCODER_PUBLISH_CANDIDATE_PREFIX and
+# AUTOCODER_PUBLISH_JUDGE_CMD set, `publish` pushes the gated commit to refs/heads/<prefix>/<id>, waits for
+# the judge's verdict, and only on PASS fast-forwards the branch to that same commit.
 #
 # Configuration (environment):
 #   AUTOCODER_PUBLISH_STATE      state dir (default ${XDG_STATE_HOME:-~/.local/state}/autocoder/publisher)
@@ -54,6 +59,8 @@
 _PUB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=test-cmd-fns.sh
 source "${_PUB_DIR}/test-cmd-fns.sh"
+# shellcheck source=candidate-fns.sh
+source "${_PUB_DIR}/candidate-fns.sh"   # opt-in: land through a judged candidate ref
 landing_change() { :; }
 landing_batch() { :; }
 # shellcheck source=landing-timings-lib.sh
@@ -239,13 +246,26 @@ _attempt() {
   [ "$NO_FASTLANE" -eq 1 ] || _apply_fastlane
   cand=$(git -C "$SCRATCH" rev-parse HEAD)
   [ "$cand" != "$tip" ] || return 11
+  if candidate_mode_on; then
+    # The commit goes to a candidate ref and the project's judge rules on it before the branch moves.
+    local crc=0
+    ( cd "$REPO" && candidate_land "$REMOTE" "$cand" "$BRANCH" "${BATCH:-}" ) >"$STATE/candidate.out" 2>"$STATE/push.err" || crc=$?
+    cat "$STATE/candidate.out"
+    JUDGED=$(sed -n 's/^::autocoder::candidate=.*,judged=\([a-z]*\)::$/\1/p' "$STATE/candidate.out" | tail -1)
+    case "$crc" in
+      0)  LANDED_SHA=$cand; return 0 ;;
+      1)  ATTEMPT_WHY="$BRANCH moved after the judge passed ${cand:0:10}; re-gate on the new tip"; return 10 ;;
+      12) ATTEMPT_WHY="the judge failed ${cand:0:10}: $(sed -n 's/^::autocoder::candidate-failed=\(.*\)::$/\1/p' "$STATE/candidate.out" | head -1)"; return 12 ;;
+      *)  ATTEMPT_WHY="the judge could not rule on ${cand:0:10}: $(sed -n 's/^::autocoder::candidate-why=\(.*\)::$/\1/p' "$STATE/candidate.out" | head -1)"; return 13 ;;
+    esac
+  fi
   if g push -q "$REMOTE" "$cand:refs/heads/$BRANCH" 2>"$STATE/push.err"; then LANDED_SHA=$cand; return 0; fi
   ATTEMPT_WHY=$(tr '\n' ' ' <"$STATE/push.err"); return 10
 }
 
 cmd_publish() {
   local t0 rejected=0 attempts=0 rc=0 f entry
-  t0=$(now); ATTEMPT_WHY="" ATTEMPT_CAUSE=stale-base PUBLISH_BASIS=tested LANDED_SHA=""
+  t0=$(now); ATTEMPT_WHY="" ATTEMPT_CAUSE=stale-base PUBLISH_BASIS=tested LANDED_SHA="" JUDGED=none
   [ -n "$BRANCH" ] || die "--branch is required (or CLAUDE_CODE_SHIP_BRANCH)" 2
   case "$MODE" in ff|merge) ;; *) die "--mode must be ff or merge, got '$MODE'" 2 ;; esac
   if [ -n "$SHA" ]; then SHA=$(g rev-parse --verify "$SHA^{commit}" 2>/dev/null) || die "$SHA is not a commit in $REPO" 2; fi
@@ -273,7 +293,7 @@ cmd_publish() {
       local i; for i in ${ISSUES//,/ }; do landing_change "$i" landed ${BATCH:+--batch "$BATCH"}; done
       for f in "${FL_LANDED[@]}"; do landing_change "$(_entry_get "$f" issue)" landed --batch "$bid"; done
       echo "landed $LANDED_SHA"
-      echo "publish-result landed=1 sha=$LANDED_SHA basis=$PUBLISH_BASIS publish_s=$secs push_rejected=$rejected resyncs=$rejected fastlane=${#FL_LANDED[@]} fastlane_failed=${#FL_FAILED[@]}"
+      echo "publish-result landed=1 sha=$LANDED_SHA basis=$PUBLISH_BASIS publish_s=$secs push_rejected=$rejected resyncs=$rejected fastlane=${#FL_LANDED[@]} fastlane_failed=${#FL_FAILED[@]} judged=${JUDGED:-none}"
       return 0 ;;
     11)
       for f in "${FL_FAILED[@]}"; do _fail_entry "${f%%|*}" "${f#*|}"; done
@@ -287,6 +307,18 @@ cmd_publish() {
       echo "stale: $ATTEMPT_WHY" >&2
       echo "publish-result landed=0 sha= basis=stale publish_s=$secs push_rejected=$rejected resyncs=$rejected fastlane=0 fastlane_failed=0 cause=$ATTEMPT_CAUSE"
       return 3 ;;
+    12)
+      local i; for i in ${ISSUES//,/ }; do landing_change "$i" returned --cause defect; done
+      [ "$solo" -eq 0 ] || [ -z "$ISSUES" ] || landing_batch --batch "$bid" --members "$ISSUES" --publish-s "$secs" --verdict red --cause defect --push-rejected "$rejected"
+      echo "judged-red: $ATTEMPT_WHY" >&2
+      echo "publish-result landed=0 sha= basis=judged-red publish_s=$secs push_rejected=$rejected resyncs=$rejected fastlane=0 fastlane_failed=0 cause=defect judged=fail"
+      return 12 ;;
+    13)
+      local i; for i in ${ISSUES//,/ }; do landing_change "$i" returned --cause infra; done
+      [ "$solo" -eq 0 ] || [ -z "$ISSUES" ] || landing_batch --batch "$bid" --members "$ISSUES" --publish-s "$secs" --verdict aborted --cause infra --push-rejected "$rejected"
+      echo "judge-unavailable: $ATTEMPT_WHY" >&2
+      echo "publish-result landed=0 sha= basis=judge-unavailable publish_s=$secs push_rejected=$rejected resyncs=$rejected fastlane=0 fastlane_failed=0 cause=infra judged=error"
+      return 13 ;;
     *)
       local i; for i in ${ISSUES//,/ }; do landing_change "$i" returned --cause other; done
       [ "$solo" -eq 0 ] || [ -z "$ISSUES" ] || landing_batch --batch "$bid" --members "$ISSUES" --publish-s "$secs" --verdict aborted --cause other --push-rejected "$rejected"

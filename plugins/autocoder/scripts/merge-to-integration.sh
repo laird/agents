@@ -354,6 +354,8 @@ AUTOCODER_EVENT_NO_RELEASE=1   # its label cleanup is not the worker releasing t
 source "${_MTI_DIR}/feature-ref-fns.sh"
 # shellcheck source=merge-queue-fns.sh
 source "${_MTI_DIR}/merge-queue-fns.sh"
+# shellcheck source=candidate-fns.sh
+source "${_MTI_DIR}/candidate-fns.sh"   # opt-in: land through a judged candidate ref
 # shellcheck source=merge-conflict-fns.sh
 source "${_MTI_DIR}/merge-conflict-fns.sh"   # #164: resolve a conflicted rebase first
 conflict_load_config "$CALLER_DIR"
@@ -1976,7 +1978,24 @@ for attempt in 1 2 3 4 5; do
     fi
   fi
   push_rc=0
-  git_net_long push origin "HEAD:${INTEGRATION_BRANCH}" || push_rc=$?
+  if candidate_mode_on; then
+    # Opt-in (AUTOCODER_PUBLISH_CANDIDATE_PREFIX + AUTOCODER_PUBLISH_JUDGE_CMD): the gated tree goes to a
+    # candidate ref, an external judge rules on that exact commit, and only a PASS fast-forwards the
+    # integration branch to it. rc 1 (the branch moved after the verdict) takes the re-sync path below.
+    candidate_land origin HEAD "$INTEGRATION_BRANCH" "${AUTOCODER_LANDING_BATCH:-}" || push_rc=$?
+    case "$push_rc" in
+      12) echo "::error::merge-to-integration: JUDGED RED -- the candidate judge failed ${FEATURE_SHA:0:8} on ${CANDIDATE_REF}: ${CANDIDATE_FAILED:-no names given}"
+          echo "   ${INTEGRATION_BRANCH} was NOT moved; the tree never landed. Reproduce the named failures on '${FEATURE}' merged with origin/${INTEGRATION_BRANCH}, fix, and relaunch."
+          LANDING_CAUSE=defect
+          _fail 1 "the candidate judge failed the tree ${FEATURE_SHA:0:8} (${CANDIDATE_FAILED:-no names given}); ${INTEGRATION_BRANCH} was not moved, nothing landed" ;;
+      13) echo "::error::merge-to-integration: INFRASTRUCTURE -- the candidate judge could not rule on ${FEATURE_SHA:0:8}: ${CANDIDATE_WHY}"
+          echo "   Nothing is known about this tree's verdict. NOT pushing ${INTEGRATION_BRANCH}; relaunch once the judge is healthy."
+          LANDING_CAUSE=infra
+          _fail 3 "INFRASTRUCTURE: the candidate judge could not rule on ${FEATURE_SHA:0:8} (${CANDIDATE_WHY}); nothing landed" ;;
+    esac
+  else
+    git_net_long push origin "HEAD:${INTEGRATION_BRANCH}" || push_rc=$?
+  fi
   if [ "$push_rc" -eq 0 ]; then
     PUSHED=1; PUSH_VIA=git
     break
@@ -2037,6 +2056,10 @@ done
 # 3b. If the git transport itself is blocked (e.g. a proxy rejecting
 #     git-receive-pack with HTTP 403), retrying cannot help — fall back to
 #     publishing through the GitHub API, which reaches api.github.com instead.
+if [ "$PUSHED" -ne 1 ] && candidate_mode_on; then
+  echo "❌ Could not land through the candidate ref after 5 attempts; the GitHub API fallback is not used in candidate mode (it would publish around the judge)."
+  _fail 1 "could not land through the candidate ref after 5 attempts (the integration branch kept moving)"
+fi
 if [ "$PUSHED" -ne 1 ]; then
   echo "⚠️  git push failed after 5 attempts — trying the GitHub API fallback…"
   if python3 "${_MTI_DIR}/api-push.py" HEAD \
