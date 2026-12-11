@@ -2582,3 +2582,62 @@ def test_scratch_prepare_refuses_a_symlinked_scratch(fx):
     with pytest.raises(SystemExit, match="symlink"):
         T.scratch_prepare(fx.cfg())
     assert (target / "keep.txt").read_text() == "not the train's\n"
+
+
+def test_scratch_prepare_refuses_a_scratch_under_another_users_parent(fx, monkeypatch):
+    # #593: the leaf check alone passed /tmp/x/scratch when /tmp/x was another user's; every parent is checked
+    fake = os.getuid() + 4242
+    monkeypatch.setattr(T.os, "getuid", lambda: fake)
+    with pytest.raises(SystemExit, match=r"its parent .* is not safe: it is owned by uid"):
+        T._scratch_owned(fx.root / "nested" / "scratch")
+
+
+def test_scratch_prepare_refuses_a_parent_anyone_can_write_without_a_sticky_bit(fx):
+    # #593: a world-writable parent without the sticky bit lets anyone swap the scratch's directory
+    shared = fx.root / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    try:
+        with pytest.raises(SystemExit, match="anyone can write to it and it has no sticky bit"):
+            T._scratch_owned(shared / "scratch")
+        shared.chmod(0o1777)  # sticky, as /tmp is: others cannot rename or remove what you own in it
+        T._scratch_owned(shared / "scratch")
+    finally:
+        shared.chmod(0o755)
+
+
+def test_scratch_prepare_checks_the_resolved_parent_of_a_symlink(fx):
+    # #593: a parent symlink of your own is followed, and the directory it resolves to is checked too
+    shared = fx.root / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    (fx.root / "link").symlink_to(shared)
+    try:
+        with pytest.raises(SystemExit, match=r"resolved from .*link"):
+            T._scratch_owned(fx.root / "link" / "scratch")
+    finally:
+        shared.chmod(0o755)
+
+
+def test_scratch_prepare_accepts_a_scratch_under_your_own_directories(fx):
+    # #593: the ordinary case (every parent yours, or root's and sticky) is untouched; a missing tail is fine
+    T._scratch_owned(fx.root / "not" / "yet" / "made" / "scratch")
+    assert T.scratch_prepare(fx.cfg()).is_dir()
+
+
+def test_load_config_refuses_an_explicit_state_dir_in_an_unsafe_parent(fx):
+    # #593: train.stateDir / AUTOCODER_TRAIN_STATE in a shared directory get the same parent check
+    shared = fx.root / "shared"
+    shared.mkdir()
+    shared.chmod(0o777)
+    try:
+        env = {**os.environ, "AUTOCODER_TRAIN_STATE": str(shared / "state")}
+        with pytest.raises(SystemExit, match="refusing the state dir"):
+            T.load_config(fx.work, env=env)
+        (fx.root / "elsewhere").mkdir()
+        (shared / "state").symlink_to(fx.root / "elsewhere")
+        shared.chmod(0o1777)
+        with pytest.raises(SystemExit, match="it is a symlink or not yours"):
+            T.load_config(fx.work, env=env)
+    finally:
+        shared.chmod(0o755)

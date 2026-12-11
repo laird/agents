@@ -338,6 +338,16 @@ def load_config(repo, config_file=None, env=None) -> Config:
     key = hashlib.sha256(f"{url.removesuffix('.git')}\n{integration}".encode()).hexdigest()[:16]
     state_root = Path(env.get("AUTOCODER_TRAIN_STATE") or raw.get("stateDir")
                       or Path(env.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "autocoder" / "train" / key)
+    if env.get("AUTOCODER_TRAIN_STATE") or raw.get("stateDir"):
+        # An explicit state dir may sit in a shared directory; the default is under your own home (#593).
+        _parents_trusted(state_root, "state dir", "train.stateDir")
+        try:
+            st = os.lstat(state_root)
+        except FileNotFoundError:
+            st = None
+        if st and (stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid()):
+            raise SystemExit(f"merge-train: refusing the state dir {state_root}: it is a symlink or not yours; "
+                             "set train.stateDir to a directory you own")
     cfg = Config(
         repo=repo, remote=remote, integration=integration,
         ready_labels=list(raw.get("readyLabels") or ["ready-for-review"]),
@@ -1573,9 +1583,50 @@ def merge_into(cfg: Config, scratch, ref, message=None, phase="plan"):
 
 
 # ── the scratch tree ────────────────────────────────────────────────────────────────────
+def _untrusted_dir(st) -> str:
+    """Why a directory with this stat could be swapped by another user, or "" when it cannot (#593): it is
+    yours, or root's and not writable by others unless sticky (/tmp). Group write is not counted: a
+    private per-user group (umask 002) is common, and a shared group is the operator's own choice."""
+    if st.st_uid not in (os.getuid(), 0):
+        return f"it is owned by uid {st.st_uid}, not you ({os.getuid()}) or root"
+    if st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
+        return "anyone can write to it and it has no sticky bit"
+    return ""
+
+
+def _parents_trusted(p: Path, what: str, setting: str):
+    """Refuse a path whose existing parents another user could control (#593). Every existing parent is
+    checked from / down, as written and as resolved: a symlink must be yours or root's, and each
+    directory must pass _untrusted_dir. Checking the leaf alone let a planted /tmp/x -> /victim/dir
+    carry /tmp/x/scratch past the check. With every parent yours or root's and sticky, no one else can
+    swap a component between this check and the use, so the check holds until then."""
+    p = Path(os.path.abspath(p))
+    deepest = None
+    for c in reversed(p.parents):
+        try:
+            lst = os.lstat(c)
+        except FileNotFoundError:
+            break
+        if stat.S_ISLNK(lst.st_mode) and lst.st_uid not in (os.getuid(), 0):
+            raise SystemExit(f"merge-train: refusing the {what} {p}: its parent {c} is a symlink owned by uid "
+                             f"{lst.st_uid}, not you or root; set {setting} to a directory you own")
+        deepest = c
+    if deepest is None:
+        return
+    real = Path(os.path.realpath(deepest))
+    for c in [*reversed(real.parents), real]:
+        why = _untrusted_dir(os.stat(c))
+        if why:
+            shown = c if real == deepest else f"{c} (resolved from {deepest})"
+            raise SystemExit(f"merge-train: refusing the {what} {p}: its parent {shown} is not safe: {why}; "
+                             f"set {setting} to a directory you own")
+
+
 def _scratch_owned(s: Path):
-    """Refuse a scratch path that is a symlink or belongs to another user (#592): the train resets, cleans
-    and merges in it, so on a shared /tmp another user could otherwise plant the tree it works in."""
+    """Refuse a scratch path that is a symlink or belongs to another user (#592), or whose parents another
+    user could control (#593): the train resets, cleans and merges in it, so on a shared /tmp another
+    user could otherwise plant the tree it works in."""
+    _parents_trusted(s, "scratch", "train.scratch")
     try:
         st = os.lstat(s)
     except FileNotFoundError:
