@@ -348,6 +348,9 @@ def load_config(repo, config_file=None, env=None) -> Config:
         if st and (stat.S_ISLNK(st.st_mode) or st.st_uid != os.getuid()):
             raise SystemExit(f"merge-train: refusing the state dir {state_root}: it is a symlink or not yours; "
                              "set train.stateDir to a directory you own")
+        if st and st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
+            raise SystemExit(f"merge-train: refusing the state dir {state_root}: anyone can write to it and it has no "
+                             f"sticky bit; chmod o-w {state_root}, or set train.stateDir to a directory you own")  # #594
     cfg = Config(
         repo=repo, remote=remote, integration=integration,
         ready_labels=list(raw.get("readyLabels") or ["ready-for-review"]),
@@ -1663,6 +1666,10 @@ def _scratch_owned(s: Path):
     if st.st_uid != os.getuid():
         raise SystemExit(f"merge-train: refusing the scratch {s}: it is owned by uid {st.st_uid}, not you ({os.getuid()}); "
                          "set train.scratch to a directory you own")
+    if st.st_mode & stat.S_IWOTH and not st.st_mode & stat.S_ISVTX:
+        # #594: your own scratch that anyone can write to lets another user plant entries in it before the reset
+        raise SystemExit(f"merge-train: refusing the scratch {s}: anyone can write to it and it has no sticky bit; "
+                         f"chmod o-w {s}, or set train.scratch to a directory you own")
 
 
 def scratch_prepare(cfg: Config, ref=None, path=None):

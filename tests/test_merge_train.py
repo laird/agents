@@ -2661,6 +2661,33 @@ def test_scratch_prepare_refuses_a_parent_that_is_a_file_with_a_message(fx):
         T._scratch_owned(fx.root / "afile" / "scratch")
 
 
+def test_scratch_prepare_refuses_your_own_scratch_that_anyone_can_write(fx):
+    # #594: a scratch of your own with mode 0777 and no sticky bit lets others plant entries before the reset
+    s = fx.root / "scratch"
+    s.mkdir()
+    s.chmod(0o777)
+    try:
+        with pytest.raises(SystemExit, match="refusing the scratch .*anyone can write to it"):
+            T.scratch_prepare(fx.cfg())
+    finally:
+        s.chmod(0o755)
+    T._scratch_owned(s)
+
+
+def test_load_config_refuses_your_own_state_dir_that_anyone_can_write(fx):
+    # #594: the same leaf check for an explicitly configured state dir
+    state = fx.root / "mystate"
+    state.mkdir()
+    state.chmod(0o777)
+    env = {**os.environ, "AUTOCODER_TRAIN_STATE": str(state)}
+    try:
+        with pytest.raises(SystemExit, match="refusing the state dir .*anyone can write to it"):
+            T.load_config(fx.work, env=env)
+    finally:
+        state.chmod(0o755)
+    assert T.load_config(fx.work, env=env).state_dir == state
+
+
 def test_scratch_prepare_accepts_a_scratch_under_your_own_directories(fx):
     # #593: the ordinary case (every parent yours, or root's and sticky) is untouched; a missing tail is fine
     T._scratch_owned(fx.root / "not" / "yet" / "made" / "scratch")
