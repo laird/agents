@@ -166,6 +166,11 @@ export HOME="$SUITE_HOME" XDG_STATE_HOME="$SUITE_STATE"
 # #197's random spot-check sampling makes exact-label assertions flaky (#225). Off by
 # default for the suite; tests that exercise spot checks set or unset it themselves.
 export AUTOCODER_SPOT_CHECK_RATE="${AUTOCODER_SPOT_CHECK_RATE:-0}"
+# A fixed git identity (#599): the suite runs under a scratch HOME, so no global
+# identity is visible, and a host with none would fail every test that commits.
+# A value the caller already exported wins.
+export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-Test}" GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-test@example.com}"
+export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-Test}" GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-test@example.com}"
 
 passed=0
 failed=0

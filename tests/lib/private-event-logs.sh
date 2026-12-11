@@ -76,3 +76,9 @@ export AUTOCODER_REBOOT_STATE_DIR
 XDG_STATE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/test-state-home.XXXXXX" 2>/dev/null || mktemp -d "/tmp/test-state-home.XXXXXX") \
   || { echo "private-event-logs.sh: cannot create a private XDG_STATE_HOME; refusing to run against the real one" >&2; exit 1; }
 export XDG_STATE_HOME
+
+# A fixed git identity (#599): tests build fixture repos and run code that commits or
+# rebases, and a host with no user.name/user.email (or an empty gecos) fails them.
+# A value the caller already exported wins.
+export GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-Test}" GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-test@example.com}"
+export GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-Test}" GIT_COMMITTER_EMAIL="${GIT_COMMITTER_EMAIL:-test@example.com}"
