@@ -338,7 +338,7 @@ def test_a_scratch_reset_by_another_process_mid_assembly_is_a_named_fault_and_ga
     code, _ = R.Cycle(fx.rc(), log=logs.append).run()
     assert code == 0 and fx.gates() == [] and fx.dropped() == []
     assert [fx.state_of(i) for i in issues] == ["OPEN", "OPEN"]
-    assert any("the scratch moved under the assembly" in m and "#" in m for m in logs), logs
+    assert any("the scratch moved under the assembly" in m and all(f"#{i}" in m for i in issues) for m in logs), logs
     assert sh("git", "ls-remote", "--heads", "origin", "train/*", cwd=fx.work).stdout == ""
 
 

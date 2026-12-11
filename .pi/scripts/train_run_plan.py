@@ -498,10 +498,12 @@ class PlanSteps:
         c = self.cfg
         T.git(c.repo, "fetch", c.remote, "-q")
         scratch = T.scratch_prepare(c)
+        # The commit the scratch was reset to, read from the scratch itself (#589 review): origin/<integration> is
+        # shared by every worktree, so a fetch elsewhere can move it before a later read of c.ref.
+        base = T.git(scratch, "rev-parse", "HEAD", check=True).stdout.strip()
         ok, why = T.prepare_toolchain(c, scratch)
         if not ok:
             raise FaultError(f"the scratch toolchain is not working ({why}); fix the scratch at {scratch}")
-        base = T.git(c.repo, "rev-parse", c.ref, check=True).stdout.strip()
         self.record["base"] = base
         members = self.check_lockfiles(scratch, base, members)
         self.seq += 1
@@ -542,12 +544,12 @@ class PlanSteps:
         found nothing to merge. That is now a named fault of the scratch; the push and the gate both use this
         sha, never HEAD again."""
         sha = T.git(scratch, "rev-parse", "HEAD").stdout.strip()
-        missing = [m for m in assembled if T.git(scratch, "merge-base", "--is-ancestor", m["tip"], sha or "HEAD").returncode != 0]
+        missing = [] if not sha else [m for m in assembled if T.git(scratch, "merge-base", "--is-ancestor", m["tip"], sha).returncode != 0]
         if not sha or missing or T.git(scratch, "merge-base", "--is-ancestor", base, sha).returncode != 0:
             who = ", ".join("#" + str(m["issue"]) for m in missing) or "the base"
             raise FaultError(f"the scratch moved under the assembly: HEAD `{sha[:10] or '?'}` does not carry {who}; "
                              f"another process prepared the scratch at {scratch} while the train was assembled (a hand-run "
-                             f"`merge-train.py queue` or `plan`?); nothing is blamed and no member leaves the queue")
+                             f"`merge-train.py queue` or `plan`?); no member is blamed for it")
         return sha
 
     @staticmethod
