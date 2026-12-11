@@ -31,8 +31,9 @@
 # Exit codes: 0 done; 1 failed (enqueue: the entry failed; health: a problem); 2 usage;
 # 3 stale (not landable on the branch as it is now; re-gate on the new tip); 4 push refused after
 # retries; 5 a lease was not taken in time; 6 not eligible for the fast lane; 7 candidate mode: the
-# judge ruled FAIL (the branch is untouched; the failing names are printed); 8 candidate mode: the
-# judge could not rule, or the candidate ref could not be pushed (infrastructure, never a pass).
+# judge ruled FAIL (the branch is untouched; the failing names are printed; fast-lane entries that
+# rode along are failed with them); 8 candidate mode: the judge could not rule, or the candidate ref
+# could not be pushed (infrastructure, never a pass; fast-lane entries stay queued).
 #
 # Configuration (environment):
 #   AUTOCODER_PUBLISH_STATE      state dir (default ${XDG_STATE_HOME:-~/.local/state}/autocoder/publisher)
@@ -313,6 +314,12 @@ cmd_publish() {
       local i cause=defect verdict=red code=7 kind=fail
       [ "$rc" -eq 12 ] || { cause=infra verdict=infra code=8 kind=unjudged; }
       for f in "${FL_FAILED[@]}"; do _fail_entry "${f%%|*}" "${f#*|}"; done
+      # Fast-lane entries rode in the judged tree. On FAIL they are members too: returned with
+      # the judge's names, so a bad document cannot fail every later publish. A judge that
+      # could not rule said nothing about them: they stay queued for the next publish.
+      if [ "$rc" -eq 12 ]; then
+        for f in "${FL_LANDED[@]}"; do _fail_entry "$f" "judge FAIL on the tree it rode in${JUDGE_FAILED:+: $JUDGE_FAILED}"; done
+      fi
       for i in ${ISSUES//,/ }; do landing_change "$i" returned --cause "$cause"; done
       [ "$solo" -eq 0 ] || [ -z "$members" ] || landing_batch --batch "$bid" --members "$members" --publish-s "$secs" --verdict "$verdict" --cause "$cause" --push-rejected "$rejected"
       echo "candidate: $ATTEMPT_WHY" >&2

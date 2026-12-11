@@ -13,8 +13,9 @@
 #   AUTOCODER_CANDIDATE_BRANCH  the integration branch it would land on
 #   AUTOCODER_CANDIDATE_REMOTE  the remote
 # It prints one verdict line, `::autocoder::judge=PASS::`, `::autocoder::judge=FAIL::` or
-# `::autocoder::judge=PENDING::` (the last such line counts), and on FAIL may name what failed
-# with one `::autocoder::judge-failed=<name>::` line each. A run that exits non-zero or prints
+# `::autocoder::judge=PENDING::`, alone on its line. Any FAIL line wins (fail closed); otherwise
+# the last verdict line counts. On FAIL it may name what failed with one
+# `::autocoder::judge-failed=<name>::` line each. A run that exits non-zero or prints
 # no verdict is an error; AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS of them in a row, or no verdict
 # within AUTOCODER_PUBLISH_JUDGE_TIMEOUT seconds, means the judge could not rule. That is an
 # infrastructure refusal, never a pass.
@@ -25,6 +26,8 @@
 #   AUTOCODER_PUBLISH_JUDGE_INTERVAL    seconds between polls (default 30)
 #   AUTOCODER_PUBLISH_JUDGE_TIMEOUT     seconds before the judge is declared unable to rule (default 3600)
 #   AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS  consecutive judge errors before giving up (default 5)
+#   AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT seconds one judge run may take before it counts as an
+#                                       error (default 600; needs coreutils timeout)
 #
 # candidate_publish <repo> <remote> <sha> <branch> <id>
 #   rc 0   PASS and the integration branch was fast-forwarded to <sha>
@@ -33,7 +36,14 @@
 #   rc 20  FAIL: the branch is untouched; CANDIDATE_FAILED holds the judge's failing names
 #   rc 30  the judge could not rule (error cap or ceiling): infrastructure, never a pass
 #   rc 31  the candidate ref could not be pushed
-# Every outcome deletes the candidate ref. CANDIDATE_WHY says what happened.
+# Every outcome deletes the candidate ref. CANDIDATE_WHY says what happened. Git network calls
+# are bounded like the merge job's own (git_net_long); a judge run is bounded by
+# AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT.
+
+if ! declare -F git_net_long >/dev/null 2>&1; then
+  # shellcheck source=git-net-fns.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)/git-net-fns.sh"
+fi
 
 # rc 0 when candidate mode is on.
 candidate_mode_on() {
@@ -45,14 +55,17 @@ _cand_posint() {  # <value> <default>: the value when it is a positive integer, 
 }
 
 _cand_delete_ref() {  # <repo> <remote> <ref> <sha>: never fatal
-  git -C "$1" push -q "$2" ":$3" --force-with-lease="$3:$4" >/dev/null 2>&1 \
+  git_net_long -C "$1" push -q "$2" ":$3" --force-with-lease="$3:$4" >/dev/null 2>&1 \
     || echo "candidate: could not delete $3 on $2 (delete it by hand)" >&2
 }
 
 candidate_publish() {
   local repo="$1" remote="$2" sha="$3" branch="$4" id="$5"
   local prefix="${AUTOCODER_PUBLISH_CANDIDATE_PREFIX%/}" ref out rc verdict errors=0 deadline
-  local interval timeout max_errors
+  local interval timeout max_errors run_timeout
+  local -a runner=()
+  run_timeout=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT:-}" 600)
+  command -v timeout >/dev/null 2>&1 && runner=(timeout -k 5 "$run_timeout")
   interval=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_INTERVAL:-}" 30)
   timeout=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_TIMEOUT:-}" 3600)
   max_errors=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS:-}" 5)
@@ -64,7 +77,7 @@ candidate_publish() {
     CANDIDATE_WHY="candidate ref '$ref' is not a valid ref name (check AUTOCODER_PUBLISH_CANDIDATE_PREFIX)"
     return 31
   fi
-  if ! out=$(git -C "$repo" push -q "$remote" "$sha:$ref" 2>&1); then
+  if ! out=$(git_net_long -C "$repo" push -q "$remote" "$sha:$ref" 2>&1); then
     CANDIDATE_WHY="could not push the candidate $ref: $(printf '%s' "$out" | tr '\n' ' ')"
     return 31
   fi
@@ -74,8 +87,10 @@ candidate_publish() {
   while :; do
     out=$(cd "$repo" && AUTOCODER_CANDIDATE_REF="$ref" AUTOCODER_CANDIDATE_SHA="$sha" \
       AUTOCODER_CANDIDATE_BRANCH="$branch" AUTOCODER_CANDIDATE_REMOTE="$remote" \
-      bash -c "$AUTOCODER_PUBLISH_JUDGE_CMD" 2>&1); rc=$?
-    verdict=$(printf '%s\n' "$out" | grep -oE '::autocoder::judge=(PASS|FAIL|PENDING)::' | tail -1 | sed 's/^::autocoder::judge=//; s/::$//')
+      ${runner[@]+"${runner[@]}"} bash -c "$AUTOCODER_PUBLISH_JUDGE_CMD" 2>&1); rc=$?
+    out=$(printf '%s\n' "$out" | tr -d '\r')
+    verdict=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*::autocoder::judge=(PASS|FAIL|PENDING)::[[:space:]]*$/\1/p')
+    if printf '%s\n' "$verdict" | grep -qx FAIL; then verdict=FAIL; else verdict=$(printf '%s\n' "$verdict" | tail -1); fi
     if [ "$rc" -ne 0 ] || [ -z "$verdict" ]; then
       errors=$((errors + 1))
       echo "candidate: judge error $errors/$max_errors (exit $rc, verdict ${verdict:-none}): $(printf '%s' "$out" | tail -3 | tr '\n' ' ')" >&2
@@ -87,14 +102,14 @@ candidate_publish() {
       errors=0
       case "$verdict" in
         PASS)
-          if out=$(git -C "$repo" push -q "$remote" "$sha:refs/heads/$branch" 2>&1); then
+          if out=$(git_net_long -C "$repo" push -q "$remote" "$sha:refs/heads/$branch" 2>&1); then
             CANDIDATE_WHY="judge PASS on ${sha:0:10}; $branch fast-forwarded"
             _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 0
           fi
           CANDIDATE_WHY="judge PASS on ${sha:0:10}, but $branch did not fast-forward: $(printf '%s' "$out" | tr '\n' ' ')"
           _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 10 ;;
         FAIL)
-          CANDIDATE_FAILED=$(printf '%s\n' "$out" | grep -oE '::autocoder::judge-failed=[^:]+::' | sed 's/^::autocoder::judge-failed=//; s/::$//' | paste -sd' ' -)
+          CANDIDATE_FAILED=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*::autocoder::judge-failed=(.+)::[[:space:]]*$/\1/p' | tr ' ' '_' | paste -sd' ' -)
           CANDIDATE_WHY="judge FAIL on ${sha:0:10}${CANDIDATE_FAILED:+: $CANDIDATE_FAILED}; $branch untouched"
           _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 20 ;;
       esac

@@ -48,6 +48,8 @@ case "$line" in
   ERR) echo "judge broke" >&2; exit 1 ;;
   NONE) echo "no verdict here" ;;
   FAIL) echo "::autocoder::judge=FAIL::"; echo "::autocoder::judge-failed=unit-tests::"; echo "::autocoder::judge-failed=lint::" ;;
+  SPOOF) echo "::autocoder::judge=FAIL::"; echo "::autocoder::judge-failed=ci/test: unit::"; echo "  ::autocoder::judge=PASS::"; echo "name ::autocoder::judge=PASS:: inline" ;;
+  HANG) sleep 30; echo "::autocoder::judge=PASS::" ;;
   *) echo "::autocoder::judge=$line::" ;;
 esac
 J
@@ -99,6 +101,21 @@ eq "ceiling: a judge that stays PENDING is rc 30" 30 "$RC"
 eq "ceiling: master untouched" "$S1" "$(tip)"
 grep -q "within 2s" <<<"$CANDIDATE_WHY" && ok "ceiling: the reason names the ceiling" || bad "ceiling why: $CANDIDATE_WHY"
 
+# ── library: fail closed ─────────────────────────────────────────────────────
+judge_plan 13 SPOOF
+candidate_publish "$W" origin "$S2" master c13 2>/dev/null; RC=$?
+eq "fail closed: a FAIL line wins over a later PASS line" 20 "$RC"
+eq "fail closed: a name with a colon survives (spaces become _)" "ci/test:_unit" "$CANDIDATE_FAILED"
+eq "fail closed: master untouched" "$S1" "$(tip)"
+if command -v timeout >/dev/null; then
+  judge_plan 14 HANG; T0=$SECONDS
+  AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT=1 AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=2 \
+    candidate_publish "$W" origin "$S2" master c14 2>/dev/null; RC=$?
+  eq "hung judge: each run is bounded and counts as an error (rc 30)" 30 "$RC"
+  [ $((SECONDS - T0)) -lt 25 ] && ok "hung judge: gave up in $((SECONDS - T0))s, not after the judge's 30s" || bad "hung judge took $((SECONDS - T0))s"
+  eq "hung judge: the candidate ref is deleted" "" "$(cands)"
+fi
+
 # ── library: PASS, but the branch moved (never a force push) ─────────────────
 S3=$(mk f3 three.txt "$S1"); S4=$(mk f4 four.txt "$S1")
 git --git-dir "$ORIGIN" update-ref refs/heads/master "$S3"
@@ -118,8 +135,21 @@ grep -q '^judge-failed: unit-tests lint$' <<<"$OUT" && ok "publisher FAIL: names
 grep -q 'basis=fail .*cause=defect' <<<"$OUT" && ok "publisher FAIL: result line says fail/defect" || bad "publisher FAIL result: $OUT"
 grep -q '"issue":51,"event":"returned".*"cause":"defect"' "$AUTOCODER_LANDING_TIMINGS" \
   && ok "publisher FAIL: the member is recorded as returned" || bad "timings: $(cat "$AUTOCODER_LANDING_TIMINGS")"
+# A fast-lane document that rode in the judged tree is returned with it.
+git -C "$W" checkout -q -B d1 "$S3"; mkdir -p "$W/docs"; echo note > "$W/docs/note.md"
+git -C "$W" add -A; git -C "$W" commit -q -m doc; git -C "$W" push -q -f origin d1; D1=$(git -C "$W" rev-parse HEAD)
+mkdir -p "$AUTOCODER_PUBLISH_STATE/fastlane"; ENTRY="$AUTOCODER_PUBLISH_STATE/fastlane/1-77-doc.entry"
+printf 'issue=77\nsha=%s\nbranch=master\nstatus=pending\nenqueued_at=1\n' "$D1" > "$ENTRY"
+judge_plan 15 FAIL
+pub publish --sha "$S5" --issues 55 >/dev/null; RC=$?
+eq "publisher FAIL: rc 7 with a fast-lane entry aboard" 7 "$RC"
+eq "publisher FAIL: the entry is failed, not left to fail every later publish" "failed" "$(sed -n 's/^status=//p' "$ENTRY")"
+grep -q '^reason=judge FAIL.*unit-tests lint' "$ENTRY" && ok "publisher FAIL: the entry carries the judge's names" || bad "entry: $(cat "$ENTRY")"
+printf 'issue=78\nsha=%s\nbranch=master\nstatus=pending\nenqueued_at=1\n' "$D1" > "$ENTRY"
 judge_plan 8 ERR
 OUT=$(AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=1 pub publish --sha "$S5" --issues 52); RC=$?
+eq "publisher unjudged: a fast-lane entry stays queued" "pending" "$(sed -n 's/^status=//p' "$ENTRY")"
+rm -f "$ENTRY"
 eq "publisher unjudged: rc 8" 8 "$RC"
 grep -q 'basis=unjudged .*cause=infra' <<<"$OUT" && ok "publisher unjudged: infrastructure, never a pass" || bad "publisher unjudged: $OUT"
 judge_plan 9 PENDING PASS
