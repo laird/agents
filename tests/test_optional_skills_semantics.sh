@@ -303,11 +303,87 @@ if echo "$NLYU_PARA" | grep -q 'unattended run .* never runs or offers it' && ec
 else
   bad "nlyu-pm precedence does not bar unattended runs or name needs-design"
 fi
-if echo "$NLYU_PARA" | grep -q 'never start it unasked' && echo "$NLYU_PARA" | grep -q 'nlyu-pm:prd-reviewer'; then
-  ok "nlyu-pm is offered, not started, and detected without the skills list"
+if echo "$NLYU_PARA" | grep -q 'initiates and guides' && echo "$NLYU_PARA" | grep -qF 'Shall I run scout now?' \
+   && echo "$NLYU_PARA" | grep -q "runs a stage only on the person's explicit yes" && echo "$NLYU_PARA" | grep -q 'nlyu-pm:prd-reviewer'; then
+  ok "nlyu-pm is initiated and guided, run only on an explicit yes, and detected without the skills list"
 else
-  bad "nlyu-pm precedence lacks the offer rule or the agent-type detection"
+  bad "nlyu-pm precedence lacks initiate-and-guide, the explicit-yes rule, or the agent-type detection"
 fi
+if echo "$NLYU_PARA" | grep -q 'needs-design-next-step.sh --installed' && echo "$NLYU_PARA" | grep -q 'never mention nlyu-pm or its stages and never offer or advertise installing it'; then
+  ok "one shared check gates nlyu-pm, and its absence silences every mention"
+else
+  bad "nlyu-pm precedence lacks the shared --installed gate or the silent-when-absent rule"
+fi
+if echo "$NLYU_PARA" | grep -q "runs a stage only on the person's explicit yes by invoking the skill" \
+   && echo "$NLYU_PARA" | grep -q 'never skip one of its decision points'; then
+  ok "a stage is invoked only after an explicit yes, and the skill's own decision points stand"
+else
+  bad "nlyu-pm precedence lacks invoke-on-yes or the decision-point rule"
+fi
+if echo "$NLYU_PARA" | grep -q 'disable-model-invocation' && echo "$NLYU_PARA" | grep -q 'needs the person to type `/nlyu-pm:<stage>`' \
+   && echo "$NLYU_PARA" | grep -q 'do not work around it'; then
+  ok "an older, non-invocable nlyu-pm falls back to the person typing the command"
+else
+  bad "nlyu-pm precedence lacks the type-the-command fallback for older versions"
+fi
+if echo "$NLYU_PARA" | grep -q 'skill-path\|SKILL.md'; then
+  bad "nlyu-pm precedence still reads SKILL.md itself — that fallback was dropped"
+else
+  ok "nlyu-pm precedence does not read SKILL.md itself"
+fi
+if echo "$NLYU_PARA" | grep -q 'never advance a stage, approve a PRD, or file issues without explicit agreement' && echo "$NLYU_PARA" | grep -q 'One offer per issue per session'; then
+  ok "nlyu-pm never advances without agreement and offers once per issue per session"
+else
+  bad "nlyu-pm precedence lacks the no-advance or once-per-issue rule"
+fi
+
+# ── The manager guide: offer, then run on yes, then summarise and ask ─────
+GUIDE="skills/autocoder/references/pm-path-guide.md"
+if [ -f "$GUIDE" ]; then
+  offer_ln=$(grep -nF 'Shall I run scout now?' "$GUIDE" | head -1 | cut -d: -f1)
+  run_ln=$(grep -n 'On an explicit yes, invoke it' "$GUIDE" | head -1 | cut -d: -f1)
+  sum_ln=$(grep -n 'read the artifact and summarise it' "$GUIDE" | head -1 | cut -d: -f1)
+  ask_ln=$(grep -n 'Ask for the decision' "$GUIDE" | head -1 | cut -d: -f1)
+  if [ -n "$offer_ln" ] && [ -n "$run_ln" ] && [ -n "$sum_ln" ] && [ -n "$ask_ln" ] \
+     && [ "$offer_ln" -lt "$run_ln" ] && [ "$run_ln" -lt "$sum_ln" ] && [ "$sum_ln" -lt "$ask_ln" ]; then
+    ok "guide orders offer → invoke on an explicit yes → summarise → ask for the decision"
+  else
+    bad "guide does not order offer → run on yes → summarise → ask (lines: $offer_ln $run_ln $sum_ln $ask_ln)"
+  fi
+  for phrase in 'never invoke a stage without' 'needs the person to type the command' 'Do not work around it.' \
+                'Never skip one of its decision points' 'Never advance a stage, treat a PRD as approved, or file' \
+                'One offer per issue per session' 'do not mention nlyu-pm' 'never initiate it'; do
+    if grep -qF "$phrase" "$GUIDE"; then ok "guide states: $phrase"; else bad "guide lost: $phrase"; fi
+  done
+  for copy in plugins/autocoder/skills/autocoder/references/pm-path-guide.md \
+              .factory/skills/autocoder/references/pm-path-guide.md \
+              codex-plugins/autocoder/skills/autocoder/references/pm-path-guide.md \
+              .agent/shared/pm-path-guide.md; do
+    if cmp -s "$GUIDE" "$copy"; then ok "$copy matches the guide"; else bad "$copy drifted from the guide"; fi
+  done
+else
+  bad "$GUIDE is missing"
+fi
+
+# ── Every manager surface carries the gated initiate-and-guide rule ───────
+if grep -q 'skill-path' "$GUIDE"; then bad "guide still uses the dropped --skill-path fallback"; else ok "guide has no SKILL.md-reading fallback"; fi
+
+for f in plugins/autocoder/commands/manager-resume.md .agent/workflows/manager-resume.md \
+         plugins/autocoder/commands/monitor-workers.md .agent/workflows/monitor-workers.md .pi/prompts/monitor-workers.md \
+         skills/autocoder/SKILL.md plugins/autocoder/skills/autocoder/SKILL.md \
+         .factory/skills/autocoder/SKILL.md codex-plugins/autocoder/skills/autocoder/SKILL.md \
+         skills/autocoder/references/workflow-map.md; do
+  if grep -q 'initiate and guide' "$f" && grep -qF 'needs-design-next-step.sh --installed' "$f" \
+     && grep -q 'pm-path-guide.md' "$f" && grep -q 'never mention nlyu-pm' "$f"; then
+    ok "$f initiates and guides only behind the shared gate"
+  else
+    bad "$f lacks the gated initiate-and-guide rule"
+  fi
+done
+for f in plugins/autocoder/commands/manager-resume.md .agent/workflows/manager-resume.md \
+         skills/autocoder/SKILL.md skills/autocoder/references/workflow-map.md; do
+  if grep -qF -- '--guide-idea' "$f"; then ok "$f opens on a new idea before filing"; else bad "$f never opens on a new idea"; fi
+done
 if echo "$PRELUDE" | grep 'Never emit such notices' | grep -q 'nlyu-pm'; then
   ok "no install tip is emitted for nlyu-pm"
 else

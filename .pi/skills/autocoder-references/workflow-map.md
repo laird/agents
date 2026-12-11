@@ -27,6 +27,10 @@
   - `plugins/autocoder/scripts/approve-blocked-issue.sh`
   - `plugins/autocoder/scripts/reject-blocked-issue.sh`
 
+## Product Definition (manager, interactive)
+
+A `needs-design` issue, or a new feature idea with no issue yet, needs product definition before workers can build it. `needs-design-next-step.sh` is the one gate: `--guide <N>` and `--guide-idea` print the manager's opening. When nlyu-pm is installed (an `nlyu-pm:*` skill is listed, or `needs-design-next-step.sh --installed` succeeds), the manager should initiate and guide scout, prototype and PRD with the person per [pm-path-guide.md](pm-path-guide.md), then files the approved PRD through `/brainstorm-issue` Step 5. Otherwise it must never mention nlyu-pm: `/brainstorm-issue <N>` for needs-design issues, brainstorming and `/record-issue` for new ideas. Workers never initiate it.
+
 ## Dispatch vs. Self-Select
 
 **When a manager dispatches you to a specific issue, always invoke `/fix <N>` with that exact number.** Running `/fix` without a number self-selects the highest-priority unclaimed issue — that bypasses the manager's assignment and causes workers to collide on the same files or pick up issues already in-flight by peers.

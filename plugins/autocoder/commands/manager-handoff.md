@@ -203,7 +203,7 @@ _Saved: <ISO timestamp>_
 <list or "(none)">
 
 ## Blocked Issues (needs-design / proposal / future / etc.)
-<list — these need human decision before workers can pick them up>
+<list — these need human decision before workers can pick them up; for each needs-design issue add its `needs-design-next-step.sh <N>` line (the one gate: an nlyu-pm stage only when nlyu-pm is installed, otherwise `/brainstorm-issue <N>`), so the next manager session can initiate the discussion>
 
 ## Known Holds / Flags
 <anything the manager noted manually — e.g. "PR #980 held: wrong impl, wt-2 revising">

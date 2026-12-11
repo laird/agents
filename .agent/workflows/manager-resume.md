@@ -310,6 +310,29 @@ Ready. Run /monitor-workers to dispatch work.
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 ```
 
+### Step 4a: Needs-design issues — next step, and the product-definition discussion
+
+```bash
+: "${SCRIPT_DIR:?set SCRIPT_DIR to the path the Step 2 block resolved}"
+# One shared gate: with nlyu-pm installed, --guide prints the manager's opening for
+# the issue; without it, the plain "/brainstorm-issue <N>" line and nothing more.
+if ND_JSON=$(issue_list --state blocked --label needs-design --limit 50); then
+  jq -r '.[].number' <<<"$ND_JSON" | while read -r n; do
+    bash "$SCRIPT_DIR/needs-design-next-step.sh" --guide "$n"
+  done
+else
+  echo "⚠️  could not list needs-design issues from the ${ISSUE_SOURCE:-configured} backend"
+fi
+```
+
+Add these lines to the report under **Needs Design**. In non-interactive mode stop there.
+With a person answering, if `bash "$SCRIPT_DIR/needs-design-next-step.sh" --installed`
+succeeds, initiate and guide the product-definition discussion on these issues, highest
+priority first, as `.agent/shared/pm-path-guide.md` describes: offer each stage, run it only on the person's
+explicit yes, summarise what it produced and ask the decisions; one offer per issue per
+session, and a declined issue gets `/brainstorm-issue <N>` instead. If the check fails,
+the lines already name `/brainstorm-issue <N>`; never mention nlyu-pm or offer installing it.
+
 ### Step 4b: Reboot recovery (one worker per worktree, on its own issue)
 
 Run this step when you were woken with `reason: reboot` (sent by `reboot-recover.sh`,
@@ -426,6 +449,7 @@ them mid-flight.
 - **Always re-query GitHub** — saved state is a hint, not the truth; GitHub is authoritative
 - **Delta is the primary value** — the manager needs to know what changed, not just current state
 - **Stale lock detection** — catches issues that were "working" but the worker crashed/quit
+- **Product definition is initiated and guided, only when nlyu-pm is installed** — gated by `needs-design-next-step.sh --installed`. When the person brings a new feature idea and no issue exists yet, print `needs-design-next-step.sh --guide-idea` and ask it before filing anything; when they ask what to do next and `needs-design` work is what blocks progress, open with `--guide <N>` for the top issue. The discussion follows `.agent/shared/pm-path-guide.md`; the person makes every decision. When the check fails, never mention nlyu-pm: new ideas go through brainstorming and `/record-issue`, and `needs-design` issues get `/brainstorm-issue <N>`, as before.
 - **No-state-file graceful** — if there's no MANAGER-STATE.md, just report live state as a fresh start
 - **Non-destructive** — never removes labels or closes issues without asking; non-interactive
   mode substitutes the documented autonomous default and leaves an explanatory comment

@@ -953,6 +953,20 @@ When triggered, use the Skill tool:
 Use the Skill tool to invoke: autocoder:review-blocked
 ```
 
+### Step 5c-2: Needs-Design Issues — Initiate the Product-Definition Discussion
+
+When a worker parks an issue `needs-design` during monitoring, or design work is what
+leaves the queue empty, report each such issue with its line from
+`bash "$SCRIPT_DIR/needs-design-next-step.sh" --guide <N>` (`: "${SCRIPT_DIR:?}"` first).
+That helper is the one gate: without nlyu-pm it prints only `/brainstorm-issue <N>`.
+
+With a person answering (never under `AUTOCODER_UNATTENDED=1`), and only when
+`needs-design-next-step.sh --installed` succeeds, initiate and guide the discussion as
+`autocoder:references/pm-path-guide.md` describes: offer each stage, run it only on an explicit yes, summarise its output
+and ask the decisions. One offer per issue per session; a declined issue is not raised
+again and gets `/brainstorm-issue <N>` instead.
+When the check fails, never mention nlyu-pm or offer installing it.
+
 ### Step 5d: Find Conflict Hotspots and Decompose Them
 
 Parallel workers are only safe when their changes land in different places. A
