@@ -1010,6 +1010,27 @@ def test_seed_dirs_are_hardlink_copies_and_reseeded_when_the_marker_changes(fx):
 
 
 
+def test_scratch_reset_drops_ignored_files_but_keeps_seeded_dirs(fx):
+    # #595: a reset cleans ignored files too, so a file planted in the scratch never reaches the gated tree;
+    # the seeded dependency copies survive it
+    fx.root.joinpath("c.json").write_text(json.dumps({"train": {"branchOwnership": "any", "seedDirs": ["deps"], "seedMarker": "stamp"}}))
+    deps = fx.work / "deps"
+    deps.mkdir()
+    (deps / "stamp").write_text("1")
+    cfg = T.load_config(fx.work, fx.root / "c.json")
+    scratch = T.scratch_prepare(cfg)
+    T.seed_scratch(cfg, scratch)
+    exclude = Path(sh("git", "rev-parse", "--git-path", "info/exclude", cwd=scratch).stdout.strip())
+    if not exclude.is_absolute():
+        exclude = scratch / exclude
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    exclude.write_text("planted.txt\ndeps/\n")
+    (scratch / "planted.txt").write_text("not the train's\n")
+    T.scratch_prepare(cfg)
+    assert not (scratch / "planted.txt").exists()
+    assert (scratch / "deps" / "stamp").exists()
+
+
 # ── the planner's merges run hooks off; the probe is timed ──────────────────────────────
 def install_post_merge_hook(fx, marker):
     """A repository post-merge hook that appends a line to <marker>, shared by every worktree of the repo."""

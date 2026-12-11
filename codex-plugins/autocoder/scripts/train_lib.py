@@ -1687,7 +1687,11 @@ def scratch_prepare(cfg: Config, ref=None, path=None):
         git(s, "merge", "--abort")
         git(s, "checkout", "-q", "--detach", ref, check=True)
         git(s, "reset", "-q", "--hard", ref, check=True)
-        git(s, "clean", "-fdq", check=True)
+        # -x drops ignored files too, so nothing planted in the scratch survives a reset into the tree the
+        # train merges and gates in (#595); -ff also drops nested repositories. The seeded dependency
+        # copies are kept: seed_scratch re-copies one only when its marker no longer matches the repo's.
+        keep = [a for d in cfg.seed_dirs for a in ("-e", "/" + str(d).strip("/"))]
+        git(s, "clean", "-ffdxq", *keep, check=True)
     return s
 
 
