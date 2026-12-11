@@ -1,0 +1,172 @@
+#!/bin/bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # never write the real event logs
+# tests/test_candidate_publish.sh — opt-in candidate mode (#597). A gated tree goes to a candidate
+# ref, a judge rules on it, and the integration branch fast-forwards only on PASS. Covers the
+# library (PASS, FAIL with names, PENDING then PASS, an error cap, a ceiling, a branch that moved),
+# both writers (publisher.sh publish and merge-to-integration.sh's own push, whose API fallback is
+# disabled in this mode) and the off-by-default rule. Every case runs against a fixture bare origin.
+
+PASS=0; FAIL=0
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+S="$ROOT/plugins/autocoder/scripts"
+ok()  { echo "PASS: $1"; PASS=$((PASS + 1)); }
+bad() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+eq()  { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 — want '$2', got '$3'"; fi; }
+
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.com
+export AUTOCODER_PUBLISH_STATE="$TMP/state" AUTOCODER_LANDING_TIMINGS="$TMP/timings.jsonl"
+export AUTOCODER_LANDING_WAIT_SECONDS=20 AUTOCODER_FASTLANE_CHECK_CMD=true
+export AUTOCODER_PUBLISH_JUDGE_INTERVAL=1
+unset AUTOCODER_PUBLISH_CANDIDATE_PREFIX AUTOCODER_PUBLISH_JUDGE_CMD AUTOCODER_PUBLISH_JUDGE_TIMEOUT \
+  AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS AUTOCODER_REF_LEASE AUTOCODER_PUBLISH_MODE
+
+ORIGIN="$TMP/origin.git"; W="$TMP/w"
+git init -q --bare "$ORIGIN"
+git init -q "$W"; git -C "$W" remote add origin "$ORIGIN"
+echo base > "$W/README.md"; git -C "$W" add -A; git -C "$W" commit -q -m init
+git -C "$W" branch -M master; git -C "$W" push -q origin master
+
+tip() { git --git-dir "$ORIGIN" rev-parse master; }
+cands() { git --git-dir "$ORIGIN" for-each-ref --format='%(refname)' refs/heads/cand/; }
+mk() {  # <branch> <file> [base]: a pushed branch with one commit off base; prints its sha
+  git -C "$W" fetch -q origin master
+  git -C "$W" checkout -q -B "$1" "${3:-origin/master}"
+  echo "$1" > "$W/$2"; git -C "$W" add -A; git -C "$W" commit -q -m "change $1"
+  git -C "$W" push -q -f origin "$1"; git -C "$W" rev-parse HEAD
+}
+# A judge whose verdicts come from a script of lines, one per poll; it records what it saw.
+JUDGE="$TMP/judge.sh"
+cat > "$JUDGE" <<'J'
+#!/bin/bash
+n=$(cat "$JUDGE_STATE.n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$JUDGE_STATE.n"
+echo "$AUTOCODER_CANDIDATE_REF $AUTOCODER_CANDIDATE_SHA $AUTOCODER_CANDIDATE_BRANCH" >> "$JUDGE_STATE.seen"
+git ls-remote "$AUTOCODER_CANDIDATE_REMOTE" "$AUTOCODER_CANDIDATE_REF" | awk '{print $1}' >> "$JUDGE_STATE.live"
+line=$(sed -n "${n}p" "$JUDGE_STATE.plan"); [ -n "$line" ] || line=$(tail -1 "$JUDGE_STATE.plan")
+case "$line" in
+  ERR) echo "judge broke" >&2; exit 1 ;;
+  NONE) echo "no verdict here" ;;
+  FAIL) echo "::autocoder::judge=FAIL::"; echo "::autocoder::judge-failed=unit-tests::"; echo "::autocoder::judge-failed=lint::" ;;
+  *) echo "::autocoder::judge=$line::" ;;
+esac
+J
+chmod +x "$JUDGE"
+judge_plan() { export JUDGE_STATE="$TMP/j$1"; rm -f "$JUDGE_STATE".*; shift; printf '%s\n' "$@" > "$JUDGE_STATE.plan"; }
+
+# shellcheck source=../plugins/autocoder/scripts/candidate-publish-fns.sh
+source "$S/candidate-publish-fns.sh"
+
+# ── off by default ────────────────────────────────────────────────────────────
+candidate_mode_on && bad "off: on with neither variable set" || ok "off: neither variable set"
+AUTOCODER_PUBLISH_CANDIDATE_PREFIX=cand candidate_mode_on && bad "off: on with only the prefix" || ok "off: the prefix alone does not turn it on"
+AUTOCODER_PUBLISH_JUDGE_CMD=true candidate_mode_on && bad "off: on with only the judge" || ok "off: the judge alone does not turn it on"
+export AUTOCODER_PUBLISH_CANDIDATE_PREFIX=cand AUTOCODER_PUBLISH_JUDGE_CMD="$JUDGE"
+candidate_mode_on && ok "on: both set" || bad "on: both set but off"
+
+# ── library: PASS ─────────────────────────────────────────────────────────────
+S1=$(mk f1 one.txt); judge_plan 1 PASS
+candidate_publish "$W" origin "$S1" master c1 2>/dev/null; RC=$?
+eq "PASS: rc 0" 0 "$RC"
+eq "PASS: master fast-forwarded to the judged commit" "$S1" "$(tip)"
+eq "PASS: the judge saw the candidate ref, sha and branch" "refs/heads/cand/c1 $S1 master" "$(cat "$JUDGE_STATE.seen")"
+eq "PASS: the candidate ref held the commit while it was judged" "$S1" "$(cat "$JUDGE_STATE.live")"
+eq "PASS: the candidate ref is deleted afterwards" "" "$(cands)"
+
+# ── library: PENDING, then FAIL ───────────────────────────────────────────────
+S2=$(mk f2 two.txt); judge_plan 2 PENDING PENDING FAIL
+candidate_publish "$W" origin "$S2" master c2 2>/dev/null; RC=$?
+eq "FAIL: rc 20" 20 "$RC"
+eq "FAIL: polled until it ruled" 3 "$(cat "$JUDGE_STATE.n")"
+eq "FAIL: master untouched" "$S1" "$(tip)"
+eq "FAIL: the judge's failing names are returned" "unit-tests lint" "$CANDIDATE_FAILED"
+eq "FAIL: the candidate ref is deleted" "" "$(cands)"
+
+# ── library: errors and the ceiling are never a pass ─────────────────────────
+judge_plan 3 ERR NONE ERR
+AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=3 candidate_publish "$W" origin "$S2" master c3 2>/dev/null; RC=$?
+eq "error cap: rc 30" 30 "$RC"
+eq "error cap: a run with no verdict counts as an error" 3 "$(cat "$JUDGE_STATE.n")"
+eq "error cap: master untouched" "$S1" "$(tip)"
+eq "error cap: the candidate ref is deleted" "" "$(cands)"
+judge_plan 4 ERR PASS
+AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=3 candidate_publish "$W" origin "$S2" master c4 2>/dev/null; RC=$?
+eq "a transient judge error below the cap is retried" 0 "$RC"
+git --git-dir "$ORIGIN" update-ref refs/heads/master "$S1"   # back to S1 for the next cases
+judge_plan 5 PENDING
+AUTOCODER_PUBLISH_JUDGE_TIMEOUT=2 candidate_publish "$W" origin "$S2" master c5 2>/dev/null; RC=$?
+eq "ceiling: a judge that stays PENDING is rc 30" 30 "$RC"
+eq "ceiling: master untouched" "$S1" "$(tip)"
+grep -q "within 2s" <<<"$CANDIDATE_WHY" && ok "ceiling: the reason names the ceiling" || bad "ceiling why: $CANDIDATE_WHY"
+
+# ── library: PASS, but the branch moved (never a force push) ─────────────────
+S3=$(mk f3 three.txt "$S1"); S4=$(mk f4 four.txt "$S1")
+git --git-dir "$ORIGIN" update-ref refs/heads/master "$S3"
+judge_plan 6 PASS
+candidate_publish "$W" origin "$S4" master c6 2>/dev/null; RC=$?
+eq "moved: PASS on a commit that no longer fast-forwards is rc 10" 10 "$RC"
+eq "moved: master is not forced" "$S3" "$(tip)"
+eq "moved: the candidate ref is deleted" "" "$(cands)"
+
+# ── publisher.sh ──────────────────────────────────────────────────────────────
+pub() { bash "$S/publisher.sh" "$@" --repo "$W" --branch master 2>"$TMP/err"; }
+S5=$(mk f5 five.txt "$S3"); judge_plan 7 FAIL
+OUT=$(pub publish --sha "$S5" --issues 51); RC=$?
+eq "publisher FAIL: rc 7" 7 "$RC"
+eq "publisher FAIL: master untouched" "$S3" "$(tip)"
+grep -q '^judge-failed: unit-tests lint$' <<<"$OUT" && ok "publisher FAIL: names what failed" || bad "publisher FAIL out: $OUT"
+grep -q 'basis=fail .*cause=defect' <<<"$OUT" && ok "publisher FAIL: result line says fail/defect" || bad "publisher FAIL result: $OUT"
+grep -q '"issue":51,"event":"returned".*"cause":"defect"' "$AUTOCODER_LANDING_TIMINGS" \
+  && ok "publisher FAIL: the member is recorded as returned" || bad "timings: $(cat "$AUTOCODER_LANDING_TIMINGS")"
+judge_plan 8 ERR
+OUT=$(AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=1 pub publish --sha "$S5" --issues 52); RC=$?
+eq "publisher unjudged: rc 8" 8 "$RC"
+grep -q 'basis=unjudged .*cause=infra' <<<"$OUT" && ok "publisher unjudged: infrastructure, never a pass" || bad "publisher unjudged: $OUT"
+judge_plan 9 PENDING PASS
+OUT=$(pub publish --sha "$S5" --issues 53); RC=$?
+eq "publisher PASS: rc 0" 0 "$RC"
+eq "publisher PASS: master is the judged commit" "$S5" "$(tip)"
+grep -q 'landed=1 .*basis=judged' <<<"$OUT" && ok "publisher PASS: basis=judged" || bad "publisher PASS: $OUT"
+eq "publisher: no candidate ref left behind" "" "$(cands)"
+S6=$(mk f6 six.txt "$S5")
+OUT=$(AUTOCODER_PUBLISH_JUDGE_CMD="" pub publish --sha "$S6" --issues 54); RC=$?
+eq "publisher off: lands directly with the judge unset" "0 $S6" "$RC $(tip)"
+grep -q 'basis=tested' <<<"$OUT" && ok "publisher off: today's basis" || bad "publisher off: $OUT"
+
+# ── merge-to-integration.sh ──────────────────────────────────────────────────
+export ISSUE_SOURCE=file AUTOCODER_SPOT_CHECK_RATE=0 AUTOCODER_MERGE_QUEUE=0
+export AUTOCODER_TMP="$TMP/tmp"; mkdir -p "$AUTOCODER_TMP"
+export AUTOCODER_GATE_CACHE_DIR="$TMP/gate-cache" AUTOCODER_MERGE_EVENTS="$TMP/events.jsonl"
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/python3" <<STUB
+#!/bin/bash
+case "\$1" in *api-push.py) echo "API FALLBACK CALLED" >> "$TMP/api.log"; exit 1 ;; esac
+exec $(command -v python3) "\$@"
+STUB
+chmod +x "$TMP/bin/python3"
+mti() {  # <issue> <branch>
+  (cd "$W" && PATH="$TMP/bin:$PATH" bash "$S/merge-to-integration.sh" \
+    --feature "$2" --issue "$1" --integration master --test-cmd true 2>&1)
+}
+BEFORE=$(tip); M1=$(mk feature/issue-59701 m1.txt "$BEFORE"); judge_plan 10 FAIL
+OUT=$(mti 59701 feature/issue-59701); RC=$?
+eq "merge FAIL: exit 2 (returned to the worker)" 2 "$RC"
+eq "merge FAIL: master untouched" "$BEFORE" "$(tip)"
+grep -q "judge ruled FAIL (unit-tests lint)" <<<"$OUT" && ok "merge FAIL: names what failed" || bad "merge FAIL out: $(tail -8 <<<"$OUT")"
+[ ! -s "$TMP/api.log" ] && ok "merge FAIL: the API fallback is never used" || bad "API fallback ran"
+eq "merge FAIL: no candidate ref left behind" "" "$(cands)"
+judge_plan 11 ERR
+OUT=$(AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=1 mti 59701 feature/issue-59701); RC=$?
+eq "merge unjudged: exit 3 (infrastructure)" 3 "$RC"
+eq "merge unjudged: master untouched" "$BEFORE" "$(tip)"
+[ ! -s "$TMP/api.log" ] && ok "merge unjudged: the API fallback is never used" || bad "API fallback ran"
+judge_plan 12 PENDING PASS
+OUT=$(mti 59701 feature/issue-59701); RC=$?
+eq "merge PASS: exit 0" 0 "$RC"
+eq "merge PASS: master carries the work" "feature/issue-59701" "$(git --git-dir "$ORIGIN" show master:m1.txt)"
+eq "merge PASS: the judge ruled on the commit that landed" "$(tip)" "$(awk '{print $2}' "$JUDGE_STATE.seen" | tail -1)"
+eq "merge PASS: no candidate ref left behind" "" "$(cands)"
+
+echo ""
+echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"
+[ "$FAIL" -eq 0 ]

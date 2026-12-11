@@ -30,7 +30,9 @@
 #
 # Exit codes: 0 done; 1 failed (enqueue: the entry failed; health: a problem); 2 usage;
 # 3 stale (not landable on the branch as it is now; re-gate on the new tip); 4 push refused after
-# retries; 5 a lease was not taken in time; 6 not eligible for the fast lane.
+# retries; 5 a lease was not taken in time; 6 not eligible for the fast lane; 7 candidate mode: the
+# judge ruled FAIL (the branch is untouched; the failing names are printed); 8 candidate mode: the
+# judge could not rule, or the candidate ref could not be pushed (infrastructure, never a pass).
 #
 # Configuration (environment):
 #   AUTOCODER_PUBLISH_STATE      state dir (default ${XDG_STATE_HOME:-~/.local/state}/autocoder/publisher)
@@ -50,10 +52,16 @@
 #   AUTOCODER_FASTLANE_MAX_AGE   health: a pending entry older than this (default 3600) with no
 #                                batch in flight means the queue is down
 #   AUTOCODER_LANDING_TIMINGS    the timings file (see landing-timings.py)
+#   AUTOCODER_PUBLISH_CANDIDATE_PREFIX, AUTOCODER_PUBLISH_JUDGE_CMD   candidate mode (#597), off
+#                                unless both are set: the tree goes to refs/heads/<prefix>/<id>,
+#                                a judge rules on it, and the branch fast-forwards to it only on
+#                                PASS (see candidate-publish-fns.sh for the judge protocol)
 
 _PUB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 # shellcheck source=test-cmd-fns.sh
 source "${_PUB_DIR}/test-cmd-fns.sh"
+# shellcheck source=candidate-publish-fns.sh
+source "${_PUB_DIR}/candidate-publish-fns.sh"
 landing_change() { :; }
 landing_batch() { :; }
 # shellcheck source=landing-timings-lib.sh
@@ -212,7 +220,7 @@ _apply_fastlane() {
 # ── publish ───────────────────────────────────────────────────────────────────
 
 # One attempt: fetch the tip, decide the candidate, apply the fast lane, push. rc 0 landed,
-# 3 stale, 10 push rejected (retry), 11 nothing to publish.
+# 3 stale, 10 push rejected (retry), 11 nothing to publish, 12 judge FAIL, 13 judge could not rule.
 _attempt() {
   local tip cand base want="$SHA"
   tip=$(_fetch_tip) || die "cannot fetch $BRANCH from $REMOTE" 4
@@ -239,13 +247,25 @@ _attempt() {
   [ "$NO_FASTLANE" -eq 1 ] || _apply_fastlane
   cand=$(git -C "$SCRATCH" rev-parse HEAD)
   [ "$cand" != "$tip" ] || return 11
+  if candidate_mode_on; then
+    # Candidate mode (#597): the branch moves only to a commit the judge passed.
+    local crc=0
+    candidate_publish "$REPO" "$REMOTE" "$cand" "$BRANCH" "${BATCH:-pub-$(now)-$$}" || crc=$?
+    ATTEMPT_WHY=$CANDIDATE_WHY
+    case "$crc" in
+      0)  LANDED_SHA=$cand; PUBLISH_BASIS=judged; return 0 ;;
+      10) return 10 ;;
+      20) JUDGE_FAILED=$CANDIDATE_FAILED; return 12 ;;
+      *)  return 13 ;;
+    esac
+  fi
   if g push -q "$REMOTE" "$cand:refs/heads/$BRANCH" 2>"$STATE/push.err"; then LANDED_SHA=$cand; return 0; fi
   ATTEMPT_WHY=$(tr '\n' ' ' <"$STATE/push.err"); return 10
 }
 
 cmd_publish() {
   local t0 rejected=0 attempts=0 rc=0 f entry
-  t0=$(now); ATTEMPT_WHY="" ATTEMPT_CAUSE=stale-base PUBLISH_BASIS=tested LANDED_SHA=""
+  t0=$(now); ATTEMPT_WHY="" ATTEMPT_CAUSE=stale-base PUBLISH_BASIS=tested LANDED_SHA="" JUDGE_FAILED=""
   [ -n "$BRANCH" ] || die "--branch is required (or CLAUDE_CODE_SHIP_BRANCH)" 2
   case "$MODE" in ff|merge) ;; *) die "--mode must be ff or merge, got '$MODE'" 2 ;; esac
   if [ -n "$SHA" ]; then SHA=$(g rev-parse --verify "$SHA^{commit}" 2>/dev/null) || die "$SHA is not a commit in $REPO" 2; fi
@@ -287,6 +307,18 @@ cmd_publish() {
       echo "stale: $ATTEMPT_WHY" >&2
       echo "publish-result landed=0 sha= basis=stale publish_s=$secs push_rejected=$rejected resyncs=$rejected fastlane=0 fastlane_failed=0 cause=$ATTEMPT_CAUSE"
       return 3 ;;
+    12|13)
+      # Candidate mode (#597): nothing landed. A FAIL returns the members with the judge's
+      # failing names; a judge that could not rule is infrastructure, never a pass.
+      local i cause=defect verdict=red code=7 kind=fail
+      [ "$rc" -eq 12 ] || { cause=infra verdict=infra code=8 kind=unjudged; }
+      for f in "${FL_FAILED[@]}"; do _fail_entry "${f%%|*}" "${f#*|}"; done
+      for i in ${ISSUES//,/ }; do landing_change "$i" returned --cause "$cause"; done
+      [ "$solo" -eq 0 ] || [ -z "$members" ] || landing_batch --batch "$bid" --members "$members" --publish-s "$secs" --verdict "$verdict" --cause "$cause" --push-rejected "$rejected"
+      echo "candidate: $ATTEMPT_WHY" >&2
+      [ "$rc" -ne 12 ] || echo "judge-failed: ${JUDGE_FAILED:-(the judge named none)}"
+      echo "publish-result landed=0 sha= basis=$kind publish_s=$secs push_rejected=$rejected resyncs=$rejected fastlane=0 fastlane_failed=0 cause=$cause"
+      return "$code" ;;
     *)
       local i; for i in ${ISSUES//,/ }; do landing_change "$i" returned --cause other; done
       [ "$solo" -eq 0 ] || [ -z "$ISSUES" ] || landing_batch --batch "$bid" --members "$ISSUES" --publish-s "$secs" --verdict aborted --cause other --push-rejected "$rejected"

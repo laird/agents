@@ -268,6 +268,17 @@
 #   parked stays parked. Without --own-issue none of this runs and the exit codes below
 #   are the only outcome.
 #
+# CANDIDATE MODE (#597):
+#   Off by default. With AUTOCODER_PUBLISH_CANDIDATE_PREFIX and AUTOCODER_PUBLISH_JUDGE_CMD both
+#   set, the gated tree is pushed to refs/heads/<prefix>/<issue>-<epoch>-<pid> instead of the
+#   integration branch, and the judge (a consumer's CI status, say) is polled until it rules on
+#   that commit (protocol: candidate-publish-fns.sh). PASS fast-forwards the integration branch
+#   to the same commit, never a force push; if the branch moved, the push loop below re-syncs
+#   and re-gates as for any rejected push. FAIL leaves the branch untouched and returns the
+#   change to its worker (exit 2) with the judge's failing names. A judge that cannot rule is an
+#   INFRASTRUCTURE refusal (exit 3), never a pass. The GitHub API fallback is disabled in this
+#   mode: it would publish around the judge. Every outcome deletes the candidate ref.
+#
 # PUBLISHED TIPS:
 #   After a verified push the landed commit is also published as
 #   refs/autocoder/tips/<integration>/<landed-sha>-<issue>, so the sentinel can map a
@@ -329,6 +340,8 @@ source "${_MTI_DIR}/worktree-deps-fns.sh"
 source "${_MTI_DIR}/merge-worktree-fns.sh"   # #144: prune worktrees left by dead jobs
 # shellcheck source=test-cmd-fns.sh
 source "${_MTI_DIR}/test-cmd-fns.sh"
+# shellcheck source=candidate-publish-fns.sh
+source "${_MTI_DIR}/candidate-publish-fns.sh"   # #597: opt-in judged candidate ref
 # shellcheck source=keep-open-fns.sh
 source "${_MTI_DIR}/keep-open-fns.sh"        # #532: keepOpenOnLandLabels
 # shellcheck source=gate-cache-fns.sh
@@ -1976,7 +1989,29 @@ for attempt in 1 2 3 4 5; do
     fi
   fi
   push_rc=0
-  git_net_long push origin "HEAD:${INTEGRATION_BRANCH}" || push_rc=$?
+  if candidate_mode_on; then
+    # Candidate mode (#597): the integration branch moves only to a commit the judge passed.
+    cand_rc=0
+    candidate_publish "$(pwd)" origin "$(git rev-parse HEAD)" "$INTEGRATION_BRANCH" \
+      "${ISSUE_NUM}-$(date +%s)-$$" || cand_rc=$?
+    echo "ℹ️  Candidate mode: ${CANDIDATE_WHY}"
+    case "$cand_rc" in
+      0)  ;;
+      10) push_rc=1 ;;   # PASS, but the branch moved: re-sync below like any rejected push
+      20)
+        GATE_BOUNCE=1
+        # The bounce reads the failing names from the latest gate output: the judge's, now.
+        printf 'Failing suites: %s\n' "$CANDIDATE_FAILED" >"$GATE_LAST"
+        printf 'Candidate judge FAIL on %s: %s\n' "$(git rev-parse --short HEAD)" "${CANDIDATE_FAILED:-(no names)}" >>"$GATE_LOG"
+        echo "❌ The candidate judge ruled FAIL${CANDIDATE_FAILED:+ (${CANDIDATE_FAILED})}; '${INTEGRATION_BRANCH}' is untouched. Returning the change to its worker."
+        _fail 2 "the candidate judge ruled FAIL on $(git rev-parse --short HEAD)${CANDIDATE_FAILED:+ (${CANDIDATE_FAILED})}; \`${INTEGRATION_BRANCH}\` is untouched" ;;
+      *)
+        echo "❌ Candidate mode: ${CANDIDATE_WHY}. Infrastructure refusal, never a pass; nothing landed."
+        _fail 3 "INFRASTRUCTURE: candidate mode: ${CANDIDATE_WHY}. The judge never passed this tree, so nothing landed and nothing about this change is in doubt. Relaunch the merge once the judge is reachable; branch \`${FEATURE}\` is intact" ;;
+    esac
+  else
+    git_net_long push origin "HEAD:${INTEGRATION_BRANCH}" || push_rc=$?
+  fi
   if [ "$push_rc" -eq 0 ]; then
     PUSHED=1; PUSH_VIA=git
     break
@@ -2037,7 +2072,9 @@ done
 # 3b. If the git transport itself is blocked (e.g. a proxy rejecting
 #     git-receive-pack with HTTP 403), retrying cannot help — fall back to
 #     publishing through the GitHub API, which reaches api.github.com instead.
-if [ "$PUSHED" -ne 1 ]; then
+if [ "$PUSHED" -ne 1 ] && candidate_mode_on; then
+  echo "⚠️  Candidate mode: the integration branch did not fast-forward after 5 attempts; the GitHub API fallback is disabled in this mode (it would publish around the judge)."
+elif [ "$PUSHED" -ne 1 ]; then
   echo "⚠️  git push failed after 5 attempts — trying the GitHub API fallback…"
   if python3 "${_MTI_DIR}/api-push.py" HEAD \
        --target "$INTEGRATION_BRANCH" \
