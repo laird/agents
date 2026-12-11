@@ -1595,31 +1595,53 @@ def _untrusted_dir(st) -> str:
 
 
 def _parents_trusted(p: Path, what: str, setting: str):
-    """Refuse a path whose existing parents another user could control (#593). Every existing parent is
-    checked from / down, as written and as resolved: a symlink must be yours or root's, and each
-    directory must pass _untrusted_dir. Checking the leaf alone let a planted /tmp/x -> /victim/dir
-    carry /tmp/x/scratch past the check. With every parent yours or root's and sticky, no one else can
-    swap a component between this check and the use, so the check holds until then."""
-    p = Path(os.path.abspath(p))
-    deepest = None
-    for c in reversed(p.parents):
+    """Refuse a path whose existing parents another user could control (#593). The parents are walked one
+    component at a time from /, following each symlink by hand, so every directory the kernel would pass
+    through is checked, including the one holding each symlink and those a symlink leads through: each must
+    pass _untrusted_dir, and each symlink must be yours or root's. Checking the leaf alone let a planted
+    /tmp/x -> /victim/dir carry /tmp/x/scratch past the check. `..` is taken as the kernel takes it, after
+    the symlink before it. With every directory on the way yours, or root's and safe, no one else can swap
+    a component between this check and the use."""
+    def refuse(c, why):
+        raise SystemExit(f"merge-train: refusing the {what} {p}: its parent {c} is not safe: {why}; "
+                         f"set {setting} to a directory you own")
+    raw = str(p) if os.path.isabs(p) else os.path.join(os.getcwd(), str(p))
+    todo = [c for c in raw.split("/")[:-1]]  # the parents only; the leaf is the caller's to check
+    cur, hops = Path("/"), 0
+    why = _untrusted_dir(os.stat(cur))
+    if why:
+        refuse(cur, why)
+    while todo:
+        name = todo.pop(0)
+        if name in ("", "."):
+            continue
+        if name == "..":
+            cur = cur.parent  # cur is a real directory reached through checked ones, so its parent was checked
+            continue
+        nxt = cur / name
         try:
-            lst = os.lstat(c)
+            st = os.lstat(nxt)
         except FileNotFoundError:
-            break
-        if stat.S_ISLNK(lst.st_mode) and lst.st_uid not in (os.getuid(), 0):
-            raise SystemExit(f"merge-train: refusing the {what} {p}: its parent {c} is a symlink owned by uid "
-                             f"{lst.st_uid}, not you or root; set {setting} to a directory you own")
-        deepest = c
-    if deepest is None:
-        return
-    real = Path(os.path.realpath(deepest))
-    for c in [*reversed(real.parents), real]:
-        why = _untrusted_dir(os.stat(c))
+            return  # a missing tail is created later, by you
+        except OSError as e:
+            refuse(nxt, e.strerror or str(e))
+        if stat.S_ISLNK(st.st_mode):
+            if st.st_uid not in (os.getuid(), 0):
+                refuse(nxt, f"it is a symlink owned by uid {st.st_uid}, not you or root")
+            hops += 1
+            if hops > 40:
+                refuse(nxt, "too many levels of symlinks")
+            target = os.readlink(nxt)
+            if target.startswith("/"):
+                cur = Path("/")
+            todo = target.split("/") + todo
+            continue
+        if not stat.S_ISDIR(st.st_mode):
+            refuse(nxt, "it is not a directory")
+        why = _untrusted_dir(st)
         if why:
-            shown = c if real == deepest else f"{c} (resolved from {deepest})"
-            raise SystemExit(f"merge-train: refusing the {what} {p}: its parent {shown} is not safe: {why}; "
-                             f"set {setting} to a directory you own")
+            refuse(nxt, why)
+        cur = nxt
 
 
 def _scratch_owned(s: Path):

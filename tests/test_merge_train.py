@@ -2613,10 +2613,35 @@ def test_scratch_prepare_checks_the_resolved_parent_of_a_symlink(fx):
     shared.chmod(0o777)
     (fx.root / "link").symlink_to(shared)
     try:
-        with pytest.raises(SystemExit, match=r"resolved from .*link"):
+        with pytest.raises(SystemExit, match=r"its parent .*shared is not safe"):
             T._scratch_owned(fx.root / "link" / "scratch")
     finally:
         shared.chmod(0o755)
+
+
+def test_scratch_prepare_refuses_your_own_symlink_in_a_directory_anyone_can_write(fx):
+    # #593 review: the directory holding a symlink is checked too, or anyone could swap the symlink
+    ww, real = fx.root / "ww", fx.root / "real"
+    ww.mkdir()
+    real.mkdir()
+    (ww / "link").symlink_to(real)
+    ww.chmod(0o777)
+    try:
+        with pytest.raises(SystemExit, match=r"its parent .*ww is not safe: anyone can write"):
+            T._scratch_owned(ww / "link" / "scratch")
+        # `..` after a symlink is taken as the kernel takes it: ww/link/.. is fx.root, not ww
+        with pytest.raises(SystemExit, match="anyone can write"):
+            T._scratch_owned(ww / "link" / ".." / "real" / "scratch")
+    finally:
+        ww.chmod(0o755)
+    T._scratch_owned(ww / "link" / ".." / "real" / "scratch")
+
+
+def test_scratch_prepare_refuses_a_parent_that_is_a_file_with_a_message(fx):
+    # #593 review: an unusable parent is refused with the train's message, not a traceback
+    (fx.root / "afile").write_text("x\n")
+    with pytest.raises(SystemExit, match=r"afile is not safe: it is not a directory"):
+        T._scratch_owned(fx.root / "afile" / "scratch")
 
 
 def test_scratch_prepare_accepts_a_scratch_under_your_own_directories(fx):
