@@ -381,6 +381,37 @@ manifest_remove_workers() {
   _manifest_with_lock "$1" _manifest_remove_workers_unlocked "$@"
 }
 
+# manifest_set_worker_field <manifest> <number> <field> <value>: set one field of
+# one worker entry (a pane after a restart, #590). Locks like the helpers above.
+manifest_set_worker_field() {
+  _manifest_with_lock "$1" _manifest_set_worker_field_unlocked "$@"
+}
+
+_manifest_set_worker_field_unlocked() {
+  python3 - "$1" "$2" "$3" "$4" <<'PY'
+import json, os, sys, tempfile
+path, number, field, value = sys.argv[1:]
+with open(path, encoding="utf-8") as f:
+    data = json.load(f)
+hit = False
+for w in data.get("workers") or []:
+    if isinstance(w, dict) and str(w.get("number")) == number:
+        w[field] = value
+        hit = True
+if not hit:
+    sys.exit(1)
+fd, tmp = tempfile.mkstemp(prefix=".manifest.", suffix=".json", dir=os.path.dirname(path) or ".")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+finally:
+    if os.path.exists(tmp):
+        os.unlink(tmp)
+PY
+}
+
 manifest_get() {
   local manifest_path="$1"
   local expr="$2"

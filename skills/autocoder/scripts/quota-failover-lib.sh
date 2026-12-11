@@ -249,7 +249,11 @@ def now_utc():
     return datetime.now(timezone.utc)
 
 def bump_year(dt, now):
-    if (now - dt).total_seconds() > 36 * 3600:
+    # A date with no year that is well behind us is next year's ("resets Jan 2"
+    # read on Dec 30). One a few days behind is a banner left on screen after
+    # its reset: it stays in the past, so the caller can tell it is stale
+    # (#590). Limits reset within a week, so half a year separates the two.
+    if (now - dt).total_seconds() > 180 * 86400:
         try:
             return dt.replace(year=dt.year + 1)
         except ValueError:
@@ -331,6 +335,28 @@ quota_parse_reset() {
   local text
   text=$(cat)
   quota_py reset "" "$text"
+}
+
+# quota_banner_stale [agent]: exit 0 when the banner in stdin is a dialog left
+# on screen after its limit reset, not a new hit (#590). Either its reset time
+# has passed ("resets Dec 11, 3pm"), or, for the forms that always roll forward
+# ("resets 3pm", "resets Thu 3pm"), it shows the very reset text recorded for
+# this agent and that recorded time passed less than 12h ago. The same text
+# cannot be a new limit that soon: a 5-hour window resetting at the same clock
+# time is a day away, a weekly one a week. No parsable time: never stale.
+quota_banner_stale() {
+  local agent="${1:-}" parsed until snippet now rec_until rec_text
+  parsed=$(quota_parse_reset || true)
+  [ -n "$parsed" ] || return 1
+  until=${parsed%%$'\t'*}
+  snippet=${parsed#*$'\t'}
+  now=$(quota_now)
+  [ "$until" -le "$now" ] && return 0
+  [ -n "$agent" ] || return 1
+  rec_until=$(quota_state_get until "$agent")
+  rec_text=$(quota_state_get reset_text "$agent")
+  [ -n "$rec_until" ] && [ "$rec_text" = "$snippet" ] || return 1
+  [ "$rec_until" -le "$now" ] && [ $(( now - rec_until )) -lt 43200 ]
 }
 
 quota_preference() {
@@ -513,6 +539,11 @@ elif op == "switched":
     val = (data.get("switched") or {}).get(key)
     if val is not None:
         print(val)
+elif op == "mark":
+    print((data.get("marks") or {}).get(key) or "")
+elif op == "switch_times":
+    for ts in (data.get("switch_log") or {}).get(key) or []:
+        print(ts)
 PY
 }
 
@@ -543,6 +574,13 @@ elif op == "current":
     data["current"][key] = a
 elif op == "switched":
     data["switched"][key] = int(a)
+elif op == "mark":
+    data.setdefault("marks", {})[key] = a
+elif op == "switch_log":
+    # Append a switch time, keeping only the last hour's (the breaker's window).
+    log = data.setdefault("switch_log", {})
+    now = int(a)
+    log[key] = [t for t in (log.get(key) or []) if now - int(t) < 3600] + [now]
 fd, tmp = tempfile.mkstemp(prefix=".quota.", dir=os.path.dirname(path) or ".")
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -623,6 +661,19 @@ quota_in_cooldown() {
   now=$(quota_now)
   window="${QUOTA_SWITCH_COOLDOWN:-120}"
   [ $(( now - ts )) -lt "$window" ]
+}
+
+# Circuit breaker (#590): exit 0 when `key` has already switched
+# QUOTA_SWITCH_MAX_PER_HOUR times (default 3) in the last hour. A real limit
+# moves a worktree once or twice; more is a loop the watchdog cannot see.
+quota_breaker_tripped() {
+  local key="$1" now max n=0 ts
+  now=$(quota_now)
+  max="${QUOTA_SWITCH_MAX_PER_HOUR:-3}"
+  while IFS= read -r ts; do
+    [ -n "$ts" ] && [ $(( now - ts )) -lt 3600 ] && n=$((n + 1))
+  done < <(quota_state_get switch_times "$key")
+  [ "$n" -ge "$max" ]
 }
 
 # herdr status values that mean the pane is sitting between turns. `blocked`

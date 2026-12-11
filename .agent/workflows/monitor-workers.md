@@ -560,7 +560,14 @@ skips GitHub API and GraphQL rate-limit lines, and switches through
 `restart-worker.sh`. The branch, uncommitted files, and `working` claim stay.
 The manager is restarted at most once and then sent
 `/manager-resume --non-interactive` and `/monitor-loop` (with the `autocoder:`
-prefix on Claude). Install it once per repo; the idle sentinel also runs a tick:
+prefix on Claude). Each limit moves a pane once: a banner whose reset time has
+passed is ignored, a pane still showing the banner it was already moved off is
+not moved again, and more than `QUOTA_SWITCH_MAX_PER_HOUR` (3) switches of one
+pane in an hour trips a breaker that stops and notifies. An issue gets one
+failover comment per limit, and only while it is open and `working`. On herdr,
+`restart-worker.sh` closes the old workspace (and records the new pane in the
+manifest) before it reports the switch done. Install it once per repo; the idle
+sentinel also runs a tick:
 
 ```bash
 "${CLAUDE_PLUGIN_ROOT:-plugins/autocoder}/scripts/quota-failover.sh" --ensure    # crontab, systemd user timer, or launchd; every 2 min

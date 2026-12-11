@@ -321,30 +321,58 @@ elif [ "$MUX" = "herdr" ]; then
   # `${PROJECT_ROOT}-wt-N` -> workspace `wtN-<project>`), and look it up over
   # the socket API.
   WT_NUM=$(echo "$WORKTREE" | sed -n 's/.*-wt-\([0-9]\{1,\}\)$/\1/p')
-  OLD_WS=""
-  if [ -n "$WT_NUM" ]; then
-    OLD_WS=$(herdr workspace list 2>/dev/null | python3 -c "
+  # The old agent's workspace: the one the manifest records for this worker
+  # (its herdrPane is <workspace>:<pane>), and the one labelled wtN-<project>.
+  # Both are closed, and the new workspace opens only once neither is listed:
+  # a restart that leaves the old pane running gives the worktree two agents,
+  # and quota failover then reads the old pane's banner again and again (#590).
+  OLD_PANE=""
+  [ -n "$WORKER_NUM" ] && OLD_PANE=$(manifest_get "$MANIFEST_PATH" \
+    "next((w.get('herdrPane') for w in (m.get('workers') or []) if str(w.get('number')) == '$WORKER_NUM'), None)" 2>/dev/null)
+  herdr_old_workspaces() {  # prints the listed workspace ids to replace; fails if herdr cannot list
+    local listing
+    listing=$(herdr workspace list 2>/dev/null) || return 1
+    printf '%s' "$listing" | python3 -c '
 import json, sys
-label = 'wt${WT_NUM}-${PROJECT_NAME}'
+label, by_pane = sys.argv[1], sys.argv[2]
 data = json.load(sys.stdin)
-for ws in data.get('result', {}).get('workspaces', []):
-    if ws.get('label') == label:
-        print(ws.get('workspace_id', ''))
-        break
-" 2>/dev/null)
+for ws in (data.get("result") or {}).get("workspaces") or []:
+    wid = ws.get("workspace_id") or ""
+    if wid and ((label and ws.get("label") == label) or (by_pane and wid == by_pane)):
+        print(wid)
+' "${WT_NUM:+wt${WT_NUM}-${PROJECT_NAME}}" "${OLD_PANE%%:*}"
+  }
+  if ! OLD_WS=$(herdr_old_workspaces); then
+    echo "❌ herdr workspace list failed; cannot confirm the old agent is gone, so no second agent is opened." >&2
+    exit 1
   fi
-
   if [ -n "$OLD_WS" ]; then
-    echo "   Closing wedged workspace $OLD_WS ..."
-    herdr workspace close "$OLD_WS" >/dev/null 2>&1 || true
-    sleep 1
+    for _ws in $OLD_WS; do
+      echo "   Closing wedged workspace $_ws ..."
+      herdr workspace close "$_ws" >/dev/null 2>&1 || true
+    done
+    # herdr may close asynchronously: give it a few seconds to drop them.
+    for _try in 1 2 3 4 5; do
+      sleep 1
+      STILL=$(herdr_old_workspaces) || STILL="$OLD_WS"
+      [ -z "$STILL" ] && break
+    done
+    if [ -n "$STILL" ]; then
+      echo "❌ herdr workspace $(echo $STILL) is still open after close; not opening a second agent in $WORKTREE." >&2
+      exit 1
+    fi
   else
-    echo "   ⚠️  Could not locate the old herdr workspace by label; opening a fresh one." >&2
+    echo "   No open herdr workspace for this worker; opening a fresh one."
   fi
 
   PANE_ID=$(herdr workspace create --cwd "$WORKTREE" --label "wt${WT_NUM:-x}-${PROJECT_NAME}" --no-focus \
     | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
   [ -z "$PANE_ID" ] && { echo "❌ Could not create herdr workspace" >&2; exit 1; }
+  # The manifest names the live pane, so the next quota tick reads this one (#590).
+  if [ -n "$WORKER_NUM" ]; then
+    manifest_set_worker_field "$MANIFEST_PATH" "$WORKER_NUM" herdrPane "$PANE_ID" \
+      || echo "   ⚠️  Could not record herdr pane $PANE_ID in the manifest" >&2
+  fi
 
   if [ -n "${ISSUE_SOURCE:-}" ]; then
     while IFS= read -r line; do

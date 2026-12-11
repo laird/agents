@@ -281,12 +281,15 @@ run_watch() { # run_watch <mode> [extra env already exported]
   PATH="${QUOTA_TEST_PATH:-$T/bin}:/usr/bin:/bin" \
     HERDR_ARGV="$T/herdr-argv" HERDR_STUB_AGENTS="$T/agents.json" HERDR_STUB_PANES="$T/panes" \
     RESTART_ARGV="$T/restart-argv" QUOTA_FAILOVER_RESTART="$T/bin/restart-worker.sh" \
-    QUOTA_STATE_FILE="$T/watch-state.json" QUOTA_FAILOVER_COMMENT=0 \
+    QUOTA_STATE_FILE="$T/watch-state.json" QUOTA_FAILOVER_COMMENT="${QUOTA_FAILOVER_COMMENT:-0}" \
+    QUOTA_NOW_EPOCH="${QUOTA_NOW_EPOCH:-$NOW_EPOCH}" \
     AUTOCODER_MUX_SUBMIT_DELAY=0 AUTOCODER_QUOTA_LAUNCH_SETTLE=0 \
     CODEX_AUTH_RC="${CODEX_AUTH_RC:-0}" AGENT_AUTH_RC=0 \
     bash "$SCRIPT" "$@"
 }
 
+# The banners say "resets Nov 27"; every watchdog run below reads the clock as
+# NOW_EPOCH (Nov 26), so the limit is live whatever day the suite runs (#590).
 # Worker on herdr, Claude weekly limit, codex unauthenticated → grok, /fix 419.
 printf '%s\n' "$CLAUDE_WEEKLY" > "$T/panes/w1_p1"
 agents_json claude w1:p1 idle > "$T/agents.json"
@@ -415,13 +418,13 @@ export HERDR_CREATE_SLEEP=0.8
 PATH="$T/bin:/usr/bin:/bin" HERDR_ARGV="$T/herdr-argv" HERDR_STUB_AGENTS="$T/agents.json" \
   HERDR_STUB_PANES="$T/panes" RESTART_ARGV="$T/restart-argv" QUOTA_FAILOVER_RESTART="$T/bin/restart-worker.sh" \
   QUOTA_STATE_FILE="$T/lock-state.json" AUTOCODER_MUX_SUBMIT_DELAY=0 AUTOCODER_QUOTA_LAUNCH_SETTLE=0 \
-  CODEX_AUTH_RC=1 AGENT_AUTH_RC=0 \
+  CODEX_AUTH_RC=1 AGENT_AUTH_RC=0 QUOTA_NOW_EPOCH="$NOW_EPOCH" \
   bash "$SCRIPT" --once --repo "$REPO" >"$T/lock-a.out" 2>&1 &
 sleep 0.2
 PATH="$T/bin:/usr/bin:/bin" HERDR_ARGV="$T/herdr-argv" HERDR_STUB_AGENTS="$T/agents.json" \
   HERDR_STUB_PANES="$T/panes" RESTART_ARGV="$T/restart-argv" QUOTA_FAILOVER_RESTART="$T/bin/restart-worker.sh" \
   QUOTA_STATE_FILE="$T/lock-state.json" AUTOCODER_MUX_SUBMIT_DELAY=0 AUTOCODER_QUOTA_LAUNCH_SETTLE=0 \
-  CODEX_AUTH_RC=1 AGENT_AUTH_RC=0 \
+  CODEX_AUTH_RC=1 AGENT_AUTH_RC=0 QUOTA_NOW_EPOCH="$NOW_EPOCH" \
   bash "$SCRIPT" --once --repo "$REPO" >"$T/lock-b.out" 2>&1 || true
 wait || true
 unset HERDR_CREATE_SLEEP
@@ -707,6 +710,161 @@ assert_contains "no scheduler says none was found" "No scheduler available" "$OU
 
 if bash "$SCRIPT" --bogus >/dev/null 2>&1; then bad "unknown flag exits non-zero"; else ok "unknown flag exits non-zero"; fi
 if bash "$SCRIPT" >/dev/null 2>&1; then bad "no mode exits non-zero"; else ok "no mode exits non-zero"; fi
+
+# ── #590: one switch per limit ───────────────────────────────────────────────
+# Observed: a Claude pane left on its weekly-limit dialog was switched to codex
+# every 2-3 minutes for three days, each switch commenting on a closed issue.
+export CODEX_AUTH_RC=1
+printf '%s\n' "$CLAUDE_WEEKLY" > "$T/panes/w1_p1"
+agents_json claude w1:p1 idle > "$T/agents.json"
+write_manifest herdr running
+
+# A banner whose reset has passed (13 minutes after "resets Nov 27, 12am").
+rm -f "$T/watch-state.json"
+OUT=$(QUOTA_NOW_EPOCH=$((EXP_EPOCH + 780)) run_watch --once --repo "$REPO")
+assert_contains "a past-reset banner is stale" "STALE worker $WT" "$OUT"
+assert_not_contains "a past-reset banner is not recorded" "RECORD claude" "$OUT"
+[ ! -s "$T/restart-argv" ] && ok "a past-reset banner switches nothing" || bad "a past-reset banner switched — $(cat "$T/restart-argv")"
+GOT=$(printf '%s\n' "$CLAUDE_WEEKLY" | QUOTA_NOW_EPOCH=$((EXP_EPOCH + 3 * 86400)) quota_parse_reset | cut -f1)
+[ "$GOT" = "$EXP_EPOCH" ] && ok "a banner days past its reset stays in the past (not next year)" \
+  || bad "a banner days past its reset stays in the past — got $GOT expected $EXP_EPOCH"
+JAN=$(python3 -c 'from datetime import datetime; from zoneinfo import ZoneInfo; print(int(datetime(2026,12,30,12,0,tzinfo=ZoneInfo("America/New_York")).timestamp()))')
+GOT=$(printf '%s\n' "resets Jan 2, 12am (America/New_York)" | QUOTA_NOW_EPOCH=$JAN quota_parse_reset | cut -f1)
+[ "$GOT" -gt "$JAN" ] && ok "a January reset read in late December is next year's" || bad "January reset read in December — $GOT <= $JAN"
+
+# The old pane outlives the switch and herdr still calls it claude: the next
+# ticks, past the cooldown, must not switch the worktree again.
+rm -f "$T/watch-state.json"
+OUT=$(run_watch --once --repo "$REPO")
+assert_contains "the first tick switches the worker" "SWITCH worker worktree=$WT from=claude to=grok" "$OUT"
+for step in 300 600 900; do
+  OUT=$(QUOTA_NOW_EPOCH=$((NOW_EPOCH + step)) run_watch --once --repo "$REPO")
+  [ ! -s "$T/restart-argv" ] && ok "same banner on the same pane is not switched again (+${step}s)" \
+    || bad "same banner switched again at +${step}s — $(cat "$T/restart-argv")"
+done
+assert_contains "the repeat is named" "already switched to grok for this claude banner" "$OUT"
+# A new limit (a later reset time) on that pane is a new banner and does switch.
+printf '%s\n' "${CLAUDE_WEEKLY//Nov 27/Nov 28}" > "$T/panes/w1_p1"
+OUT=$(QUOTA_NOW_EPOCH=$((NOW_EPOCH + 1200)) run_watch --once --repo "$REPO")
+assert_contains "a new limit on that pane switches it" "SWITCH worker worktree=$WT" "$OUT"
+
+# A time-of-day banner rolls forward when parsed ("resets 3pm" read at 3:13pm is
+# tomorrow's 3pm). The reset recorded for that same text has passed: stale.
+printf '%s\n' "You've hit your 5-hour limit · resets 3pm (America/New_York)" > "$T/panes/w1_p1"
+rm -f "$T/watch-state.json"
+OUT=$(run_watch --once --repo "$REPO")
+assert_contains "a 5-hour limit switches the worker" "SWITCH worker worktree=$WT" "$OUT"
+OUT=$(QUOTA_NOW_EPOCH=$((NOW_EPOCH + 5 * 3600 + 780)) run_watch --once --repo "$REPO")
+assert_contains "a 'resets 3pm' dialog left past 3pm is stale" "STALE worker $WT" "$OUT"
+[ ! -s "$T/restart-argv" ] && ok "a past 'resets 3pm' dialog switches nothing" || bad "past 'resets 3pm' switched — $(cat "$T/restart-argv")"
+
+# A banner with no reset time on a pane that outlived its switch: not again.
+printf '%s\n' "Goal paused · usage limit reached" > "$T/panes/w1_p1"
+rm -f "$T/watch-state.json"
+OUT=$(run_watch --once --repo "$REPO")
+assert_contains "an unparsed banner switches the worker" "SWITCH worker worktree=$WT" "$OUT"
+for step in 300 600; do
+  OUT=$(QUOTA_NOW_EPOCH=$((NOW_EPOCH + step)) run_watch --once --repo "$REPO")
+  [ ! -s "$T/restart-argv" ] && ok "the same unparsed banner is not switched again (+${step}s)" \
+    || bad "unparsed banner switched again at +${step}s — $(cat "$T/restart-argv")"
+done
+printf '%s\n' "$CLAUDE_WEEKLY" > "$T/panes/w1_p1"
+
+# Circuit breaker: three switches of one worktree in the last hour stop the next.
+rm -f "$T/watch-state.json"
+for ago in 1800 1200 600; do
+  QUOTA_STATE_FILE="$T/watch-state.json" quota_state_set switch_log "$WT" $((NOW_EPOCH - ago))
+done
+OUT=$(run_watch --once --repo "$REPO")
+assert_contains "the breaker trips at three switches an hour" "BREAKER worker $WT" "$OUT"
+assert_contains "the breaker notifies" "NOTIFY Quota failover stopped for worker" "$OUT"
+[ ! -s "$T/restart-argv" ] && ok "a tripped breaker switches nothing" || bad "breaker still switched — $(cat "$T/restart-argv")"
+OUT=$(QUOTA_NOW_EPOCH=$((NOW_EPOCH + 200)) run_watch --once --repo "$REPO")
+assert_contains "the open breaker is quiet on the next tick" "circuit breaker open" "$OUT"
+assert_not_contains "the breaker notifies once" "NOTIFY Quota failover stopped" "$OUT"
+OUT=$(QUOTA_NOW_EPOCH=$((NOW_EPOCH + 3700)) run_watch --once --repo "$REPO")
+assert_contains "an hour later the breaker has closed" "SWITCH worker worktree=$WT" "$OUT"
+
+# Comments: only on an open issue holding a working claim, once per limit.
+# A private file backend in this temp repo; nothing reaches a real tracker.
+ISSUES_PY="$SCRIPTS/issues-file.py"
+mkdir -p "$T/qissues"/{open,working,blocked,closed}
+printf -- '---\nnumber: 419\ntitle: Issue 419\npriority: P2\nlabels: [bug]\nstatus: open\n---\nBody.\n' > "$T/qissues/open/419.md"
+printf '{"issueSource":"file","issueDir":"%s"}\n' "$T/qissues" > "$REPO/.autocoder.json"
+issue_text() { cat "$T/qissues"/*/419.md; }
+rm -f "$T/watch-state.json"
+OUT=$(ISSUE_SOURCE=file QUOTA_FAILOVER_COMMENT=1 run_watch --once --repo "$REPO")
+assert_contains "no comment on an issue without a working claim" "SKIP comment issue=419 — closed or holds no working claim" "$OUT"
+assert_not_contains "the unclaimed issue file has no failover comment" "Quota failover" "$(issue_text)"
+ISSUE_DIR_PATH="$T/qissues" python3 "$ISSUES_PY" claim 419 >/dev/null
+rm -f "$T/watch-state.json"
+OUT=$(ISSUE_SOURCE=file QUOTA_FAILOVER_COMMENT=1 run_watch --once --repo "$REPO")
+assert_contains "a claimed issue gets the comment" "COMMENT issue=419" "$OUT"
+assert_contains "the comment reaches the issue" "Quota failover: claude hit its usage limit" "$(issue_text)"
+# Same limit again (state lost but the comment mark kept): no second comment.
+python3 - "$T/watch-state.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["switched"] = {}; d["current"] = {}; d.get("marks", {}).pop([k for k in d.get("marks", {}) if k.startswith("banner-")][0], None)
+json.dump(d, open(sys.argv[1], "w"))
+PY
+OUT=$(ISSUE_SOURCE=file QUOTA_FAILOVER_COMMENT=1 run_watch --once --repo "$REPO")
+assert_contains "one comment per issue per limit" "SKIP comment issue=419 — already commented for this limit" "$OUT"
+[ "$(issue_text | grep -c 'Quota failover: claude')" = "1" ] && ok "the issue holds exactly one failover comment" \
+  || bad "the issue holds $(issue_text | grep -c 'Quota failover: claude') failover comments"
+ISSUE_DIR_PATH="$T/qissues" python3 "$ISSUES_PY" close 419 >/dev/null
+rm -f "$T/watch-state.json"
+OUT=$(ISSUE_SOURCE=file QUOTA_FAILOVER_COMMENT=1 run_watch --once --repo "$REPO")
+assert_contains "no comment on a closed issue" "SKIP comment issue=419 — closed or holds no working claim" "$OUT"
+rm -f "$REPO/.autocoder.json"
+
+# restart-worker on herdr closes the manifest's pane even when its workspace is
+# not labelled wtN-<project>, records the new pane, and opens no second agent
+# while the old workspace is still listed.
+mkdir -p "$T/hbin"
+cat > "$T/hbin/herdr" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "${HERDR_ARGV:?}"
+ws="${HERDR_WS:?}"
+case "$1 $2" in
+  "workspace list")
+    python3 - "$ws" <<'PY'
+import json, sys
+rows = [l.split(None, 1) for l in open(sys.argv[1]).read().splitlines() if l.strip()]
+print(json.dumps({"result": {"workspaces": [{"workspace_id": r[0], "label": r[1] if len(r) > 1 else ""} for r in rows]}}))
+PY
+    ;;
+  "workspace close")
+    [ -n "${HERDR_CLOSE_FAILS:-}" ] && exit 0
+    grep -v "^$3 " "$ws" > "$ws.new"; mv "$ws.new" "$ws" ;;
+  "workspace create")
+    echo "w9 created" >> "$ws"
+    printf '%s\n' '{"result":{"root_pane":{"pane_id":"w9:p1"}}}' ;;
+  *) exit 0 ;;
+esac
+STUB
+chmod +x "$T/hbin/herdr"
+herdr_restart() {
+  (cd "$WT" && PATH="$T/hbin:$T/bin:/usr/bin:/bin" HOME="$T/home" HERDR_ARGV="$T/hargv" HERDR_WS="$T/hws" \
+    AUTOCODER_MUX_SUBMIT_DELAY=0 bash "$SCRIPTS/restart-worker.sh" --worktree "$WT" --mux herdr --agent grok \
+    --session claude-repo --prompt '/fix 419') >"$T/restart.out" 2>&1
+}
+pane_of_worker() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["workers"][0]["herdrPane"])' "$REPO/.autocoder/swarm/claude-repo.json"; }
+write_manifest herdr running
+printf 'w1 some-other-label\n' > "$T/hws"; : > "$T/hargv"
+herdr_restart && ok "herdr restart succeeds" || bad "herdr restart succeeds — $(cat "$T/restart.out")"
+assert_contains "the manifest's pane is closed although its label differs" "workspace close w1" "$(cat "$T/hargv")"
+assert_not_contains "the old workspace is gone" "w1 " "$(cat "$T/hws")"
+[ "$(pane_of_worker)" = "w9:p1" ] && ok "the manifest records the new herdr pane" || bad "manifest pane is $(pane_of_worker)"
+write_manifest herdr running
+printf 'w1 wt1-repo\n' > "$T/hws"; : > "$T/hargv"
+if HERDR_CLOSE_FAILS=1 herdr_restart; then
+  bad "an old workspace that will not close fails the restart"
+else
+  assert_contains "an old workspace that will not close fails the restart" "still open after close" "$(cat "$T/restart.out")"
+fi
+assert_not_contains "no second agent beside the old one" "workspace create" "$(cat "$T/hargv")"
+[ "$(pane_of_worker)" = "w1:p1" ] && ok "a failed restart leaves the manifest pane alone" || bad "manifest pane is $(pane_of_worker)"
 
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"

@@ -43,6 +43,13 @@
 #   AGENTS_REPO_ROOT                    checkout that holds the launch scripts
 #   AUTOCODER_QUOTA_UNKNOWN_COOLDOWN_S  until-epoch when no reset time parses (21600)
 #   QUOTA_SWITCH_COOLDOWN               seconds before the same pane switches again (120)
+#   QUOTA_SWITCH_MAX_PER_HOUR           switches of one pane in an hour before the
+#                                       circuit breaker stops and notifies (3)
+#
+# Never twice for one limit (#590): a banner whose reset time has passed is
+# ignored; a pane still showing the banner it was already switched off is not
+# switched again; an issue gets one comment per limit, and only while it is
+# open and holds a working claim.
 #   QUOTA_FAILOVER_STATE_DIR            state directory (default under XDG_STATE_HOME)
 #   QUOTA_STATE_FILE                    exact state file (tests)
 #   QUOTA_NOW_EPOCH                     clock override (tests)
@@ -128,22 +135,79 @@ quota_notify() {
     --body "$body" --sound request >/dev/null 2>&1 || true
 }
 
+# quota_comment_issue <issue> <body> [once-id]
+# At most one comment per issue per limit (once-id names the limit), and only
+# on an issue that is open and holds a working claim: the comment says the
+# claim was left in place, which is false of anything else (#590).
 quota_comment_issue() {
-  local number="$1" body="$2"
+  local number="$1" body="$2" once="${3:-}"
   [ -n "$number" ] || return 0
+  if [ -n "$once" ] && [ "$(quota_state_get mark "comment-$number")" = "$once" ]; then
+    quota_log "SKIP comment issue=$number — already commented for this limit"
+    return 0
+  fi
   if [ "$DRY" = true ]; then
     quota_log "DRY-RUN would comment issue=$number $body"
     return 0
   fi
-  quota_log "COMMENT issue=$number $body"
-  [ "${QUOTA_FAILOVER_COMMENT:-1}" = "0" ] && return 0
-  [ -f "$QUOTA_REPO/.autocoder.json" ] || return 0
+  if [ "${QUOTA_FAILOVER_COMMENT:-1}" = "0" ] || [ ! -f "$QUOTA_REPO/.autocoder.json" ]; then
+    quota_log "COMMENT issue=$number $body"
+    [ -z "$once" ] || quota_state_set mark "comment-$number" "$once"
+    return 0
+  fi
   (
     cd "$QUOTA_REPO" || exit 0
     # shellcheck source=issue-fns.sh
     source "$SCRIPT_DIR/issue-fns.sh"
-    issue_comment "$number" --body "$body"
+    info=$(issue_get "$number" 2>/dev/null) || {
+      quota_log "SKIP comment issue=$number — could not read the issue"
+      exit 0
+    }
+    if ! printf '%s' "$info" | python3 -c '
+import json, sys
+i = json.load(sys.stdin)
+names = [(l.get("name") if isinstance(l, dict) else l) for l in i.get("labels") or []]
+sys.exit(0 if str(i.get("state") or "").upper() == "OPEN" and "working" in names else 1)
+' 2>/dev/null; then
+      quota_log "SKIP comment issue=$number — closed or holds no working claim"
+      exit 0
+    fi
+    quota_log "COMMENT issue=$number $body"
+    issue_comment "$number" --body "$body" \
+      && { [ -z "$once" ] || quota_state_set mark "comment-$number" "$once"; }
   ) || true
+}
+
+# Count a switch attempt for the breaker, made or failed (a restart that keeps
+# failing is a loop too).
+quota_note_attempt() {
+  [ "$DRY" = true ] && return 0
+  quota_state_set switch_log "$1" "$(quota_now)"
+}
+
+# Remember the banner a key was switched off, so the same pane showing it again
+# is not switched again.
+quota_note_banner() {
+  [ "$DRY" = true ] && return 0
+  quota_state_set mark "banner-$1" "$2"
+}
+
+# Exit 0 (skip the switch) once the breaker has tripped for this key. Says so
+# once an hour, in the log and as a notification, then stays quiet.
+quota_breaker_check() {
+  local role="$1" key="$2" last now
+  quota_breaker_tripped "$key" || return 1
+  now=$(quota_now)
+  last=$(quota_state_get mark "breaker-$key")
+  if [ -z "$last" ] || [ $(( now - last )) -ge 3600 ]; then
+    quota_log "BREAKER $role $key — ${QUOTA_SWITCH_MAX_PER_HOUR:-3} switches in the last hour; not switching it again for an hour"
+    [ "$DRY" = true ] || quota_state_set mark "breaker-$key" "$now"
+    quota_notify "Quota failover stopped for $role" \
+      "$key switched ${QUOTA_SWITCH_MAX_PER_HOUR:-3} times in an hour. Check its pane; the watchdog will not switch it again for an hour."
+  else
+    quota_log "SKIP $role $key — circuit breaker open"
+  fi
+  return 0
 }
 
 load_herdr_map() {
@@ -411,7 +475,7 @@ switch_manager() {
 }
 
 switch_worker() {
-  local from="$1" to="$2" mux="$3" wt="$4" issue="$5" reset_text="$6" manifest="${7:-}"
+  local from="$1" to="$2" mux="$3" wt="$4" issue="$5" reset_text="$6" manifest="${7:-}" once="${8:-}"
   quota_log "SWITCH worker worktree=$wt from=$from to=$to mux=$mux issue=${issue:-none}"
   # restart-worker finds a manifest by session name, which is its file name.
   plan_worker_switch "$wt" "$mux" "$to" "$issue" "${manifest:+$(basename "$manifest" .json)}" || return 1
@@ -420,7 +484,7 @@ switch_worker() {
   quota_state_set switched "$wt" "$(quota_now)"
   local body
   body="Quota failover: $from hit its usage limit${reset_text:+ ($reset_text)}. Switched this worktree to $to and left the branch, uncommitted changes, and the working claim in place."
-  quota_comment_issue "$issue" "$body"
+  quota_comment_issue "$issue" "$body" "$once"
   quota_notify "Quota failover: $from → $to" "$body"
 }
 
@@ -443,7 +507,7 @@ tick() {
     [ -n "$_exhausted" ] && QUOTA_SEEN_EXHAUSTED="$QUOTA_SEEN_EXHAUSTED $_exhausted"
   done < <(quota_exhausted_on_host)
   load_herdr_map
-  local row role mux target place base state manifest session name kind key status text best issue
+  local row role mux target place base state manifest session name kind key status text best issue sig cur
   while IFS=$'\t' read -r role mux target place base state manifest session name; do
     [ -n "${role:-}" ] || continue
     if [ "$role" = "worker" ] && [ "$state" = "paused" ]; then
@@ -467,11 +531,27 @@ tick() {
     [ -n "$text" ] || continue
     LAST_RESET=""
     if printf '%s\n' "$text" | quota_pane_exhausted "$kind"; then
+      # A dialog left on screen after its reset is not a new limit (#590).
+      if printf '%s\n' "$text" | quota_banner_stale "$kind"; then
+        [ "$QUIET" = true ] || quota_log "STALE $role $key — the $kind banner's reset time has passed; not a new limit"
+        continue
+      fi
       note_exhaustion "$kind" "$text"
       if quota_in_cooldown "$key"; then
         quota_log "SKIP $role $key — switched within the last ${QUOTA_SWITCH_COOLDOWN:-120}s"
         continue
       fi
+      # The same pane still showing the banner this key was already moved off:
+      # the old pane outlived the switch. Switching again would only repeat it.
+      # Keyed on the banner's reset text, which is the same every tick (the
+      # until epoch is not: unparsed banners get now+6h each time).
+      sig="$target|$kind|${LAST_RESET:-unparsed}"
+      cur=$(quota_state_get current "$key")
+      if [ -n "$cur" ] && [ "$cur" != "$kind" ] && [ "$(quota_state_get mark "banner-$key")" = "$sig" ]; then
+        quota_log "SKIP $role $key — already switched to $cur for this $kind banner (pane $target still shows it)"
+        continue
+      fi
+      quota_breaker_check "$role" "$key" && continue
       if ! best=$(quota_best_usable); then
         if ! quota_in_cooldown "nocandidate-$key"; then
           quota_log "NO-CANDIDATE $role $key from=$kind (no other installed, authenticated agent)"
@@ -482,11 +562,14 @@ tick() {
         continue
       fi
       acted=1
+      quota_note_attempt "$key"
       if [ "$role" = "manager" ]; then
-        switch_manager "$kind" "$best" "$mux" "$target" "$place" "$session" "$manifest" "$name" || true
+        switch_manager "$kind" "$best" "$mux" "$target" "$place" "$session" "$manifest" "$name" \
+          && quota_note_banner "$key" "$sig" || true
       else
         issue=$(quota_issue_of_worktree "$place")
-        switch_worker "$kind" "$best" "$mux" "$place" "$issue" "$LAST_RESET" "$manifest" || true
+        switch_worker "$kind" "$best" "$mux" "$place" "$issue" "$LAST_RESET" "$manifest" "$kind>$best@${LAST_RESET:-unparsed}" \
+          && quota_note_banner "$key" "$sig" || true
       fi
     elif quota_status_idle "$status"; then
       best=$(quota_best_usable || true)
@@ -495,13 +578,15 @@ tick() {
           quota_log "SKIP failback $role $key — switched within the last ${QUOTA_SWITCH_COOLDOWN:-120}s"
           continue
         fi
+        quota_breaker_check "$role" "$key" && continue
         acted=1
+        quota_note_attempt "$key"
         quota_log "FAILBACK $role $key from=$kind to=$best (preferred agent reset elapsed)"
         if [ "$role" = "manager" ]; then
           switch_manager "$kind" "$best" "$mux" "$target" "$place" "$session" "$manifest" "$name" || true
         else
           issue=$(quota_issue_of_worktree "$place")
-          switch_worker "$kind" "$best" "$mux" "$place" "$issue" "" "$manifest" || true
+          switch_worker "$kind" "$best" "$mux" "$place" "$issue" "" "$manifest" "failback>$best@$(quota_now)" || true
         fi
       fi
     fi
