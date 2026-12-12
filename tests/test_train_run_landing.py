@@ -111,6 +111,71 @@ def test_a_kept_open_issue_with_a_newer_unlanded_ready_rejoins_the_queue(fx):
     assert any(str(it["issue"]) == str(kept) for it in T.plan_queue(fx.rc().cfg))
 
 
+PARTIAL = "::autocoder::close-on-land=false::"
+
+
+def _ready(fx, issue, body):
+    sh(sys.executable, str(ISSUES_FILE), "comment", str(issue), "--body", body, cwd=fx.work)
+
+
+def test_a_partial_slice_lands_and_stays_open_out_of_the_queue(fx):
+    """#600: a newest READY carrying the partial-slice marker on a line of its own lands one slice: the landing
+    comment names the sha, the issue stays open with its ready, host and claim labels off and no park label, and
+    the planner does not queue it again. A member without the marker closes as before."""
+    part = fx.member(0, labels=("working", "host-a"))
+    plain = fx.member(1)
+    _ready(fx, part, f"READY on `feature/m0`\n{PARTIAL}")
+    cfg = json.loads((fx.work / ".autocoder.json").read_text())
+    (fx.work / ".autocoder.json").write_text(json.dumps({**cfg, "train": {**cfg.get("train", {}), "anyLabels": ["host-a", "host-b"]}}))
+    _ready(fx, plain, "READY on `feature/m1`")
+    sh(sys.executable, str(ISSUES_FILE), "update", str(plain), "--add-label", "host-b", cwd=fx.work)
+    code, _ = fx.run()
+    assert code == 0 and fx.on_master(0) and fx.on_master(1)
+    assert [fx.state_of(part), fx.state_of(plain)] == ["OPEN", "CLOSED"]
+    said = fx.comments(part)
+    assert "landed on `master` as `" in said and "marks this landing a partial slice" in said
+    assert said.count("landed on `master`") == 1
+    labels = _labels_of(fx, part)
+    assert not labels & {"ready-for-review", "working", "host-a", "awaiting-integration", "merging"}
+    assert all(str(it["issue"]) != str(part) for it in T.plan_queue(fx.rc().cfg))
+
+
+@pytest.mark.parametrize("bodies", [
+    # the marker on an older READY does not hold a later landing open
+    [f"READY on `feature/m0`\n{PARTIAL}", "READY on `feature/m0`"],
+    # a READY that quotes the marker in prose is not a partial slice
+    [f"READY on `feature/m0`; the last one carried {PARTIAL} but this one finishes it"],
+])
+def test_only_the_newest_ready_with_the_marker_alone_on_a_line_keeps_the_issue_open(fx, bodies):
+    issue = fx.member(0)
+    for b in bodies:
+        _ready(fx, issue, b)
+    code, _ = fx.run()
+    assert code == 0 and fx.on_master(0) and fx.state_of(issue) == "CLOSED"
+
+
+def test_the_partial_slice_check_is_switched_off_by_the_environment(fx, monkeypatch):
+    monkeypatch.setenv("AUTOCODER_TRAIN_PARTIAL_SLICE", "off")
+    issue = fx.member(0)
+    _ready(fx, issue, f"READY on `feature/m0`\n{PARTIAL}")
+    assert fx.rc().cfg.partial_slice is False
+    code, _ = fx.run()
+    assert code == 0 and fx.state_of(issue) == "CLOSED"
+
+
+def test_the_marker_is_read_in_any_namespace_and_only_from_a_worker_s_newest_ready(fx):
+    cfg = fx.rc().cfg
+    c = lambda *bodies: [{"body": b, "createdAt": None, "id": None} for b in bodies]   # noqa: E731
+    assert T.newest_ready_marks_partial(cfg, c("READY on `feature/m0`\n  ::athena::close-on-land=false::  "))
+    assert not T.newest_ready_marks_partial(cfg, c("READY on `feature/m0`\n::athena::close-on-land=true::"))
+    # the train's own comment after it is no READY, so the worker's newest READY still decides
+    assert T.newest_ready_marks_partial(cfg, c(f"READY on `feature/m0`\n{PARTIAL}", f"{cfg.swarm}: READY noted\n{PARTIAL[:-2]}"))
+    assert not T.newest_ready_marks_partial(cfg, c(f"Status: the slice is under review\n{PARTIAL}"))
+    # quoted under `> ` it is not on a line of its own (the file backend strips `> ` from its own comment lines, so
+    # this case is read here, not through it)
+    assert not T.newest_ready_marks_partial(cfg, c(f"READY on `feature/m0`\n> {PARTIAL}"))
+
+
 def test_keep_open_on_land_labels_default_to_none_and_must_be_a_list(fx, tmp_path):
     assert fx.rc().cfg.keep_open_labels == []
     cfg = json.loads((fx.work / ".autocoder.json").read_text())

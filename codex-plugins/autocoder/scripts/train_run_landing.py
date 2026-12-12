@@ -215,13 +215,23 @@ class Landing:
         note = (f" Kept open: {', '.join(f'`{lb}`' for lb in hold)}; close it when that half is done." if hold
                 else " Kept open: its labels could not be read to check `keepOpenOnLandLabels`; close it by hand if no second half is pending." if hold is None else "")
         hold = hold is None or bool(hold)
+        # A newest READY carrying the partial-slice marker (#600) lands one slice of a larger issue: the issue stays
+        # open, out of the queue and unclaimed, for the next slice; the final slice's READY omits the marker and closes it.
+        partial = False if hold else T.partial_slice(c, m["issue"])
+        if partial is None:
+            self.log(f"could not read #{m['issue']} for a partial-slice marker; closed on landing as before (reopen it by hand if its newest READY carried one)")
+        elif partial:
+            note = " Kept open: its newest READY marks this landing a partial slice (`::autocoder::close-on-land=false::`); the READY of the final slice omits the marker, and that landing closes it."
         self.say.say(m["issue"], f"landed on `{c.integration}` as `{landed[:10]}` in **{train}** (the tested tree is the published tree; landing proof: {proof}). Branch `{m['branch']}` @ `{m['tip'][:10]}` merged"
                      + (f"; origin/{m['branch']} kept at `{cur[:10]}` (moved after the plan, not in the train: re-bank it if it adds work)." if kept else " and deleted.")
-                     + note, close=not hold)
+                     + note, close=not (hold or partial))
         if hold:
             self._park_kept_open(m["issue"])
+        elif partial:
+            self._unlabel_partial(m["issue"])
         try:
-            T.reopen_if_newer_ready(c, m["issue"], m["branch"], landed, who=self.rc.swarm, kept_open=hold)   # the train's prefix, so the queue never reads it as a READY
+            T.reopen_if_newer_ready(c, m["issue"], m["branch"], landed, who=self.rc.swarm, kept_open=hold or bool(partial),
+                                    parked=hold)   # the train's prefix, so the queue never reads it as a READY
         except RuntimeError as e:
             self.log(f"could not check #{m['issue']} for a newer READY ({e}); reopen it by hand if its newest READY names another branch")
         # A dependency-bot tracking issue (train_depbot): its PR is closed naming the landed sha BEFORE the branch goes, so
@@ -231,6 +241,14 @@ class Landing:
             D.close_landed_pr(c, self.depbot, m["issue"], landed, m["branch"], train=train, log=self.log)
         if cur and not kept:
             T.git(c.repo, "push", "-q", c.remote, "--delete", m["branch"], f"--force-with-lease=refs/heads/{m['branch']}:{cur}")
+
+    def _unlabel_partial(self, issue):
+        """A partial slice landed (#600): the issue stays open but leaves the queue and the claim, so the next slice is
+        claimed and READY'd afresh. Ready, `anyLabels` (host or team), claim and merge labels come off; no park label goes
+        on. A refused label write is logged, never fatal."""
+        for lb in dict.fromkeys([*self.cfg.ready_labels, *self.cfg.any_labels, "working", "merging"]):
+            if T.tracker(self.cfg, "issue_update", str(issue), "--remove-label", lb, check=False).returncode != 0:
+                self.log(f"could not take `{lb}` off partial-slice #{issue}; remove it by hand")
 
     def _park_kept_open(self, issue):
         """Landed but kept open (#532): out of the queue (no ready labels, no claim label) and parked under

@@ -146,6 +146,9 @@ class Config:
     # closed, because a second half (an environment apply, an approval) happens after the landing. Empty = always close.
     keep_open_labels: list = field(default_factory=list)
     keep_ready: dict = field(default_factory=dict)   # `keepReady` (#583, train_keep.py): off unless {"on": True, ...}
+    # A newest READY carrying the partial-slice marker (#600, PARTIAL_SLICE_RE) lands without closing its issue.
+    # AUTOCODER_TRAIN_PARTIAL_SLICE=0 (or off, false, no) turns the check off: every landing closes as before.
+    partial_slice: bool = True
 
     @property
     def ref(self):
@@ -312,6 +315,39 @@ def kept_open_by(cfg: Config, issue):
     return [lb for lb in cfg.keep_open_labels if lb in names]
 
 
+# The partial-slice marker (#600): a line of its own in a READY, `::autocoder::close-on-land=false::`. Any
+# `::<name>::` namespace is read the same, so a project that already writes its own spelling
+# (`::athena::close-on-land=false::`) keeps working. Only a line that is the marker alone counts: a READY that
+# quotes it in prose, or under `> `, is not a partial slice.
+PARTIAL_SLICE_RE = re.compile(r"^[ \t]*::[A-Za-z0-9_.-]+::close-on-land=false::[ \t]*$", re.M)
+
+
+def newest_ready_marks_partial(cfg: Config, comments: list) -> bool:
+    """True when the issue's newest READY (is_ready; a coordinator's note under `notePattern` is not one) carries
+    the partial-slice marker on a line of its own. Only the newest READY is read: a marker on an older READY
+    does not hold a later landing open."""
+    note_re = re.compile(cfg.note_pattern) if cfg.note_pattern else None
+    newest = next((c for c in reversed(comments)
+                   if is_ready(cfg, c["body"]) and not (note_re and note_re.search(c["body"]))), None)
+    return bool(newest and PARTIAL_SLICE_RE.search(newest["body"]))
+
+
+def partial_slice(cfg: Config, issue):
+    """Whether <issue>'s newest READY marks the landing a partial slice (#600): the close-out then leaves the issue
+    open. False when `AUTOCODER_TRAIN_PARTIAL_SLICE` turns the check off (no tracker read); None when the issue
+    cannot be read, so the caller can say it closed on the old rule."""
+    if not cfg.partial_slice:
+        return False
+    r = tracker(cfg, "issue_get", str(issue), check=False)
+    try:
+        data = json.loads(r.stdout) if r.returncode == 0 else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        return None
+    return newest_ready_marks_partial(cfg, ready_comments(data))
+
+
 def load_config(repo, config_file=None, env=None) -> Config:
     """`.autocoder.json` of the main worktree, key `train`; environment overrides win.
 
@@ -386,6 +422,7 @@ def load_config(repo, config_file=None, env=None) -> Config:
         lockfile_checks=_lockfile_checks(raw.get("lockfileChecks"), path),
         keep_open_labels=_keep_open_labels(top.get("keepOpenOnLandLabels") if isinstance(top, dict) else None, path),
         keep_ready=keep_parse(raw.get("keepReady"), path),
+        partial_slice=(env.get("AUTOCODER_TRAIN_PARTIAL_SLICE") or "").strip().lower() not in ("0", "off", "false", "no"),
     )
     if cfg.size < 1:
         raise SystemExit(f"merge-train: train size must be a positive integer, got {cfg.size}")
@@ -3017,15 +3054,16 @@ def newer_ready(cfg: Config, issue, member_branch, landed, launched=None):
     return {"branch": branch, "tip": tip, "createdAt": picked["createdAt"] or ""}
 
 
-def reopen_if_newer_ready(cfg: Config, issue, member_branch, landed, launched=None, who="merge-train", kept_open=False):
+def reopen_if_newer_ready(cfg: Config, issue, member_branch, landed, launched=None, who="merge-train", kept_open=False, parked=None):
     """Mechanically reopen <issue> (state open, ready labels back) when newer_ready() finds one; True when reopened.
-    A kept-open issue (#532) is still open: only its ready labels come back, so the unlanded READY is queued."""
+    A kept-open issue (#532, or a partial slice, #600) is still open: only its ready labels come back, so the unlanded
+    READY is queued. `parked` (default: kept_open) says it was parked under awaiting-integration, which comes off."""
     n = newer_ready(cfg, issue, member_branch, landed, launched)
     if not n:
         return False
     if not kept_open:
         tracker(cfg, "issue_update", str(issue), "--status", "open")
-    else:
+    elif parked is None or parked:
         tracker(cfg, "issue_update", str(issue), "--remove-label", "awaiting-integration")   # parked issues are not listed
     for lb in cfg.ready_labels:
         tracker(cfg, "issue_update", str(issue), "--add-label", lb)
