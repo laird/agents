@@ -2054,7 +2054,13 @@ def waiting_detail(cfg: Config, items, sleep=time.sleep):
             line = line.strip()
             m = WAITS_LINE.match(line)
             if m:
-                out[int(m.group(1))] = [int(n) for n in re.findall(r"#(\d+)", m.group(2))]
+                n = int(m.group(1))
+                out[n] = [int(d) for d in re.findall(r"#(\d+)", m.group(2))]
+                # A hold that names no number (an issue a kept blocked-by scan does not list, #601): the issue's own
+                # blockers are unknown, so it waits on its own unreadable record and is read again, never planned as free.
+                if not out[n]:
+                    out[n] = [n]
+                    unreadable.add(n)
             m = UNREADABLE_DEP_LINE.match(line)
             if m:
                 unreadable.add(int(m.group(1)))

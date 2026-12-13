@@ -2558,6 +2558,45 @@ def test_a_dependency_that_stays_unreadable_is_held_as_unreadable_not_open(fx, m
                            f"can be read again; a `first {a}` override admits it now")
 
 
+# ── #601: an issue a kept blocked-by scan does not list waits on its own unreadable record ──────────────
+def _kept_scan_filter(real, a, times):
+    """A tracker whose dependency filter, <times> times, served a kept blocked-by scan that does not list <a>
+    (filed since it was taken), then answers for real."""
+    seen = []
+
+    def fake(cfg, *args, **kw):
+        if args[0] == "_ideps_filter" and len(seen) < times:
+            seen.append(1)
+            return subprocess.CompletedProcess(args, 0, "", f"⏳ #{a} waits on GitHub blocked-by (not in the kept scan)\n")
+        return real(cfg, *args, **kw)
+    return fake, seen
+
+
+def test_an_issue_missing_from_a_kept_blocked_by_scan_is_held_not_planned(fx, monkeypatch):
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.issue("filed after the kept scan")
+    fx.comment(a, "READY on `feature/a`")
+    fake, seen = _kept_scan_filter(T.tracker, a, times=99)
+    monkeypatch.setattr(T, "tracker", fake)
+    monkeypatch.setattr(T, "TRACKER_RETRY_PAUSES", (0, 0, 0))
+    row = fx.queue()[a]
+    assert len(seen) == 4   # read again after each pause, as an unreadable dependency is
+    assert row["state"] == "dep-held"
+    assert row["note"] == (f"depends on #{a} (state unreadable: the tracker read failed): not planned until the tracker "
+                           f"can be read again; a `first {a}` override admits it now")
+
+
+def test_an_issue_missing_from_a_kept_scan_is_planned_once_a_fresh_scan_reads(fx, monkeypatch):
+    fx.branch("feature/a", {"a.txt": "a\n"})
+    a = fx.issue("filed after the kept scan")
+    fx.comment(a, "READY on `feature/a`")
+    fake, seen = _kept_scan_filter(T.tracker, a, times=1)
+    monkeypatch.setattr(T, "tracker", fake)
+    monkeypatch.setattr(T, "TRACKER_RETRY_PAUSES", (0, 0, 0))
+    row = fx.queue()[a]
+    assert len(seen) == 1 and row["state"] == "queue" and row["deps"] == []
+
+
 def test_dep_held_note_names_open_and_unreadable_dependencies_apart():
     assert T.dep_held_note([4, 5], set(), 9) == "depends on #4, #5 (open): not planned until they close; a `first 9` override admits it now"
     assert T.dep_held_note([4, 5], {5}, 9) == ("depends on #4 (open); #5 (state unreadable: the tracker read failed): not planned until "
