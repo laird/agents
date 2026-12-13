@@ -478,6 +478,7 @@ def git(repo, *args, check=False, input=None, env=None):
 # "https://api.github.com/graphql": <cause>`: a dial that timed out, a TLS handshake that did not finish, a
 # connection the edge reset, a bare `EOF` when the edge closed the stream), the resolver's and the gateway's.
 # A read that dies this way is retried and never read as an empty answer.
+# issue-deps.sh's _IDEPS_TRANSPORT_RE matches the same forms for the blocked-by scan (#601): keep the two in step.
 TRACKER_TRANSPORT_ERROR = re.compile(
     r"i/o timeout|connection reset|connection refused|TLS handshake timeout|unexpected EOF|no such host|"
     r"network is unreachable|context deadline exceeded|HTTP (502|503|504)\b|Bad Gateway|Service Unavailable|Gateway Timeout|"

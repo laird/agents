@@ -199,6 +199,77 @@ NATIVE=$(bash -c "gh() { echo '{\"data\":{\"repository\":{\"issues\":{\"nodes\":
   source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_repo() { echo acme/shop; }; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
 check "a page with errors beside its data fails the scan" "$NATIVE" "rc=1"
 
+# #601: the scan reads one page at a time and retries a page that died in transport, without
+# starting again from page one. The stub serves two pages; $TMP/scan/fail-page-<n> holds how
+# many more times page <n> dies in transport (or, with "stall", is cut off with no output).
+mkdir -p "$TMP/scanrepo" "$TMP/scan" && git -C "$TMP/scanrepo" init -q && git -C "$TMP/scanrepo" remote add origin https://github.com/acme/shop.git
+cat > "$TMP/scan-gh.sh" <<SCANGH
+gh() {
+  local cursor="" a page
+  for a in "\$@"; do case "\$a" in endCursor=*) cursor="\${a#endCursor=}" ;; esac; done
+  page=1; [ "\$cursor" = c1 ] && page=2
+  echo "\$page" >> "$TMP/scan/calls"
+  if [ -f "$TMP/scan/fail-page-\$page" ]; then
+    local left; left=\$(cat "$TMP/scan/fail-page-\$page")
+    if [ "\$left" -gt 0 ]; then
+      echo \$((left - 1)) > "$TMP/scan/fail-page-\$page"
+      [ -f "$TMP/scan/stall" ] && return 124
+      [ -f "$TMP/scan/ratelimit" ] && { echo '{"errors":[{"message":"API rate limit exceeded"}]}'; return 1; }
+      echo 'Post "https://api.github.com/graphql": dial tcp 140.82.112.6:443: i/o timeout' >&2; return 1
+    fi
+  fi
+  if [ "\$page" = 1 ]; then
+    echo '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[{"number":5,"blockedBy":{"nodes":[{"number":3,"state":"OPEN"}]}}]}}}}'
+  else
+    echo '{"data":{"repository":{"issues":{"pageInfo":{"hasNextPage":false,"endCursor":"c2"},"nodes":[{"number":6,"blockedBy":{"nodes":[{"number":4,"state":"OPEN"}]}}]}}}}'
+  fi
+}
+SCANGH
+scan() {  # scan [env...] — run the scan in the scan repo; stdout+rc, stderr to $TMP/scan/err
+  (cd "$TMP/scanrepo" && env AUTOCODER_DEPS_RETRY_PAUSES="0 0 0" AUTOCODER_DEPS_SCAN_CACHE_DIR="$TMP/scan/cache" "$@" \
+    bash -c "source '$TMP/scan-gh.sh'; source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_repo() { echo acme/shop; }; _ideps_gh_blockers; echo rc=\$?") 2>"$TMP/scan/err"
+}
+scan_reset() { rm -f "$TMP/scan/calls" "$TMP/scan/fail-page-"* "$TMP/scan/stall" "$TMP/scan/ratelimit"; }
+scan_reset; rm -rf "$TMP/scan/cache"
+check "a two-page scan reads both pages" "$(scan)" '{"5":[3],"6":[4]}
+rc=0'
+scan_reset; echo 2 > "$TMP/scan/fail-page-2"
+check "a page that dies in transport twice is retried (#601)" "$(scan)" '{"5":[3],"6":[4]}
+rc=0'
+check "the retry asks again for the page that died, not page one (#601)" "$(tr '\n' ' ' < "$TMP/scan/calls")" "1 2 2 2 "
+grep -q "page 2 died in transport (attempt 1 of 4).*i/o timeout" "$TMP/scan/err" && ok "the retry names the page and the cause" || bad "stderr: $(cat "$TMP/scan/err")"
+grep -q "read 2 page(s); page 2 took 3 attempts (#601)" "$TMP/scan/err" && ok "a scan that needed retries says how many pages and which" || bad "stderr: $(cat "$TMP/scan/err")"
+scan_reset; echo 2 > "$TMP/scan/fail-page-1"; touch "$TMP/scan/stall"
+check "a page cut off with no output (exit 124) is retried like a transport error" "$(scan)" '{"5":[3],"6":[4]}
+rc=0'
+# A page that keeps dying: with no kept scan the scan fails closed (#462) and says which page died.
+scan_reset; rm -rf "$TMP/scan/cache"; echo 9 > "$TMP/scan/fail-page-2"
+check "a page that keeps dying in transport fails the scan with no kept scan (#462)" "$(scan)" "rc=1"
+check "it gave up after four attempts" "$(tr '\n' ' ' < "$TMP/scan/calls")" "1 2 2 2 2 "
+grep -q "page 2 died in transport after 4 attempts (Post .*i/o timeout), and no scan from the last 300s" "$TMP/scan/err" && ok "the failure names the dead page and its cause" || bad "stderr: $(cat "$TMP/scan/err")"
+# A good scan is kept; a later scan that dies in transport within the window uses it.
+scan_reset; scan >/dev/null; echo 9 > "$TMP/scan/fail-page-2"
+check "a scan that dies in transport uses a scan kept minutes ago (#601)" "$(scan)" '{"5":[3],"6":[4]}
+rc=0'
+grep -q "page 2 died in transport after 4 attempts.*; using the scan from [0-9]*s ago (kept up to 300s)" "$TMP/scan/err" && ok "it says it used the kept scan and how old it is" || bad "stderr: $(cat "$TMP/scan/err")"
+# ...but not one older than the window: a blocker read long ago is not trusted.
+scan_reset; echo 9 > "$TMP/scan/fail-page-2"
+f=$(ls "$TMP/scan/cache"/*.json); sed -i "1s/.*/$(( $(date +%s) - 301 ))/" "$f"
+check "a kept scan older than the window is not used" "$(scan)" "rc=1"
+# ...and never for a failure that is not a transport error (a rate limit is the tracker's answer).
+scan_reset; scan >/dev/null; rm -f "$TMP/scan/calls"; echo 9 > "$TMP/scan/fail-page-2"; touch "$TMP/scan/ratelimit"
+check "a rate-limited scan fails closed even with a fresh kept scan (#462)" "$(scan)" "rc=1"
+check "a rate limit is not retried" "$(tr '\n' ' ' < "$TMP/scan/calls")" "1 2 "
+# AUTOCODER_DEPS_SCAN_CACHE_SECS=0 turns the kept scan off.
+scan_reset; scan >/dev/null; echo 9 > "$TMP/scan/fail-page-2"
+check "a zero window keeps no fallback" "$(scan AUTOCODER_DEPS_SCAN_CACHE_SECS=0)" "rc=1"
+# gh repo view dying in transport uses the kept scan too.
+scan_reset; scan >/dev/null
+OUT=$(cd "$TMP/scanrepo" && AUTOCODER_DEPS_SCAN_CACHE_DIR="$TMP/scan/cache" bash -c "gh() { echo 'Post \"https://api.github.com/graphql\": dial tcp 140.82.112.6:443: i/o timeout' >&2; return 1; }
+  source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
+check "gh repo view dying in transport falls back to the kept scan" "$OUT" '{"5":[3],"6":[4]}
+rc=0'
+
 # #380: a dependency the tracker could not READ (a rate limit, an outage) is unmet and said so; a clean
 # "no such issue" (#16's typo above) still counts as met. The stub backend proxies every call to the real
 # file backend except `get 998`, which fails the way a rate-limited tracker does.

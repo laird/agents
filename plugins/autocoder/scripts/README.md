@@ -174,6 +174,11 @@ scaling, and `issue_any_claimable` (which the idle sentinel relies on).
   `issue_unmet_dependencies <n>` prints what one issue waits on; `/fix <n>`
   refuses an issue that still waits, before claiming it.
 - `AUTOCODER_IGNORE_DEPENDENCIES=1` turns the filter off.
+- GitHub's blocked-by scan reads one page at a time and retries a page that died in
+  transport after 2, 8 and 30 s (`AUTOCODER_DEPS_RETRY_PAUSES`), the pauses `tracker()`
+  uses (#601). The last good scan is kept for `AUTOCODER_DEPS_SCAN_CACHE_SECS` (default
+  300; 0 turns it off) and is used only when a fresh scan dies in transport; any other
+  failure still fails the listing (#462).
 
 ### Cross-worktree discipline
 

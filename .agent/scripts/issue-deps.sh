@@ -81,6 +81,61 @@ _ideps_parents() {
                            | { key: (.number | tostring), value: $p } ] | from_entries'
 }
 
+# The blocked-by scan dies in transport the way any tracker call does (#601): a dial that timed
+# out at one of the API edge's addresses, a reset, a gateway 5xx. These are the forms
+# TRACKER_TRANSPORT_ERROR in train_lib.py retries; keep the two lists in step.
+_IDEPS_TRANSPORT_RE='i/o timeout|connection reset|connection refused|TLS handshake timeout|unexpected EOF|no such host|network is unreachable|context deadline exceeded|HTTP (502|503|504)([^0-9]|$)|Bad Gateway|Service Unavailable|Gateway Timeout|(Post|Get|Put|Patch|Delete) "https?://[^"]*": |(dial|read|write) tcp|error connecting to|(^|[[:space:]:])EOF[[:space:]]*$'
+
+# _ideps_is_transport <stderr> — true when the text names a transport failure. grep -c reads
+# all its input, so a caller under pipefail never sees printf's SIGPIPE as "no match".
+_ideps_is_transport() {
+  [ -n "$1" ] && printf '%s\n' "$1" | grep -ciE "$_IDEPS_TRANSPORT_RE" >/dev/null
+}
+
+# The last good scan, kept for a bounded window (#601) so one bad minute at the API edge does
+# not void every listing. It is read ONLY when a fresh scan died in transport, and only while
+# it is younger than AUTOCODER_DEPS_SCAN_CACHE_SECS (default 300; 0 turns it off): a blocker
+# read minutes ago is still a known blocker, so #462's "never read as none" holds. It is keyed
+# by origin's URL, which needs no API call to know.
+_ideps_scan_cache_file() {
+  local url key
+  url=$(git remote get-url origin 2>/dev/null) || return 1
+  key=$(printf '%s' "$url" | cksum | cut -d' ' -f1)
+  printf '%s/%s.json\n' "${AUTOCODER_DEPS_SCAN_CACHE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/blocked-by}" "$key"
+}
+
+# _ideps_scan_remember <json> — keep a good scan: its time on line 1, the scan on line 2.
+_ideps_scan_remember() {
+  local f tmp
+  [ "${AUTOCODER_DEPS_SCAN_CACHE_SECS:-300}" -gt 0 ] 2>/dev/null || return 0
+  f=$(_ideps_scan_cache_file) || return 0
+  mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
+  tmp=$(mktemp "$f.XXXXXX" 2>/dev/null) || return 0
+  if printf '%s\n%s\n' "$(date +%s)" "$1" > "$tmp"; then mv -f "$tmp" "$f" 2>/dev/null || rm -f "$tmp"
+  else rm -f "$tmp"; fi
+  return 0
+}
+
+# _ideps_scan_fallback <why> — a fresh scan died in transport: print the kept scan if it
+# is young enough and say so, else fail as #462 does.
+_ideps_scan_fallback() {
+  local window f at scan age
+  window="${AUTOCODER_DEPS_SCAN_CACHE_SECS:-300}"
+  if [ "$window" -gt 0 ] 2>/dev/null && f=$(_ideps_scan_cache_file) && [ -f "$f" ]; then
+    at=$(sed -n 1p "$f"); scan=$(sed -n 2p "$f")
+    if [ -n "$at" ] && [ "$at" -eq "$at" ] 2>/dev/null; then
+      age=$(( $(date +%s) - at ))
+      if [ "$age" -ge 0 ] && [ "$age" -le "$window" ] && printf '%s' "$scan" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        echo "⏳ GitHub blocked-by scan: $1; using the scan from ${age}s ago (kept up to ${window}s) (#601)" >&2
+        printf '%s\n' "$scan"
+        return 0
+      fi
+    fi
+  fi
+  echo "⏳ GitHub's blocked-by relationships could not be read: $1, and no scan from the last ${window}s to fall back on (#462, #601)" >&2
+  return 1
+}
+
 # Native GitHub blockers that are still open: {"<number>": [blocker, ...]}.
 # {} when there is nothing to ask (no origin, no gh) or the server has no issue
 # dependencies (its schema has no `blockedBy`). A scan that was made and failed
@@ -109,11 +164,18 @@ _ideps_gh_blockers() {
     if printf '%s' "$why" | grep -qiE 'known GitHub host|no git remotes|not a git repository'; then
       echo '{}'; return 0
     fi
+    if _ideps_is_transport "$why"; then
+      _ideps_scan_fallback "gh repo view died in transport ($(printf '%s' "$why" | head -n 1 | cut -c1-160))"
+      return
+    fi
     echo "⏳ GitHub's blocked-by relationships could not be read (gh repo view failed: a rate limit, an outage, or no auth) (#462)" >&2
     return 1
   fi
-  # gh prints the error body on stdout and exits 1: read the output whatever the exit.
-  out=$(gh api graphql --paginate -f owner="${repo%%/*}" -f name="${repo#*/}" -f query='
+  # One page at a time on an explicit cursor (#601), not `gh api --paginate`: a page that dies in
+  # transport is retried alone, so a nine-page scan does not restart from page one, and a page
+  # that keeps dying is named. gh prints a GraphQL error body on stdout and exits 1, and a
+  # transport error on stderr: read both whatever the exit.
+  local query='
     query($owner: String!, $name: String!, $endCursor: String) {
       repository(owner: $owner, name: $name) {
         issues(states: OPEN, first: 100, after: $endCursor) {
@@ -121,23 +183,69 @@ _ideps_gh_blockers() {
           nodes { number blockedBy(first: 50) { nodes { number state } } }
         }
       }
-    }' 2>/dev/null) || true
-  # A server without issue dependencies rejects the field itself: nothing to read there.
-  if printf '%s' "$out" | jq -s -e 'any(.[]; any((.errors // [])[]; (.message // "") | test("blockedBy"; "i") and test("doesn.t exist|undefined|not exist"; "i")))' >/dev/null 2>&1; then
-    echo '{}'; return 0
-  fi
-  # Every page must carry its node list and no errors; one that does not is a failed scan
-  # (a field-level error nulls that node's blockedBy, which would read as unblocked).
-  printf '%s' "$out" \
-    | jq -s -c -e '. as $pages
-                   | if length > 0 and all(.[]; (.data.repository.issues.nodes | type) == "array" and ((.errors // []) | length == 0))
-                     then [ $pages[].data.repository.issues.nodes[]
-                                 | { key: (.number | tostring),
-                                     value: [ (.blockedBy.nodes // [])[] | select(.state == "OPEN") | .number ] } ]
-                               | from_entries
-                     else error("no data") end' 2>/dev/null && return 0
-  echo "⏳ GitHub's blocked-by relationships could not be read (a rate limit, an outage, or a failed request) (#462)" >&2
-  return 1
+    }'
+  local pauses=() errf cursor="" page=0 attempt rc err pages="" next retried="" cause=""
+  read -r -a pauses <<<"${AUTOCODER_DEPS_RETRY_PAUSES-2 8 30}"
+  errf=$(mktemp "${TMPDIR:-/tmp}/autocoder-deps-scan.XXXXXX") || return 1
+  while :; do
+    page=$((page + 1)); attempt=0
+    while :; do
+      attempt=$((attempt + 1))
+      if [ -n "$cursor" ]; then
+        out=$(gh api graphql -f owner="${repo%%/*}" -f name="${repo#*/}" -f query="$query" -f endCursor="$cursor" 2>"$errf")
+      else
+        out=$(gh api graphql -f owner="${repo%%/*}" -f name="${repo#*/}" -f query="$query" 2>"$errf")
+      fi
+      rc=$?; err=$(cat "$errf" 2>/dev/null)
+      # A server without issue dependencies rejects the field itself: nothing to read there.
+      if printf '%s' "$out" | jq -s -e 'any(.[]; any((.errors // [])[]; (.message // "") | test("blockedBy"; "i") and test("doesn.t exist|undefined|not exist"; "i")))' >/dev/null 2>&1; then
+        rm -f "$errf"; echo '{}'; return 0
+      fi
+      # A page must carry its node list and no errors (a field-level error nulls that node's
+      # blockedBy, which would read as unblocked).
+      if printf '%s' "$out" | jq -e '(.data.repository.issues.nodes | type) == "array" and ((.errors // []) | length == 0)' >/dev/null 2>&1; then
+        pages="$pages$out"$'\n'
+        [ "$attempt" -gt 1 ] && retried="$retried page $page took $attempt attempts;"
+        break
+      fi
+      # Died in transport: a client-side error naming the connection, or a call a timeout(1)
+      # wrapper cut off with nothing said. Retried after each pause; anything else fails at once.
+      if [ "$rc" -ne 0 ] && { _ideps_is_transport "$err" || { case "$rc" in 124|137) [ -z "$err$out" ] ;; *) false ;; esac; }; }; then
+        cause=$(printf '%s' "${err:-exit $rc, no output (the call was cut off)}" | head -n 1 | cut -c1-160)
+        if [ "$attempt" -le "${#pauses[@]}" ]; then
+          echo "⏳ GitHub blocked-by scan: page $page died in transport (attempt $attempt of $(( ${#pauses[@]} + 1 ))): $cause; retrying in ${pauses[$((attempt - 1))]}s (#601)" >&2
+          sleep "${pauses[$((attempt - 1))]}"
+          continue
+        fi
+        rm -f "$errf"
+        _ideps_scan_fallback "page $page died in transport after $attempt attempts ($cause)"
+        return
+      fi
+      rm -f "$errf"
+      echo "⏳ GitHub's blocked-by relationships could not be read: page $page failed (a rate limit, an outage, or a failed request) (#462)" >&2
+      return 1
+    done
+    next=$(printf '%s' "$out" | jq -r 'if .data.repository.issues.pageInfo.hasNextPage == true then (.data.repository.issues.pageInfo.endCursor // "") else "-" end' 2>/dev/null)
+    [ "$next" = "-" ] && break
+    if [ -z "$next" ] || [ "$next" = "$cursor" ]; then
+      rm -f "$errf"
+      echo "⏳ GitHub's blocked-by relationships could not be read: page $page says more follow but gives no new cursor (#462)" >&2
+      return 1
+    fi
+    cursor="$next"
+  done
+  rm -f "$errf"
+  local result
+  result=$(printf '%s' "$pages" \
+    | jq -s -c '[ .[].data.repository.issues.nodes[]
+                  | { key: (.number | tostring),
+                      value: [ (.blockedBy.nodes // [])[] | select(.state == "OPEN") | .number ] } ]
+                | from_entries' 2>/dev/null) && [ -n "$result" ] || {
+    echo "⏳ GitHub's blocked-by relationships could not be read (a rate limit, an outage, or a failed request) (#462)" >&2
+    return 1; }
+  [ -n "$retried" ] && echo "⏳ GitHub blocked-by scan read $page page(s);${retried%;} (#601)" >&2
+  _ideps_scan_remember "$result"
+  printf '%s\n' "$result"
 }
 
 # _ideps_origin_is_local — true when origin's URL names a path on this machine: a file://
