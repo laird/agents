@@ -2582,8 +2582,8 @@ def test_an_issue_missing_from_a_kept_blocked_by_scan_is_held_not_planned(fx, mo
     row = fx.queue()[a]
     assert len(seen) == 4   # read again after each pause, as an unreadable dependency is
     assert row["state"] == "dep-held"
-    assert row["note"] == (f"depends on #{a} (state unreadable: the tracker read failed): not planned until the tracker "
-                           f"can be read again; a `first {a}` override admits it now")
+    assert row["note"] == (f"its GitHub blocked-by links could not be read (not in the kept scan): not planned until the "
+                           f"tracker can be read again; a `first {a}` override admits it now")
 
 
 def test_an_issue_missing_from_a_kept_scan_is_planned_once_a_fresh_scan_reads(fx, monkeypatch):

@@ -2078,6 +2078,9 @@ def dep_held_note(deps, unreadable, issue) -> str:
     (#544), so an owner waits out a tracker fault instead of looking for a dependency that is in fact closed."""
     known = [d for d in deps if d not in unreadable]
     lost = [d for d in deps if d in unreadable]
+    if deps == [int(issue)] and lost:   # its own blockers are unknown (#601), never "depends on itself"
+        return (f"its GitHub blocked-by links could not be read (not in the kept scan): not planned until the tracker "
+                f"can be read again; a `first {issue}` override admits it now")
     if not lost:
         return DEP_HELD_NOTE.format(deps=", ".join(f"#{d}" for d in known), close="it closes" if len(known) == 1 else "they close",
                                     issue=issue)
