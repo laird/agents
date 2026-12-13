@@ -94,9 +94,11 @@ _ideps_is_transport() {
 
 # The last good scan, kept for a bounded window (#601) so one bad minute at the API edge does
 # not void every listing. It is read ONLY when a fresh scan died in transport, and only while
-# it is younger than AUTOCODER_DEPS_SCAN_CACHE_SECS (default 300; 0 turns it off): a blocker
-# read minutes ago is still a known blocker, so #462's "never read as none" holds. It is keyed
-# by origin's URL, which needs no API call to know.
+# it is younger than AUTOCODER_DEPS_SCAN_CACHE_SECS (default 300; 0 turns it off). A kept scan
+# carries "__kept": true, and an issue it does not list (filed since) is held back as unreadable,
+# never read as unblocked (#462). What it cannot see is a blocked-by link added to a listed issue
+# inside the window: that staleness is bounded by the window. It is keyed by origin's URL, which
+# needs no API call to know.
 _ideps_scan_cache_file() {
   local url key
   url=$(git remote get-url origin 2>/dev/null) || return 1
@@ -127,7 +129,7 @@ _ideps_scan_fallback() {
       age=$(( $(date +%s) - at ))
       if [ "$age" -ge 0 ] && [ "$age" -le "$window" ] && printf '%s' "$scan" | jq -e 'type == "object"' >/dev/null 2>&1; then
         echo "⏳ GitHub blocked-by scan: $1; using the scan from ${age}s ago (kept up to ${window}s) (#601)" >&2
-        printf '%s\n' "$scan"
+        printf '%s' "$scan" | jq -c '. + {"__kept": true}'
         return 0
       fi
     fi
@@ -186,7 +188,8 @@ _ideps_gh_blockers() {
     }'
   local pauses=() errf cursor="" page=0 attempt rc err pages="" next retried="" cause=""
   read -r -a pauses <<<"${AUTOCODER_DEPS_RETRY_PAUSES-2 8 30}"
-  errf=$(mktemp "${TMPDIR:-/tmp}/autocoder-deps-scan.XXXXXX") || return 1
+  errf=$(mktemp "${TMPDIR:-/tmp}/autocoder-deps-scan.XXXXXX") || {
+    echo "⏳ GitHub's blocked-by relationships could not be read: no temporary file (#462)" >&2; return 1; }
   while :; do
     page=$((page + 1)); attempt=0
     while :; do
@@ -476,11 +479,12 @@ _ideps_filter() {
                                         --argjson unmet "$unmet" --argjson parents "$parents" '
     [ .[] | (.number | tostring) as $k | (.number | tonumber? // .) as $self
       | { issue: .,
-          waiting: ( ((($deps[$k] // []) | map(select(IN($unmet[])))) + ($native[$k] // []))
+          waiting: ( ((($deps[$k] // []) | map(select(IN($unmet[])))) + ($native[$k] // [])
+                      + (if $native.__kept == true and $native[$k] == null then ["GitHub blocked-by (not in the kept scan)"] else [] end))
                      | map(select(. != $self and . != $parents[$k] and $parents[tostring] != $self))
                      | unique ) } ]
     | { ready: [ .[] | select(.waiting | length == 0) | .issue ],
-        waiting: [ .[] | select(.waiting | length > 0) | "⏳ #\(.issue.number) waits on \(.waiting | map("#\(.)") | join(", "))" ],
+        waiting: [ .[] | select(.waiting | length > 0) | "⏳ #\(.issue.number) waits on \(.waiting | map(if type == "number" then "#\(.)" else . end) | join(", "))" ],
         graph: ( [ .[] | (.issue.number | tostring) ] as $open
                  | [ .[] | select(.waiting | length > 0)
                      | { key: (.issue.number | tostring),
@@ -524,6 +528,9 @@ issue_unmet_dependencies() {
       if ! blockers=$(_ideps_gh_blockers); then
         waiting+=("GitHub blocked-by (unreadable)")
         blockers='{}'
+      fi
+      if printf '%s' "$blockers" | jq -e --arg k "$n" '.__kept == true and .[$k] == null' >/dev/null 2>&1; then
+        waiting+=("GitHub blocked-by (not in the kept scan)")
       fi
       native=$(printf '%s' "$blockers" | jq -r --arg k "$n" '.[$k] // [] | .[]' 2>/dev/null)
       for d in $native; do

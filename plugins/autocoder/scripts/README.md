@@ -177,8 +177,9 @@ scaling, and `issue_any_claimable` (which the idle sentinel relies on).
 - GitHub's blocked-by scan reads one page at a time and retries a page that died in
   transport after 2, 8 and 30 s (`AUTOCODER_DEPS_RETRY_PAUSES`), the pauses `tracker()`
   uses (#601). The last good scan is kept for `AUTOCODER_DEPS_SCAN_CACHE_SECS` (default
-  300; 0 turns it off) and is used only when a fresh scan dies in transport; any other
-  failure still fails the listing (#462).
+  300; 0 turns it off) and is used only when a fresh scan dies in transport. An issue it
+  does not list (filed since) waits as unreadable; any other failure still fails the
+  listing (#462).
 
 ### Cross-worktree discipline
 

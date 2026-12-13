@@ -249,7 +249,7 @@ check "it gave up after four attempts" "$(tr '\n' ' ' < "$TMP/scan/calls")" "1 2
 grep -q "page 2 died in transport after 4 attempts (Post .*i/o timeout), and no scan from the last 300s" "$TMP/scan/err" && ok "the failure names the dead page and its cause" || bad "stderr: $(cat "$TMP/scan/err")"
 # A good scan is kept; a later scan that dies in transport within the window uses it.
 scan_reset; scan >/dev/null; echo 9 > "$TMP/scan/fail-page-2"
-check "a scan that dies in transport uses a scan kept minutes ago (#601)" "$(scan)" '{"5":[3],"6":[4]}
+check "a scan that dies in transport uses a scan kept minutes ago, marked as kept (#601)" "$(scan)" '{"5":[3],"6":[4],"__kept":true}
 rc=0'
 grep -q "page 2 died in transport after 4 attempts.*; using the scan from [0-9]*s ago (kept up to 300s)" "$TMP/scan/err" && ok "it says it used the kept scan and how old it is" || bad "stderr: $(cat "$TMP/scan/err")"
 # ...but not one older than the window: a blocker read long ago is not trusted.
@@ -267,8 +267,17 @@ check "a zero window keeps no fallback" "$(scan AUTOCODER_DEPS_SCAN_CACHE_SECS=0
 scan_reset; scan >/dev/null
 OUT=$(cd "$TMP/scanrepo" && AUTOCODER_DEPS_SCAN_CACHE_DIR="$TMP/scan/cache" bash -c "gh() { echo 'Post \"https://api.github.com/graphql\": dial tcp 140.82.112.6:443: i/o timeout' >&2; return 1; }
   source '$SCRIPT_DIR/issue-deps.sh'; _ideps_gh_blockers; echo rc=\$?" 2>/dev/null)
-check "gh repo view dying in transport falls back to the kept scan" "$OUT" '{"5":[3],"6":[4]}
+check "gh repo view dying in transport falls back to the kept scan" "$OUT" '{"5":[3],"6":[4],"__kept":true}
 rc=0'
+# A kept scan cannot vouch for an issue filed since it was taken: the queue holds that one back
+# as unreadable, never free (#462), and still frees the ones the kept scan lists as unblocked.
+scan_reset; f=$(ls "$TMP/scan/cache"/*.json); printf '%s\n%s\n' "$(date +%s)" '{"5":[3],"6":[]}' > "$f"
+echo 9 > "$TMP/scan/fail-page-1"
+OUT=$(cd "$TMP/scanrepo" && AUTOCODER_DEPS_RETRY_PAUSES="0 0 0" AUTOCODER_DEPS_SCAN_CACHE_DIR="$TMP/scan/cache" bash -c "source '$TMP/scan-gh.sh'; source '$SCRIPT_DIR/issue-deps.sh'
+  _ideps_gh_repo() { echo acme/shop; }; _ifns_BACKEND_BIN=/x/issues-gh.sh
+  echo '[{\"number\":5,\"body\":\"\"},{\"number\":6,\"body\":\"\"},{\"number\":7,\"body\":\"\"}]' | _ideps_filter | jq -c '[.[].number]'" 2>"$TMP/scan/err")
+check "an issue the kept scan does not list is held back; a listed unblocked one is free" "$OUT" "[6]"
+grep -q "#7 waits on GitHub blocked-by (not in the kept scan)" "$TMP/scan/err" && ok "the queue says why the unlisted issue waits" || bad "stderr: $(cat "$TMP/scan/err")"
 
 # #380: a dependency the tracker could not READ (a rate limit, an outage) is unmet and said so; a clean
 # "no such issue" (#16's typo above) still counts as met. The stub backend proxies every call to the real
