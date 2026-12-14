@@ -454,7 +454,7 @@ for r, lr in zip(records, ladder_rows):
     t = x["result"] if x["result"] and not x["result"].get("unreadable") else None
     rows.append({
         "issue": n, "priority": r["priority"], "verdict": lr["verdict"], "evidence": evidence,
-        "action": lr["action"], "rung": lr["rung"],
+        "action": lr["action"], "rung": lr["rung"], "acted_at": st.get("acted_at"), "tick": now,
         "worktree": x["g"].get("worktree"), "pane": x["g"].get("pane"),
         "claimed_at": iso(r["claimed_at"]), "last_comment_at": iso(r["last_comment_at"]),
         "last_commit_at": iso(r["last_commit_at"]), "ready": r["ready"], "dirty": r["dirty"],

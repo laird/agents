@@ -709,6 +709,10 @@ This is a contract. Field set **version 1**:
 | `deployed` | `deploy.sh`, after the check passes | `environment`, `sha`, `deployment` |
 | `released-tag` | `release.sh` | `tag`, `sha`, `environment` |
 | `progress-flagged` | `worker-progress-watchdog.sh`, the first time an issue is flagged in a rung of the progress ladder | `verdict`, `evidence` (first 300 characters), `cost` (tokens since the claim), `rung` |
+| `progress-nudged` | `worker-progress-act.sh`, once the nudge prompt reached the worker's pane | `verdict`, `pane` |
+| `progress-refreshed` | `worker-progress-act.sh`, once the session was restarted fresh on the same claim | `verdict` |
+| `progress-restaffed` | `worker-progress-act.sh`, after the claim is released and the issue re-dispatched to the deep tier | `verdict`, `model` |
+| `progress-escalated` | `worker-progress-act.sh`, after the issue is labelled and its claim released (an `escalated` event is recorded too) | `verdict`, `label` |
 | `ctl` | `autocoder-ctl.sh`, after each command's result (not `help` or `status`); `issue` is the target when that is an issue number, else `null` | `action`, `target`, `ok` (boolean), `exit`, `actor`, `summary` (the result's `detail`, first 200 characters) |
 
 An issue counts as deployed or released once its `landed` sha is an ancestor of the

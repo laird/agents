@@ -1,0 +1,170 @@
+#!/bin/bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+# tests/test_worker_progress_act.sh — pins worker-progress-act.sh (#607, part of #602): each rung of the
+# progress ladder does exactly its action, records its event and comments on the issue; re-staff happens
+# at most once per issue; escalate releases `working` in the same step; a second run over the same rows
+# does nothing; --dry-run sends and writes nothing.
+#
+# A scratch repository with one worktree per issue (the branch names the issue), the file issue backend,
+# a private state directory and ledger, and stubs for the pane send, the restart and the dispatch that
+# only log their arguments. Nothing touches the real tracker, a real pane or the real event logs.
+
+set -u
+PASS=0; FAIL=0
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
+SCRIPT="$ROOT/plugins/autocoder/scripts/worker-progress-act.sh"
+
+pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 — expected '$2', got '$3'"; fi; }
+assert_contains() { if printf '%s' "$3" | grep -qF -- "$2"; then pass "$1"; else fail "$1 — '$2' not in: $3"; fi; }
+assert_not_contains() { if printf '%s' "$3" | grep -qF -- "$2"; then fail "$1 — '$2' unexpectedly in: $3"; else pass "$1"; fi; }
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+export AUTOCODER_ISSUE_EVENTS="$T/issue-events.jsonl"
+export PROGRESS_WATCHDOG_STATE_DIR="$T/state"
+unset AUTOCODER_MANAGER_MODEL MANAGER_MODEL AUTOCODER_WORKER_MODEL WORKER_MODEL
+
+# ── Stubs: each logs one line and succeeds ──────────────────────────────────────────────
+mkdir -p "$T/bin"
+cat > "$T/bin/send" <<'EOF'
+#!/bin/bash
+printf 'send mux=%s pane=%s text=%s\n' "$1" "$2" "$3" >> "$STUB_LOG"
+EOF
+cat > "$T/bin/restart" <<'EOF'
+#!/bin/bash
+printf 'restart model=%s args=%s\n' "${AUTOCODER_WORKER_MODEL:-}" "$*" >> "$STUB_LOG"
+EOF
+cat > "$T/bin/dispatch" <<'EOF'
+#!/bin/bash
+printf 'dispatch args=%s\n' "$*" >> "$STUB_LOG"
+EOF
+chmod +x "$T/bin/"*
+export STUB_LOG="$T/stub.log"
+export AUTOCODER_PROGRESS_SEND="$T/bin/send" AUTOCODER_PROGRESS_RESTART="$T/bin/restart" AUTOCODER_PROGRESS_DISPATCH="$T/bin/dispatch"
+
+# ── The repository, its worktrees and the tracker ───────────────────────────────────────
+REPO="$T/repo"
+mkdir -p "$REPO"
+git -C "$REPO" init -q -b main
+git -C "$REPO" -c user.name=t -c user.email=t@t commit -q --allow-empty -m root
+ISSUES="$T/.issues"
+mkdir -p "$ISSUES/open" "$ISSUES/working" "$ISSUES/blocked" "$ISSUES/closed"
+cat > "$REPO/.autocoder.json" <<EOF
+{"issueSource": "file", "issueDir": "$ISSUES", "managerModel": "deep-model-x", "workers": {"progress": {"window_min": 60}}}
+EOF
+for n in 101 202 303 404 505; do
+  printf -- '---\nnumber: %s\ntitle: issue %s\nlabels: [P2, working]\n---\nbody of %s\n' "$n" "$n" "$n" > "$ISSUES/working/$n.md"
+  git -C "$REPO" worktree add -q "$T/wt-$n" -b "feature/issue-$n" HEAD 2>/dev/null
+done
+
+row() { # row <issue> <action> <verdict> [acted_at] [claimed_at]
+  jq -cn --argjson n "$1" --arg a "$2" --arg v "$3" --arg wt "$T/wt-$1" --arg at "${4:-1797000000}" --arg c "${5:-2026-12-14T10:00:00Z}" \
+    '{issue: $n, action: $a, verdict: $v, evidence: ["no commit, comment or READY in the window", "4 identical tool calls"],
+      rung: "x", acted_at: ($at | tonumber), tick: ($at | tonumber), claimed_at: $c, worktree: $wt, pane: ("pane-\($n)"),
+      cost: 120000, median_cost: 40000, dirty: 2, last_commit_at: null, last_comment_at: null}'
+}
+rows() { printf '%s\n' "$@" | jq -s .; }
+run() { (cd "$REPO" && bash "$SCRIPT" --mux tmux "$@"); }
+issue_text() { cat "$ISSUES"/*/"$1.md"; }
+events() { cat "$AUTOCODER_ISSUE_EVENTS" 2>/dev/null | grep -c "\"$1"; }
+stub() { cat "$STUB_LOG" 2>/dev/null || true; }
+
+ROWS="$(rows "$(row 101 nudge LOOPING)" "$(row 202 refresh CONTEXT_SATURATED)" "$(row 303 restaff LOOPING)" \
+              "$(row 404 escalate OVERBUDGET)" "$(row 505 wait LOOPING)")"
+printf 'The worker re-runs the same failing test without reading its output.\n' > "$T/diag-101.txt"
+
+# ── --dry-run sends nothing and writes nothing ──────────────────────────────────────────
+OUT="$(run --rows - --dry-run --diagnosis-file "101=$T/diag-101.txt" <<<"$ROWS")"; RC=$?
+assert_eq "dry run exits 0" "0" "$RC"
+assert_contains "dry run says what the nudge would send" "would comment the diagnosis and send pane-101" "$OUT"
+assert_contains "dry run says what the escalation would do" "would label too-complex" "$OUT"
+assert_eq "dry run: no stub was called" "" "$(stub)"
+assert_eq "dry run: no state written" "" "$(ls -A "$T/state" 2>/dev/null)"
+assert_eq "dry run: no event" "0" "$(events progress-)"
+assert_not_contains "dry run: no comment on the issue" "Progress watchdog" "$(issue_text 101)"
+
+# ── A real run: each rung does its action ───────────────────────────────────────────────
+OUT="$(run --rows - --json --diagnosis-file "101=$T/diag-101.txt" <<<"$ROWS")"; RC=$?
+assert_eq "real run exits 0" "0" "$RC"
+res() { jq -r --argjson n "$1" 'select(.issue == $n) | .result' <<<"$OUT"; }
+assert_eq "four rows acted on (wait does nothing)" "4" "$(jq -s length <<<"$OUT")"
+
+# nudge
+assert_eq "nudge: sent" "sent" "$(res 101)"
+assert_contains "nudge: the pane gets the prompt" "send mux=tmux pane=pane-101 text=[autocoder progress watchdog] #101" "$(stub)"
+assert_contains "nudge: the prompt carries the diagnosis" "re-runs the same failing test" "$(grep 'pane=pane-101' "$STUB_LOG")"
+assert_contains "nudge: the prompt names the deadline of one window" "Deadline: one window (60 min" "$(grep 'pane=pane-101' "$STUB_LOG")"
+assert_contains "nudge: the diagnosis is posted on the issue" "re-runs the same failing test" "$(issue_text 101)"
+assert_contains "nudge: the issue stays working" "working" "$(sed -n '/^labels/p' "$ISSUES/working/101.md")"
+assert_eq "nudge: one progress-nudged event" "1" "$(events progress-nudged)"
+
+# refresh
+assert_eq "refresh: restarted" "restarted" "$(res 202)"
+assert_contains "refresh: the session restarts in its worktree with /autocoder:fix N" "--worktree $T/wt-202 --mux tmux --pane pane-202 --prompt /autocoder:fix 202" "$(stub)"
+assert_contains "refresh: same model (no deep-tier override)" "restart model= args=--worktree $T/wt-202" "$(stub)"
+assert_contains "refresh: the handoff is on the issue" "Handoff for #202" "$(issue_text 202)"
+assert_contains "refresh: the handoff file is in the worktree's git dir" "Handoff for #202" "$(cat "$(git -C "$T/wt-202" rev-parse --absolute-git-dir)/autocoder-progress-handoff.md")"
+assert_eq "refresh: one progress-refreshed event" "1" "$(events progress-refreshed)"
+assert_eq "refresh: the claim is kept" "1" "$(ls "$ISSUES/working/202.md" | wc -l | tr -d ' ')"
+
+# restaff
+assert_eq "restaff: restaffed" "restaffed" "$(res 303)"
+assert_not_contains "restaff: the claim is released" "working" "$(sed -n '/^labels/p' "$ISSUES"/*/303.md)"
+assert_contains "restaff: a handoff comment names the branch" "feature/issue-303" "$(issue_text 303)"
+assert_contains "restaff: re-dispatched to the worktree" "dispatch args=303 --worktree $T/wt-303" "$(stub)"
+assert_contains "restaff: the pane restarts on the deep tier" "restart model=deep-model-x args=--worktree $T/wt-303" "$(stub)"
+assert_eq "restaff: one progress-restaffed event" "1" "$(events progress-restaffed)"
+
+# escalate
+assert_eq "escalate: escalated" "escalated" "$(res 404)"
+L404="$(sed -n '/^labels/p' "$ISSUES"/*/404.md)"
+assert_contains "escalate: labelled too-complex" "too-complex" "$L404"
+assert_not_contains "escalate: working released in the same step" "working" "$L404"
+assert_eq "escalate: the issue moved to blocked/" "1" "$(ls "$ISSUES/blocked/404.md" 2>/dev/null | wc -l | tr -d ' ')"
+assert_contains "escalate: the comment carries the spend" "120000 tokens since the claim" "$(issue_text 404)"
+assert_contains "escalate: the stuck session is stopped" "args=--worktree $T/wt-404" "$(stub)"
+assert_eq "escalate: one progress-escalated event" "1" "$(events progress-escalated)"
+assert_eq "wait: nothing done for 505" "" "$(grep -- "-505" "$STUB_LOG")"
+
+# ── A second run over the same rows does nothing ────────────────────────────────────────
+: > "$STUB_LOG"
+C101="$(issue_text 101 | grep -c 'Progress watchdog')"
+OUT="$(run --rows - --json --diagnosis-file "101=$T/diag-101.txt" <<<"$ROWS")"
+assert_eq "second run: every row already done" "already-done already-done already-done already-done" "$(jq -r .result <<<"$OUT" | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "second run: no stub called" "" "$(stub)"
+assert_eq "second run: no new comment" "$C101" "$(issue_text 101 | grep -c 'Progress watchdog')"
+assert_eq "second run: no new event" "4" "$(events progress-)"
+
+# ── Re-staff is once per issue: the re-staffed worker flagged again escalates ───────────
+# The new worker's claim starts the ladder afresh, so the watchdog's next row for 303 is a nudge.
+printf -- '---\nnumber: 303\ntitle: issue 303\nlabels: [P2, working]\n---\nbody of 303\n' > "$ISSUES/working/303.md"
+rm -f "$ISSUES/open/303.md"
+OUT="$(run --rows - --json <<<"$(rows "$(row 303 nudge LOOPING 1797009000 2026-12-14T12:00:00Z)")")"
+assert_eq "re-staffed issue flagged again: escalated instead of nudged" "escalate escalated" "$(jq -r '"\(.action) \(.result)"' <<<"$OUT")"
+assert_eq "re-staffed issue flagged again: the row's action is reported" "nudge" "$(jq -r .row_action <<<"$OUT")"
+assert_contains "re-staffed issue flagged again: labelled" "too-complex" "$(sed -n '/^labels/p' "$ISSUES"/*/303.md)"
+assert_eq "no second re-staff dispatch" "" "$(grep dispatch "$STUB_LOG")"
+OUT="$(run --rows - --json <<<"$(rows "$(row 303 restaff LOOPING 1797019000 2026-12-14T12:00:00Z)")")"
+assert_eq "a later row on the escalated claim does nothing more" "already-escalated" "$(jq -r .result <<<"$OUT")"
+assert_eq "and never re-staffs" "" "$(grep dispatch "$STUB_LOG")"
+
+# ── --escalate-label and --issue ────────────────────────────────────────────────────────
+OUT="$(run --rows - --json --issue 505 --escalate-label needs-design <<<"$(rows "$(row 101 nudge LOOPING 1797030000)" "$(row 505 escalate OVERBUDGET 1797030000)")")"
+assert_eq "--issue acts on that issue only" "505" "$(jq -r .issue <<<"$OUT")"
+assert_contains "--escalate-label needs-design" "needs-design" "$(sed -n '/^labels/p' "$ISSUES"/*/505.md)"
+OUT="$(run --rows - --escalate-label wontfix <<<"[]" 2>&1)"; RC=$?
+assert_eq "an unknown escalate label is bad usage" "2" "$RC"
+
+# ── A nudge with no pane: nothing posted, exit 1 ────────────────────────────────────────
+NOPANE="$(row 101 nudge LOOPING 1797040000 | jq -c 'del(.pane)')"
+OUT="$(run --rows - <<<"$(rows "$NOPANE")" 2>&1)"; RC=$?
+assert_eq "no pane: exit 1" "1" "$RC"
+assert_contains "no pane: says so" "no-pane" "$OUT"
+OUT="$(run --rows - <<<'not json' 2>&1)"; RC=$?
+assert_eq "rows that are not JSON: exit 2" "2" "$RC"
+
+echo ""
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
