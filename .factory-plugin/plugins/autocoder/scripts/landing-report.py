@@ -1517,7 +1517,8 @@ def progress_text(a):
             f"re-staffed {ev['progress-restaffed']}, escalated {ev['progress-escalated']}; "
             f"flagged issues {pw['flagged_issues']}: stuck {len(pw['stuck'])}{ids(pw['stuck'])}, full {len(pw['full'])}{ids(pw['full'])}{other}; "
             f"hours saved (estimate): {pw['hours_saved_estimate']:.1f} h, assuming each of the {pw['acted_on']} flagged issue(s) "
-            f"the ladder acted on would otherwise have stalled {pw['stall_hours']:g} h, less the time from flag to action")
+            f"the ladder acted on would otherwise have stalled {pw['stall_hours']:g} h, less the time from flag to action, "
+            f"and that the action ended the stall; an action whose flag fell before the window is counted but credits nothing")
 
 
 def hotfix_text(a):
