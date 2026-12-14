@@ -269,7 +269,7 @@ def test_cli_usage_errors(args):
 
 # ── hostile input: odd field types, special files, the tail read ─────────────
 
-ODD_VALUES = [None, 5, -3, 1.5, float("inf"), float("nan"), True, "x", ["a"], {"k": "v"}]
+ODD_VALUES = [None, 5, -3, 1.5, float("inf"), float("nan"), 10 ** 400, 1e308, True, "x", ["a"], {"k": "v"}]
 
 
 def _paths(obj, prefix=()):
@@ -356,3 +356,15 @@ def test_packet_with_a_lone_surrogate_prints(tmp_path):
     p.write_text(json.dumps(entry).replace('"working"', '"bad \\ud800 text"') + "\n")
     r = cli("--transcript", str(p), "--now", NOW, "--packet")
     assert r.returncode == 0 and "bad" in r.stdout
+
+
+def test_huge_token_counts_count_as_zero(tmp_path):
+    entry = turn("2026-12-14T11:00:00Z", 1000)
+    entry["message"]["usage"].update(input_tokens=10 ** 400, cache_creation_input_tokens=1e308)
+    r = pt.analyze(write_transcript(tmp_path / "t.jsonl", [entry]), now=NOW)
+    assert r["tokens"]["total"] == 1010 and r["context"]["used_tokens"] == 1000
+
+
+def test_window_reaching_before_year_one(tmp_path):
+    p = write_transcript(tmp_path / "t.jsonl", [turn("0001-01-01T00:05:00Z", 1000)])
+    assert pt.analyze(p, now="0001-01-01T00:10:00Z")["status"] == "ok"

@@ -71,6 +71,7 @@ LAST_TEXT_MAX = 600
 FAIL_TAIL_LINES = 8
 PACKET_MAX_LINES = 40
 READ_CHUNK = 1 << 20     # bytes read per step from the end of the transcript
+MAX_TOKENS = 10 ** 12          # per field per turn; anything larger is corrupt
 MAX_WINDOW_MIN = 7 * 24 * 60   # a week; the watchdog uses 90 minutes
 READ_SLACK_MIN = 10      # read this far before the window, for out-of-order timestamps
 
@@ -109,12 +110,16 @@ def _str(value):
 
 
 def _int(value):
-    """A token count: a finite, non-negative int or float (never a bool), else 0."""
+    """A token count: a finite int or float in 0..MAX_TOKENS (never a bool), else 0.
+
+    The ceiling keeps a hostile count (10**400) from overflowing the float
+    division in occupancy and tokens per hour; no real turn is near it."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return 0
     if isinstance(value, float) and not math.isfinite(value):
         return 0
-    return max(int(value), 0)
+    value = int(value)
+    return value if 0 <= value <= MAX_TOKENS else 0
 
 
 def _iso(ts):
@@ -212,9 +217,10 @@ def _read_tail(path, stop_before):
     """Parse the transcript from its end back to the first entry older than `stop_before`.
 
     Transcripts grow for the life of a session (hundreds of MB is common) and the
-    watchdog reads one per worker on every tick, so only the tail is read. An
-    entry's timestamp is near-monotonic in the file; `stop_before` already
-    carries some slack for that. Returns (entries in file order, skipped line
+    watchdog reads one per worker on every tick, so only the tail is read. Claude
+    Code appends entries as they happen, so timestamps are near-monotonic;
+    `stop_before` carries slack for small disorder. The trade-off: an in-window
+    entry written before an entry older than the slack is not seen. Returns (entries in file order, skipped line
     count, whether the read reached the start of the file). Only a regular file
     is opened: a FIFO would block the caller.
     """
@@ -283,13 +289,20 @@ def analyze(path, window_min=DEFAULT_WINDOW_MIN, now=None, model_windows=None,
         now = _dt.datetime.now(_dt.timezone.utc)
     elif now.tzinfo is None:
         now = now.replace(tzinfo=_dt.timezone.utc)
-    start = now - _dt.timedelta(minutes=window_min)
+    try:
+        start = now - _dt.timedelta(minutes=window_min)
+    except OverflowError:          # a window reaching back before year 1
+        start = _dt.datetime.min.replace(tzinfo=_dt.timezone.utc)
     table = dict(MODEL_WINDOWS)
     if model_windows:
         table.update(model_windows)
 
     try:
-        entries, skipped, whole_file = _read_tail(path, start - _dt.timedelta(minutes=READ_SLACK_MIN))
+        try:
+            stop_before = start - _dt.timedelta(minutes=READ_SLACK_MIN)
+        except OverflowError:
+            stop_before = start
+        entries, skipped, whole_file = _read_tail(path, stop_before)
     except FileNotFoundError:
         return _unreadable(path, "no such file", window_min)
     except IsADirectoryError:
