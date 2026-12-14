@@ -14,12 +14,16 @@
 #   refresh   CONTEXT_SATURATED. Writes a handoff from the row's evidence and the diagnosis (posted on
 #             the issue and kept in <worktree git dir>/autocoder-progress-handoff.md), then restarts the
 #             session fresh in the same worktree on the same model (restart-worker.sh) with
-#             `/autocoder:fix N` as its opening prompt. Same issue, claim and branch. Event `progress-refreshed`.
-#   restaff   No progress the tick after a nudge or refresh. Releases the claim, posts a handoff comment
-#             (diagnosis, branch and its tip), re-dispatches the issue to the same worktree through
-#             dispatch-issue.sh and restarts its pane as a fresh worker on the deep tier (managerModel:
+#             `/autocoder:fix N` as its opening prompt. Same issue, claim and branch. "Same model" is the
+#             swarm's worker model (restart-worker.sh resolves it), not one read from the running session.
+#             Event `progress-refreshed`.
+#   restaff   No progress the tick after a nudge or refresh. Dispatches the issue to the same worktree
+#             through dispatch-issue.sh first (that keeps every other gate off it), then releases the
+#             claim, restarts the pane as a fresh worker on the deep tier (managerModel:
 #             AUTOCODER_MANAGER_MODEL, MANAGER_MODEL, .autocoder.json, else opus), which stops the original
-#             session. Once per issue: this script remembers it, and any later flag of a re-staffed issue
+#             session, and posts a handoff comment (diagnosis, branch and its tip). The restart exports the
+#             model into the pane, so that worker stays on the deep tier for later issues until its next
+#             restart. Once per issue: this script remembers it, and any later flag of a re-staffed issue
 #             (a nudge, refresh or re-staff row: the new claim starts the ladder afresh) escalates instead.
 #             Event `progress-restaffed`.
 #   escalate  A re-staffed worker flagged again, the hard ceiling, or a P0/P1 at the first flag. Labels
@@ -30,8 +34,11 @@
 #             notify hook (sentinel_notify in .autocoder/sentinel-hooks.sh) is called when it has one.
 #             Event `progress-escalated`.
 #
-# IDEMPOTENCE: each action done is recorded under the issue, its claim and the ladder's `acted_at`
-#   (acted-<repo>.json in the watchdog's state directory). A second run over the same rows does nothing.
+# IDEMPOTENCE: each step of an action (send, comment, dispatch, release, restart, label, stop, notify) is
+#   recorded once it succeeds, under the issue, its claim and the ladder's `acted_at` (acted-<repo>.json in
+#   the watchdog's state directory). A rerun over the same rows skips the steps that succeeded and retries
+#   the rest; a row whose every step succeeded does nothing. The event is recorded when the action
+#   completes. One run at a time (a lock beside the record); a record that is not JSON is refused.
 #
 # Usage:
 #   worker-progress-watchdog.sh --json | worker-progress-act.sh [options]
@@ -55,9 +62,8 @@
 #   AUTOCODER_PROGRESS_FIX_CMD   the refreshed session's opening command (default: /autocoder:fix)
 #   PROGRESS_WATCHDOG_STATE_DIR  as the watchdog's (default ${XDG_STATE_HOME:-~/.local/state}/autocoder/progress-watchdog)
 #
-# Exit status: 0 every action done (or nothing to do); 1 an action could not be completed (reported on
-# its row; what was done is recorded, so a rerun neither repeats a comment nor skips the rest);
-# 2 bad usage or unreadable rows.
+# Exit status: 0 every action done (or nothing to do); 1 a step failed (its row is `partial` and names it;
+# a rerun retries it) or another run holds the lock; 2 bad usage, unreadable rows or a corrupt record.
 
 set -u
 
@@ -140,22 +146,49 @@ DEEP_MODEL="${AUTOCODER_MANAGER_MODEL:-${MANAGER_MODEL:-}}"
 [ -n "$DEEP_MODEL" ] || DEEP_MODEL=opus
 
 # ── the record of actions done ───────────────────────────────────────────────
-acted_get() { # acted_get <jq filter over the record>: prints the result
-  [ -f "$ACTED" ] || { jq -rn "{} | $1"; return; }
-  jq -r "$1" "$ACTED" 2>/dev/null || jq -rn "{} | $1"
+# {"version": 1, "issues": {"<n>": {"done": {"<claim>|<acted_at>|<action>": {...}},   the whole action
+#                                   "steps": {"<claim>|<acted_at>|<action>|<step>": "<at>"},  each step
+#                                   "restaffed": bool, "escalated_claim": "<claim>"}}}
+# A step is recorded once it succeeded; a rerun of the same row skips those and retries the rest.
+# An action is done only when every step of it succeeded.
+if [ -f "$ACTED" ] && ! jq -e 'type == "object"' "$ACTED" >/dev/null 2>&1; then
+  die "the record $ACTED is not a JSON object; move it aside to start afresh (it holds which issues were re-staffed)"
+fi
+# One run at a time per repository: two runs over the same rows would both act. A lock older than an
+# hour is a run that died, and is taken over.
+LOCK="$ACTED.lock"
+if [ "$DRY" != true ]; then
+  mkdir -p "$STATE_DIR" || die "cannot make $STATE_DIR"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    if [ -n "$(find "$LOCK" -maxdepth 0 -mmin +60 2>/dev/null)" ]; then
+      rm -rf "$LOCK"; mkdir "$LOCK" 2>/dev/null || { echo "worker-progress-act: another run holds $LOCK; nothing done" >&2; exit 1; }
+    else
+      echo "worker-progress-act: another run holds $LOCK; nothing done" >&2; exit 1
+    fi
+  fi
+  trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+fi
+acted_q() { # acted_q <jq filter> [jq args...]: the filter over the record ({} when none), raw output
+  local filter="$1"; shift
+  if [ -f "$ACTED" ]; then jq -r "$@" "$filter" "$ACTED"; else jq -rn "$@" "{} | $filter"; fi
 }
-acted_put() { # acted_put <issue> <action> <result>: under this row's key ($key)
+acted_set() { # acted_set <jq update> [jq args...]: apply an update to the record, atomically
   [ "$DRY" = true ] && return 0
+  local update="$1" tmp; shift
   mkdir -p "$STATE_DIR" || return 1
-  local cur tmp
-  cur="$( [ -f "$ACTED" ] && cat "$ACTED" 2>/dev/null || echo '{}')"
-  jq -e 'type == "object"' >/dev/null 2>&1 <<<"$cur" || cur='{}'
   tmp="$(mktemp "$STATE_DIR/.acted.XXXXXX")" || return 1
-  jq --arg n "$1" --arg k "$key|$2" --arg a "$2" --arg r "$3" --arg c "$claim" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '
-    .version = 1 | .issues //= {} | .issues[$n] //= {"done": {}, "restaffed": false}
-    | .issues[$n].done[$k] = {"action": $a, "result": $r, "at": $at}
-    | if $a == "restaff" then .issues[$n].restaffed = true else . end
-    | if $a == "escalate" then .issues[$n].escalated_claim = $c else . end' <<<"$cur" > "$tmp" && mv "$tmp" "$ACTED"
+  if acted_q ".version = 1 | .issues //= {} | .issues[\$n] //= {\"done\": {}, \"steps\": {}, \"restaffed\": false} | $update" \
+       --arg n "$n" --arg key "$key" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$@" > "$tmp"; then
+    mv "$tmp" "$ACTED"
+  else
+    rm -f "$tmp"; return 1
+  fi
+}
+step_done() { [ -n "$(acted_q '.issues[$n].steps[$k] // empty' --arg n "$n" --arg k "$key|$action|$1")" ]; }
+step_put() { acted_set '.issues[$n].steps[$key + "|" + $a + "|" + $s] = $at' --arg a "$action" --arg s "$1"; }
+action_put() { # action_put <result>: this row's action is complete
+  acted_set '.issues[$n].done[$key + "|" + $a] = {"action": $a, "result": $r, "at": $at}
+             | if $a == "restaff" then .issues[$n].restaffed = true else . end' --arg a "$action" --arg r "$1"
 }
 
 # ── output ───────────────────────────────────────────────────────────────────
@@ -226,20 +259,23 @@ while IFS= read -r row; do
   claim="$(jq -r '.claimed_at // "-" | tostring' <<<"$row")"
   key="$claim|$(jq -r '.acted_at // .tick // "-" | tostring' <<<"$row")"
 
-  # This tick's action (or the escalation it became) already taken: a rerun does nothing.
-  done_as="$(acted_get ".issues[\"$n\"].done | (.[\"$key|$row_action\"] // .[\"$key|escalate\"] // empty) | .action")"
+  # This tick's action (or the escalation it became) already complete: a rerun does nothing.
+  done_as="$(acted_q '.issues[$n].done | (.[$k + "|" + $r] // .[$k + "|escalate"] // empty) | .action' --arg n "$n" --arg k "$key" --arg r "$row_action")"
   if [ -n "$done_as" ]; then
     report "$n" "$row_action" "$done_as" already-done "this tick's action was taken earlier (acted-$STATE_KEY.json)"
     continue
   fi
-  # Escalated on this claim already: the issue waits for a person; a new claim starts over.
-  if [ "$(acted_get ".issues[\"$n\"].escalated_claim // empty")" = "$claim" ]; then
+  action="$row_action"
+  # Escalated on this claim already (by another tick): the issue waits for a person; a new claim starts over.
+  if [ -z "$(acted_q '.issues[$n].steps[$k + "|escalate|label"] // empty' --arg n "$n" --arg k "$key")" ] \
+     && [ "$(acted_q '.issues[$n].escalated_claim // empty' --arg n "$n")" = "$claim" ]; then
     report "$n" "$row_action" escalate already-escalated "escalated earlier on this claim; it waits for a person"
     continue
   fi
-  # A re-staffed issue flagged again goes straight to the operator: re-staff is once per issue.
-  action="$row_action"
-  if [ "$action" != escalate ] && [ "$(acted_get ".issues[\"$n\"].restaffed // false")" = true ]; then
+  # A re-staffed issue flagged again goes straight to the operator: re-staff is once per issue. A
+  # re-staff of this very row that is only part done is finished instead.
+  if [ "$action" != escalate ] && [ "$(acted_q '.issues[$n].restaffed // false' --arg n "$n")" = true ] \
+     && ! { [ "$action" = restaff ] && step_done dispatch; }; then
     action=escalate
   fi
 
@@ -250,14 +286,31 @@ while IFS= read -r row; do
   branch="$( [ -n "$wt" ] && git -C "$wt" symbolic-ref --quiet --short HEAD 2>/dev/null || true)"
   tip="$( [ -n "$wt" ] && git -C "$wt" rev-parse --short HEAD 2>/dev/null || true)"
   deadline="$(date -u -d "@$(( $(date +%s) + WINDOW_MIN * 60 ))" +%H:%MZ 2>/dev/null || date -u -r "$(( $(date +%s) + WINDOW_MIN * 60 ))" +%H:%MZ)"
+  problems=""
+  fail_step() { problems="${problems:+$problems; }$1"; }
+  # run_step <name> <command...>: once per row; a failure is noted and retried by the next run
+  run_step() {
+    local name="$1" out; shift
+    step_done "$name" && return 0
+    if out="$("$@" 2>&1)"; then step_put "$name"; return 0; fi
+    fail_step "$name failed: $(one_line <<<"$out" | cut -c1-200)"
+    return 1
+  }
+  finish() { # finish <done-result> <detail>: the action complete, or partial with the failed steps
+    if [ -z "$problems" ]; then
+      action_put "$1"; report "$n" "$row_action" "$action" "$1" "$2"
+    else
+      report "$n" "$row_action" "$action" partial "$problems (a rerun retries the failed steps)"; RC=1
+    fi
+  }
 
   case "$action" in
     nudge)
       text="[autocoder progress watchdog] #$n: you look $verdict ($evidence). $(one_line <<<"$diagnosis") Next step: stop repeating that; try a different approach, decompose the issue, or label it blocked and release it. Deadline: one window ($WINDOW_MIN min, by $deadline); with no commit, comment or READY by then the issue is re-staffed."
       if [ "$DRY" = true ]; then report "$n" "$row_action" nudge dry-run "would comment the diagnosis and send ${pane:-<no pane>}: $text"; continue; fi
-      if [ -z "$pane" ]; then report "$n" "$row_action" nudge no-pane "no $MUX pane for ${wt:-#$n} in a swarm manifest; nothing sent"; RC=1; continue; fi
-      if ! send_pane "$pane" "$text"; then report "$n" "$row_action" nudge send-failed "the prompt to $pane was refused or failed; nothing posted"; RC=1; continue; fi
-      issue_comment "$n" --body "🩺 **Progress watchdog: nudge** ($verdict)
+      if [ -z "$pane" ] && ! step_done send; then report "$n" "$row_action" nudge no-pane "no $MUX pane for ${wt:-#$n} in a swarm manifest; nothing sent"; RC=1; continue; fi
+      run_step send send_pane "$pane" "$text" || { report "$n" "$row_action" nudge send-failed "$problems; nothing posted"; RC=1; continue; }
+      run_step comment issue_comment "$n" --body "🩺 **Progress watchdog: nudge** ($verdict)
 
 $diagnosis
 
@@ -265,10 +318,9 @@ $diagnosis
 **Spend:** $spend
 **Deadline:** one window ($WINDOW_MIN min, by $deadline). With no commit, comment or READY by then, the issue is re-staffed.
 
-🤖 worker-progress-act.sh" >/dev/null 2>&1 || echo "worker-progress-act: #$n: the diagnosis comment could not be posted" >&2
-      event progress-nudged "$n" "$wt" verdict="$verdict" pane="$pane"
-      acted_put "$n" nudge sent
-      report "$n" "$row_action" nudge sent "pane $pane"
+🤖 worker-progress-act.sh"
+      [ -n "$problems" ] || event progress-nudged "$n" "$wt" verdict="$verdict" pane="$pane"
+      finish sent "pane $pane"
       ;;
 
     refresh)
@@ -291,28 +343,31 @@ Re-read this issue's comments and \`git log\` of the branch, then carry on from 
       if [ "$DRY" = true ]; then report "$n" "$row_action" refresh dry-run "would post the handoff and restart $wt${pane:+ (pane $pane)} with '$FIX_CMD $n'"; continue; fi
       gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null || true)"
       [ -n "$gd" ] && printf '%s\n' "$handoff" > "$gd/autocoder-progress-handoff.md"
-      issue_comment "$n" --body "♻️ **Progress watchdog: refresh**
+      # The handoff is on the issue before the session it is for starts.
+      if run_step comment issue_comment "$n" --body "♻️ **Progress watchdog: refresh**
 
 $handoff
 
-🤖 worker-progress-act.sh" >/dev/null 2>&1 || echo "worker-progress-act: #$n: the handoff comment could not be posted" >&2
-      acted_put "$n" refresh commented
-      if out="$(restart_pane "$wt" "$pane" --prompt "$FIX_CMD $n" 2>&1)"; then
-        event progress-refreshed "$n" "$wt" verdict="$verdict"
-        acted_put "$n" refresh restarted
-        report "$n" "$row_action" refresh restarted "$wt, opening with '$FIX_CMD $n'"
-      else
-        report "$n" "$row_action" refresh restart-failed "handoff posted; the restart failed: $(one_line <<<"$out" | cut -c1-300)"; RC=1
+🤖 worker-progress-act.sh"; then
+        run_step restart restart_pane "$wt" "$pane" --prompt "$FIX_CMD $n" || true
       fi
+      [ -n "$problems" ] || event progress-refreshed "$n" "$wt" verdict="$verdict"
+      finish restarted "$wt, opening with '$FIX_CMD $n'"
       ;;
 
     restaff)
       [ -n "$wt" ] || { report "$n" "$row_action" restaff no-worktree "no worktree checks out a branch naming #$n"; RC=1; continue; }
-      if [ "$DRY" = true ]; then report "$n" "$row_action" restaff dry-run "would release #$n, post a handoff, dispatch it to $(basename "$wt") and restart that pane on $DEEP_MODEL"; continue; fi
-      issue_release "$n" >/dev/null 2>&1 || echo "worker-progress-act: #$n: the claim could not be released" >&2
-      issue_comment "$n" --body "🔁 **Progress watchdog: re-staff** ($verdict)
+      if [ "$DRY" = true ]; then report "$n" "$row_action" restaff dry-run "would dispatch #$n to $(basename "$wt"), release the claim, restart that pane on $DEEP_MODEL and post a handoff"; continue; fi
+      # Dispatch first: the dispatch file keeps every other worker's gate off the issue before the claim
+      # is released (dispatch-issue.sh accepts a `working` issue whose branch the target is on). The
+      # re-staff counts from here, so a part-done re-staff is still the issue's one.
+      if run_step dispatch "$DISPATCH" "$n" --worktree "$wt" --note "progress re-staff: fresh worker on $DEEP_MODEL"; then
+        acted_set '.issues[$n].restaffed = true' || true
+        run_step release issue_release "$n" || true
+        AUTOCODER_WORKER_MODEL="$DEEP_MODEL" run_step restart restart_pane "$wt" "$pane" || true
+        run_step comment issue_comment "$n" --body "🔁 **Progress watchdog: re-staff** ($verdict)
 
-No progress since the last nudge or refresh. The claim is released and the issue goes to a fresh worker on the deep tier (\`$DEEP_MODEL\`); the previous session is stopped. This is the issue's one re-staff: if the new worker is flagged too, the issue is escalated.
+No progress since the last nudge or refresh. The claim is released and the issue is dispatched to a fresh worker on the deep tier (\`$DEEP_MODEL\`) in the same worktree; the previous session is stopped. This is the issue's one re-staff: if the new worker is flagged too, the issue is escalated.
 
 ### Diagnosis
 $diagnosis
@@ -321,17 +376,10 @@ $diagnosis
 - **Evidence:** $evidence
 - **Spend:** $spend
 
-🤖 worker-progress-act.sh" >/dev/null 2>&1 || echo "worker-progress-act: #$n: the handoff comment could not be posted" >&2
-      acted_put "$n" restaff released
-      problems=""
-      out="$("$DISPATCH" "$n" --worktree "$wt" --note "progress re-staff: fresh worker on $DEEP_MODEL" 2>&1)" \
-        || problems="dispatch failed: $(one_line <<<"$out" | cut -c1-200)"
-      out="$(AUTOCODER_WORKER_MODEL="$DEEP_MODEL" restart_pane "$wt" "$pane" 2>&1)" \
-        || problems="${problems:+$problems; }restart failed: $(one_line <<<"$out" | cut -c1-200)"
-      event progress-restaffed "$n" "$wt" verdict="$verdict" model="$DEEP_MODEL"
-      acted_put "$n" restaff "$( [ -n "$problems" ] && echo partial || echo restaffed)"
-      if [ -n "$problems" ]; then report "$n" "$row_action" restaff partial "released and commented; $problems"; RC=1
-      else report "$n" "$row_action" restaff restaffed "dispatched to $(basename "$wt"), restarted on $DEEP_MODEL"; fi
+🤖 worker-progress-act.sh" || true
+      fi
+      [ -n "$problems" ] || event progress-restaffed "$n" "$wt" verdict="$verdict" model="$DEEP_MODEL"
+      finish restaffed "dispatched to $(basename "$wt"), claim released, restarted on $DEEP_MODEL"
       ;;
 
     escalate)
@@ -350,20 +398,19 @@ $diagnosis
 - **Branch:** ${branch:-none} at ${tip:-unknown}
 
 🤖 worker-progress-act.sh"
-      if ! issue_escalate "$n" --label "$LABEL" --comment "$body" >/dev/null 2>&1; then
-        report "$n" "$row_action" escalate escalate-failed "issue_escalate --label $LABEL failed; nothing changed"; RC=1; continue
+      # The label and the release of `working` are one step (issue_escalate); nothing else runs without it.
+      if ! run_step label issue_escalate "$n" --label "$LABEL" --comment "$body"; then
+        report "$n" "$row_action" escalate escalate-failed "$problems; nothing changed"; RC=1; continue
       fi
-      acted_put "$n" escalate labelled
-      problems=""
-      if [ -n "$wt" ]; then
-        out="$(restart_pane "$wt" "$pane" 2>&1)" || problems="the worker could not be stopped: $(one_line <<<"$out" | cut -c1-200)"
-      fi
+      acted_set '.issues[$n].escalated_claim = $c' --arg c "$claim" || true
+      [ -z "$wt" ] || run_step stop restart_pane "$wt" "$pane" || true
       msg="autocoder: #$n escalated ($LABEL) by the progress watchdog: $verdict, $why. $spend."
-      notify_operator "$msg" >/dev/null 2>&1 || echo "worker-progress-act: no sentinel_notify hook answered; operator, see: $msg" >&2
-      event progress-escalated "$n" "$wt" verdict="$verdict" label="$LABEL"
-      acted_put "$n" escalate "$( [ -n "$problems" ] && echo partial || echo escalated)"
-      if [ -n "$problems" ]; then report "$n" "$row_action" escalate partial "labelled $LABEL; $problems"; RC=1
-      else report "$n" "$row_action" escalate escalated "labelled $LABEL, working released${wt:+, $(basename "$wt") restarted}"; fi
+      if ! step_done notify; then
+        if notify_operator "$msg" >/dev/null 2>&1; then step_put notify
+        else echo "worker-progress-act: no sentinel_notify hook answered; operator, see: $msg" >&2; step_put notify; fi
+      fi
+      [ -n "$problems" ] || event progress-escalated "$n" "$wt" verdict="$verdict" label="$LABEL"
+      finish escalated "labelled $LABEL, working released${wt:+, $(basename "$wt") restarted}"
       ;;
   esac
 done < <(jq -c '.[]' <<<"$ROWS")

@@ -35,13 +35,14 @@ EOF
 cat > "$T/bin/restart" <<'EOF'
 #!/bin/bash
 printf 'restart model=%s args=%s\n' "${AUTOCODER_WORKER_MODEL:-}" "$*" >> "$STUB_LOG"
+[ -z "${RESTART_FAIL:-}" ] || { echo "not a worker in the swarm manifest"; exit 2; }
 EOF
 cat > "$T/bin/dispatch" <<'EOF'
 #!/bin/bash
-printf 'dispatch args=%s\n' "$*" >> "$STUB_LOG"
+printf 'dispatch args=%s labels-then=%s\n' "$*" "$(sed -n 's/^labels: //p' "$ISSUES"/*/"$1".md)" >> "$STUB_LOG"
 EOF
 chmod +x "$T/bin/"*
-export STUB_LOG="$T/stub.log"
+export STUB_LOG="$T/stub.log" ISSUES="$T/.issues"
 export AUTOCODER_PROGRESS_SEND="$T/bin/send" AUTOCODER_PROGRESS_RESTART="$T/bin/restart" AUTOCODER_PROGRESS_DISPATCH="$T/bin/dispatch"
 
 # ── The repository, its worktrees and the tracker ───────────────────────────────────────
@@ -114,6 +115,7 @@ assert_eq "restaff: restaffed" "restaffed" "$(res 303)"
 assert_not_contains "restaff: the claim is released" "working" "$(sed -n '/^labels/p' "$ISSUES"/*/303.md)"
 assert_contains "restaff: a handoff comment names the branch" "feature/issue-303" "$(issue_text 303)"
 assert_contains "restaff: re-dispatched to the worktree" "dispatch args=303 --worktree $T/wt-303" "$(stub)"
+assert_contains "restaff: the dispatch comes before the claim is released" "labels-then=[P2, working]" "$(grep 'dispatch args=303' "$STUB_LOG")"
 assert_contains "restaff: the pane restarts on the deep tier" "restart model=deep-model-x args=--worktree $T/wt-303" "$(stub)"
 assert_eq "restaff: one progress-restaffed event" "1" "$(events progress-restaffed)"
 
@@ -164,6 +166,50 @@ assert_eq "no pane: exit 1" "1" "$RC"
 assert_contains "no pane: says so" "no-pane" "$OUT"
 OUT="$(run --rows - <<<'not json' 2>&1)"; RC=$?
 assert_eq "rows that are not JSON: exit 2" "2" "$RC"
+
+# ── A failed step is retried by the next run; the steps that succeeded are not repeated ─
+: > "$STUB_LOG"
+printf -- '---\nnumber: 606\ntitle: issue 606\nlabels: [P2, working]\n---\nbody of 606\n' > "$ISSUES/working/606.md"
+git -C "$REPO" worktree add -q "$T/wt-606" -b "feature/issue-606" HEAD 2>/dev/null
+R606="$(rows "$(row 606 refresh CONTEXT_SATURATED 1797050000)")"
+OUT="$(RESTART_FAIL=1 run --rows - --json <<<"$R606" 2>/dev/null)"; RC=$?
+assert_eq "restart fails: exit 1" "1" "$RC"
+assert_eq "restart fails: the row is partial" "partial" "$(jq -r .result <<<"$OUT")"
+assert_contains "restart fails: the reason is reported" "not a worker in the swarm manifest" "$(jq -r .detail <<<"$OUT")"
+assert_eq "restart fails: no progress-refreshed event for it (only #202's)" "1" "$(events progress-refreshed)"
+OUT="$(run --rows - --json <<<"$R606")"; RC=$?
+assert_eq "rerun: the restart is retried and the refresh completes" "0 restarted" "$RC $(jq -r .result <<<"$OUT")"
+assert_eq "rerun: the handoff comment is not posted twice" "1" "$(issue_text 606 | grep -c 'Progress watchdog: refresh')"
+assert_eq "rerun: two restart attempts in all" "2" "$(grep -c 'wt-606' "$STUB_LOG")"
+assert_eq "rerun: the progress-refreshed event is recorded once it completes" "2" "$(events progress-refreshed)"
+
+# A comment that cannot be posted (the issue is missing from the tracker) fails the run; the pane prompt
+# already sent is not sent again when the rerun posts it.
+: > "$STUB_LOG"
+git -C "$REPO" worktree add -q "$T/wt-707" -b "feature/issue-707" HEAD 2>/dev/null
+R707="$(rows "$(row 707 nudge LOOPING 1797060000)")"
+OUT="$(run --rows - --json <<<"$R707" 2>/dev/null)"; RC=$?
+assert_eq "comment fails: exit 1 and partial" "1 partial" "$RC $(jq -r .result <<<"$OUT")"
+printf -- '---\nnumber: 707\ntitle: issue 707\nlabels: [P2, working]\n---\nbody of 707\n' > "$ISSUES/working/707.md"
+OUT="$(run --rows - --json <<<"$R707")"; RC=$?
+assert_eq "rerun: the comment is posted and the nudge completes" "0 sent" "$RC $(jq -r .result <<<"$OUT")"
+assert_eq "rerun: the pane prompt was sent once" "1" "$(grep -c 'pane=pane-707' "$STUB_LOG")"
+assert_contains "rerun: the diagnosis is on the issue" "Progress watchdog: nudge" "$(issue_text 707)"
+
+# ── A corrupt record is refused, never reset (it holds which issues were re-staffed) ─────
+ACTED_FILE="$(ls "$T/state"/acted-*.json)"
+cp "$ACTED_FILE" "$T/acted.bak"; echo 'garbage' > "$ACTED_FILE"
+OUT="$(run --rows - <<<"$R707" 2>&1)"; RC=$?
+assert_eq "corrupt record: exit 2" "2" "$RC"
+assert_eq "corrupt record: left as it was" "garbage" "$(cat "$ACTED_FILE")"
+cp "$T/acted.bak" "$ACTED_FILE"
+
+# ── One run at a time ───────────────────────────────────────────────────────────────────
+mkdir "$ACTED_FILE.lock"
+OUT="$(run --rows - <<<"$R707" 2>&1)"; RC=$?
+assert_eq "a held lock: exit 1" "1" "$RC"
+assert_contains "a held lock: says so" "another run holds" "$OUT"
+rmdir "$ACTED_FILE.lock"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
