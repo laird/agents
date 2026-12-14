@@ -1,0 +1,265 @@
+"""Tests for plugins/autocoder/scripts/progress_transcript.py (#603, sub-task of #602).
+
+Each fixture in tests/fixtures/progress-transcripts/ is one pattern the progress
+watchdog must tell apart: honest work, a loop of identical calls, re-reading,
+a failing-command streak, a saturated context, compaction, and an unreadable
+transcript. Every fixture ends its window at NOW. No network, no real ~/.claude.
+"""
+
+import importlib.util
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).parent.parent
+SCRIPT = REPO_ROOT / "plugins/autocoder/scripts/progress_transcript.py"
+FIX = REPO_ROOT / "tests/fixtures/progress-transcripts"
+NOW = "2026-12-14T12:00:00Z"
+
+_spec = importlib.util.spec_from_file_location("progress_transcript", SCRIPT)
+pt = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(pt)
+
+
+def run(name, **kw):
+    kw.setdefault("now", NOW)
+    return pt.analyze(FIX / name, **kw)
+
+
+def write_transcript(path, entries):
+    path.write_text("\n".join(json.dumps(e) for e in entries) + "\n")
+    return path
+
+
+def turn(ts, used, model="claude-opus-4-7", mid=None, blocks=None, **extra):
+    entry = {
+        "type": "assistant", "timestamp": ts, "isSidechain": False,
+        "message": {"id": mid or f"m-{ts}", "model": model, "role": "assistant",
+                    "content": blocks or [{"type": "text", "text": "working"}],
+                    "usage": {"input_tokens": 0, "cache_creation_input_tokens": 0,
+                              "cache_read_input_tokens": used, "output_tokens": 10}},
+    }
+    entry.update(extra)
+    return entry
+
+
+# ── fixtures: the expected counts per pattern ────────────────────────────────
+
+EXPECTED = {
+    "honest.jsonl": dict(max_repeat=2, reread=[], streak=1, current=None, turns=6,
+                         total=252710, per_hour=168473, occupancy=0.214, compactions=(0, 0)),
+    "looping.jsonl": dict(max_repeat=5, reread=[], streak=0, current=None, turns=11,
+                          total=220960, per_hour=265152, occupancy=0.1, compactions=(0, 0)),
+    "rereading.jsonl": dict(max_repeat=1, reread=[("/w/src/a.py", 3), ("/w/src/b.py", 2)],
+                            streak=0, current=None, turns=7, total=140720, per_hour=140720,
+                            occupancy=0.1, compactions=(0, 0)),
+    "failing-streak.jsonl": dict(max_repeat=2, reread=[], streak=4, current=4, turns=9,
+                                 total=180940, per_hour=135705, occupancy=0.1, compactions=(0, 0)),
+    "saturated.jsonl": dict(max_repeat=1, reread=[], streak=0, current=None, turns=3,
+                            total=417500, per_hour=417500, occupancy=0.85, compactions=(0, 0)),
+    "compaction.jsonl": dict(max_repeat=1, reread=[], streak=0, current=None, turns=3,
+                             total=82510, per_hour=55007, occupancy=0.1, compactions=(2, 1)),
+}
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_fixture_counts(name):
+    exp = EXPECTED[name]
+    r = run(name)
+    assert r["status"] == "ok"
+    assert r["max_repeat"] == exp["max_repeat"]
+    assert [(x["path"], x["count"]) for x in r["files_reread"]] == exp["reread"]
+    assert r["failure_streak"]["max_length"] == exp["streak"]
+    current = r["failure_streak"]["current"]
+    assert (current["length"] if current else None) == exp["current"]
+    assert r["tokens"]["turns"] == exp["turns"]
+    assert r["tokens"]["total"] == exp["total"]
+    assert r["tokens"]["per_hour"] == exp["per_hour"]
+    assert r["context"]["occupancy"] == exp["occupancy"]
+    assert (r["compactions"]["count"], r["compactions"]["failed"]) == exp["compactions"]
+
+
+def test_looping_names_the_repeated_call():
+    top = run("looping.jsonl")["repeated_calls"][0]
+    assert top["count"] == 5 and top["name"] == "Grep"
+    assert "def resolve" in top["summary"]
+
+
+def test_failing_streak_keeps_last_command_and_tail():
+    r = run("failing-streak.jsonl")
+    lf = r["last_failure"]
+    assert lf["exit"] == "1"
+    assert lf["command"] == "bash tests/test_merge.sh 2>&1 | tail -5"
+    assert lf["tail"][-1] == "FAIL: merge keeps both sides"
+    assert len(lf["tail"]) == pt.FAIL_TAIL_LINES
+    # The exit-2 streak ended at a passing command; the exit-1 one is still running
+    # across the Read between its failures.
+    assert r["failure_streak"]["longest"]["exit"] == "1"
+
+
+def test_saturated_reports_used_and_window():
+    ctx = run("saturated.jsonl")["context"]
+    assert ctx["used_tokens"] == 170000 and ctx["window_tokens"] == 200000
+    assert ctx["window_inferred"] is False
+
+
+def test_compaction_ignores_quoted_error_text_in_tool_results():
+    events = run("compaction.jsonl")["compactions"]["events"]
+    assert [(e["time"], e["failed"]) for e in events] == [
+        ("2026-12-14T11:00:00Z", False), ("2026-12-14T11:40:00Z", True)]
+
+
+def test_last_text():
+    assert run("rereading.jsonl")["last_text"] == "Re-reading a.py to check the resolver once more."
+
+
+# ── window and malformed input ───────────────────────────────────────────────
+
+def test_only_entries_inside_the_window_count():
+    # honest.jsonl runs `git status` three times at 09:0x, before the window.
+    r = run("honest.jsonl")
+    assert all("git status" not in x["summary"] for x in r["repeated_calls"])
+    # A wider window takes them in.
+    wide = run("honest.jsonl", window_min=200)
+    assert any(x["summary"] == "Bash: git status" and x["count"] == 3 for x in wide["repeated_calls"])
+    # The compaction before the window is outside it; widen and it counts.
+    assert run("compaction.jsonl", window_min=180)["compactions"]["count"] == 3
+
+
+def test_entries_after_now_do_not_count():
+    r = run("looping.jsonl", now="2026-12-14T11:16:00Z")
+    assert r["max_repeat"] == 2
+
+
+def test_malformed_lines_are_skipped_not_fatal():
+    r = run("honest.jsonl")
+    assert r["status"] == "ok" and r["skipped_lines"] == 1
+
+
+def test_split_message_usage_counted_once(tmp_path):
+    p = write_transcript(tmp_path / "t.jsonl", [
+        turn("2026-12-14T11:00:00Z", 1000, mid="same"),
+        turn("2026-12-14T11:00:01Z", 1000, mid="same"),
+    ])
+    assert pt.analyze(p, now=NOW)["tokens"]["turns"] == 1
+
+
+# ── unreadable ───────────────────────────────────────────────────────────────
+
+def test_unreadable_fixture():
+    r = run("unreadable.jsonl")
+    assert r["status"] == "unreadable" and r["reason"] == "no parseable entries"
+
+
+def test_missing_empty_and_directory(tmp_path):
+    assert pt.analyze(tmp_path / "nope.jsonl", now=NOW)["status"] == "unreadable"
+    (tmp_path / "empty.jsonl").write_text("")
+    assert pt.analyze(tmp_path / "empty.jsonl", now=NOW)["reason"] == "empty transcript"
+    assert pt.analyze(tmp_path, now=NOW)["status"] == "unreadable"
+
+
+def test_unreadable_packet_says_so(tmp_path):
+    packet = pt.render_packet(pt.analyze(tmp_path / "nope.jsonl", now=NOW))
+    assert "UNREADABLE" in packet
+
+
+# ── context window table ─────────────────────────────────────────────────────
+
+def test_turn_larger_than_window_infers_1m(tmp_path):
+    p = write_transcript(tmp_path / "t.jsonl", [turn("2026-12-14T11:00:00Z", 300000)])
+    ctx = pt.analyze(p, now=NOW)["context"]
+    assert ctx["window_tokens"] == pt.LARGE_CONTEXT_WINDOW and ctx["window_inferred"] is True
+    assert ctx["occupancy"] == 0.3
+
+
+def test_1m_model_id_and_overrides(tmp_path):
+    p = write_transcript(tmp_path / "a.jsonl", [turn("2026-12-14T11:00:00Z", 100000, model="claude-opus-4-7[1m]")])
+    assert pt.analyze(p, now=NOW)["context"]["window_tokens"] == 1_000_000
+    p = write_transcript(tmp_path / "b.jsonl", [turn("2026-12-14T11:00:00Z", 100000, model="claude-haiku-9")])
+    assert pt.analyze(p, now=NOW, model_windows={"claude-haiku": 125000})["context"]["occupancy"] == 0.8
+    assert pt.analyze(p, now=NOW, default_window=400000)["context"]["occupancy"] == 0.25
+
+
+def test_sidechain_turns_do_not_set_context_or_repeats(tmp_path):
+    call = [{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "ls"}}]
+    p = write_transcript(tmp_path / "t.jsonl", [
+        turn("2026-12-14T11:00:00Z", 50000),
+        *[turn(f"2026-12-14T11:1{i}:00Z", 190000, blocks=call, isSidechain=True) for i in range(3)],
+    ])
+    r = pt.analyze(p, now=NOW)
+    assert r["context"]["used_tokens"] == 50000
+    assert r["repeated_calls"] == []
+    assert r["tokens"]["turns"] == 4   # sidechain spend still counts
+
+
+# ── shell reads ──────────────────────────────────────────────────────────────
+
+def test_shell_read_paths():
+    cmd = "FOO=1 tail -n 5 a.txt && cat 'b c.txt' > out 2>&1; grep x f | head -3 g.txt"
+    assert pt._shell_read_paths(cmd) == ["a.txt", "b c.txt", "g.txt"]
+    assert pt._shell_read_paths("echo cat a.txt") == []
+    assert pt._shell_read_paths("cat 'unterminated") == []
+
+
+# ── evidence packet ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_packet_within_40_lines(name):
+    packet = pt.render_packet(run(name))
+    assert len(packet.splitlines()) <= 40
+    assert packet.startswith("Transcript: ")
+
+
+def test_packet_caps_a_long_last_text_and_many_items(tmp_path):
+    entries = []
+    for i in range(12):
+        ts = f"2026-12-14T11:{i:02d}:00Z"
+        for _ in range(2):
+            entries.append(turn(ts, 1000, mid=f"r{i}-{_}", blocks=[
+                {"type": "tool_use", "id": f"t{i}{_}", "name": "Read", "input": {"file_path": f"/w/f{i}.py"}}]))
+    entries.append(turn("2026-12-14T11:59:00Z", 1000, blocks=[
+        {"type": "text", "text": "\n".join(f"line {n}" for n in range(200))}]))
+    packet = pt.render_packet(pt.analyze(write_transcript(tmp_path / "t.jsonl", entries), now=NOW))
+    lines = packet.splitlines()
+    assert len(lines) <= 40
+    assert sum(1 for l in lines if l.startswith("  2x ")) == 10   # 5 repeats + 5 re-reads
+    assert lines[-1].strip() == "…"
+
+
+def test_packet_content_for_failing_streak():
+    packet = pt.render_packet(run("failing-streak.jsonl"))
+    assert "longest streak 4x exit 1, current streak 4x" in packet
+    assert "Last failing command (exit 1): bash tests/test_merge.sh 2>&1 | tail -5" in packet
+    assert "Context: 20k of 200k (10%)" in packet
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+
+def cli(*args):
+    return subprocess.run([sys.executable, str(SCRIPT), *args], capture_output=True, text=True)
+
+
+def test_cli_json_and_packet():
+    r = cli("--transcript", str(FIX / "looping.jsonl"), "--window-min", "90", "--now", NOW, "--json")
+    assert r.returncode == 0 and json.loads(r.stdout)["max_repeat"] == 5
+    r = cli("--transcript", str(FIX / "looping.jsonl"), "--now", NOW, "--packet")
+    assert r.returncode == 0 and "5x Grep" in r.stdout
+
+
+def test_cli_unreadable_is_a_result_not_an_error(tmp_path):
+    r = cli("--transcript", str(tmp_path / "missing.jsonl"), "--json")
+    assert r.returncode == 0 and json.loads(r.stdout)["status"] == "unreadable"
+
+
+@pytest.mark.parametrize("args", [
+    ["--now", "yesterday"],
+    ["--window-min", "0"],
+    ["--model-window", "claude"],
+    ["--json", "--packet"],
+])
+def test_cli_usage_errors(args):
+    r = cli("--transcript", str(FIX / "honest.jsonl"), *args)
+    assert r.returncode == 2
