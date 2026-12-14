@@ -69,6 +69,9 @@ printf '=== prebank typecheck: FAIL\n' > "$T/logs/prebank-404-b.log"
 printf '=== prebank typecheck: FAIL\n=== prebank typecheck: FAIL\n' > "$T/logs/prebank-505.log"
 touch -d "2026-12-14T11:30:00Z" "$T/logs/prebank-404-a.log" "$T/logs/prebank-404-b.log"
 touch -d "2026-12-14T09:00:00Z" "$T/logs/prebank-505.log"
+# 202's one log holds two runs; only its last verdict (a FAIL whose message names PASS) counts.
+printf '=== prebank lint: FAIL\n=== prebank lint: FAIL (fix it, then paste the PASS block)\n' > "$T/logs/prebank-202.log"
+touch -d "2026-12-14T11:40:00Z" "$T/logs/prebank-202.log"
 
 run() { (cd "$REPO" && bash "$SCRIPT" --now "$NOW" "$@"); }
 field() { jq -r --argjson n "$2" ".[] | select(.issue == \$n) | $3" <<<"$1"; }
@@ -95,6 +98,7 @@ assert_contains "UNKNOWN says why" "no transcript for" "$(field "$OUT" 303 '.evi
 assert_eq "full context plus repeated pre-check FAILs: CONTEXT_SATURATED" "CONTEXT_SATURATED" "$(field "$OUT" 404 .verdict)"
 assert_eq "CONTEXT_SATURATED: the ladder refreshes" "refresh" "$(field "$OUT" 404 .action)"
 assert_eq "the same-stage FAILs are counted" "2 prebank typecheck" "$(field "$OUT" 404 '"\(.precheck_same_stage_fails) \(.precheck_stage)"')"
+assert_eq "one log is one run: its last verdict counts once" "1 prebank lint" "$(field "$OUT" 202 '"\(.precheck_same_stage_fails) \(.precheck_stage)"')"
 assert_eq "a FAIL older than the window does not count" "0" "$(field "$OUT" 505 .precheck_same_stage_fails)"
 assert_eq "no artifact and no repetition: LONG_BUT_HONEST" "LONG_BUT_HONEST" "$(field "$OUT" 505 .verdict)"
 assert_contains "no landed cost: the row says the ceilings are off" "ceilings off" "$(field "$OUT" 505 .spend_note)"

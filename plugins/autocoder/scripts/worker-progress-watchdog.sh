@@ -11,7 +11,8 @@
 #
 # WHAT ONE TICK DOES, per open issue labelled `working`:
 #   1. Tracker: the claim time (this worktree's claim record, else the newest `🔒 claim` comment), the
-#      last comment's time, and whether a READY comment exists (--ready-regex, the queue's own rule).
+#      last comment's time (autocoder's claim and work-started comments left out), and whether a READY
+#      comment exists (--ready-regex, the queue's own rule).
 #   2. Worktree: the worktree whose branch names the issue (worker-pane-lib.sh), its last commit time
 #      and dirty file count, and its pane in the swarm manifest.
 #   3. Transcript: the worker session's Claude Code transcript on this host: the session the worktree's
@@ -19,8 +20,8 @@
 #      else the newest session in the project directory for the worktree's path. progress_transcript.py
 #      (#603) reads its last window. None found: the verdict is UNKNOWN, with the reason. A pane capture
 #      is never read.
-#   4. Pre-check logs (`workers.verdictLogs`, as the verdict watchdog reads them): FAIL verdict lines on
-#      the same stage, in logs naming the issue that were written inside the window.
+#   4. Pre-check logs (`workers.verdictLogs`, as the verdict watchdog reads them): runs that FAILed on
+#      the same stage, one run per log (its last verdict line), in logs naming the issue written inside the window.
 #   5. Spend, in tokens: the transcript's tokens since the claim (capped at a week), against the median
 #      cost of the last 50 landed issues of the past 30 days. A landed issue's cost is the last cost this
 #      watchdog saw for it before it went (a `landed` ledger event after that tick), or a numeric `cost`
@@ -232,6 +233,10 @@ def comments_of(issue):
 
 
 CLAIM_RE = re.compile(r"🔒 claim \S+ (\d{10,})")
+# autocoder's own claim and work-started comments (issue-spec.sh's BOOKKEEPING_RE): not the worker speaking.
+BOOKKEEPING_RE = re.compile(r"^🔒 \[autocoder-claim\]|^🔒 claim [^ ]+ [0-9]+( start=[0-9]+)?( wt=.*)?$"
+                            r"|^🤖 \*\*Automated Fix Started|^🚀 \*\*Enhancement Implementation Started"
+                            r"|^🤖 \*\*Implementation Started")
 
 
 def claim_time(rec, comments):
@@ -298,13 +303,16 @@ def precheck_fails(issue):
                 lines = open(f, errors="replace").read().splitlines()
             except OSError:
                 continue
-            for line in lines:
-                if not PATTERN.search(line):
-                    continue
-                tok = re.search(r"PASS|FAIL", line)
-                if tok and tok.group(0) == "FAIL":
-                    stage = line.split(":", 1)[0].strip("= ").strip()
-                    stages[stage] = stages.get(stage, 0) + 1
+            # One run per log: its last verdict line (the log's mtime dates it; earlier lines may be older
+            # than the window). The verdict is the first PASS or FAIL after the stage's colon.
+            verdicts = [line for line in lines if PATTERN.search(line)]
+            if not verdicts:
+                continue
+            stage, _, rest = verdicts[-1].partition(":")
+            tok = re.search(r"PASS|FAIL", rest) or re.search(r"PASS|FAIL", verdicts[-1])
+            if tok and tok.group(0) == "FAIL":
+                stage = stage.strip("= ").strip()
+                stages[stage] = stages.get(stage, 0) + 1
     if not stages:
         return 0, None
     stage = max(stages, key=lambda s: (stages[s], s))
@@ -361,8 +369,9 @@ for key, last in list(seen.items()):
             break
 for n, evs in landed.items():
     for at, detail in evs:
-        if pl._finite(detail.get("cost")) and detail["cost"] > 0:
-            samples.append({"issue": n, "cost": detail["cost"], "at": at})
+        cost = pl.to_epoch(detail.get("cost"))   # a number, or the string issue_event writes
+        if cost is not None and cost > 0:
+            samples.append({"issue": n, "cost": cost, "at": at})
 by_issue = {}
 for s in samples:
     if pl._finite(s.get("at")) and pl._finite(s.get("cost")) and now - s["at"] <= SAMPLE_DAYS * 86400:
@@ -389,7 +398,8 @@ for line in open(gathered):
     comments = comments_of(g.get("tracker") or {})
     claimed = claim_time(g, comments)
     record = {"issue": n, "priority": g.get("priority"), "claimed_at": claimed,
-              "last_comment_at": comments[-1][0] if comments else None,
+              "last_comment_at": next((at for at, body in reversed(comments)
+                                       if not BOOKKEEPING_RE.search(body.strip())), None),
               "last_commit_at": g.get("head_ts"),
               "ready": any(READY_RE.search(body) for _, body in comments),
               "dirty": g.get("dirty")}
