@@ -220,9 +220,11 @@ def _read_tail(path, stop_before):
     watchdog reads one per worker on every tick, so only the tail is read. Claude
     Code appends entries as they happen, so timestamps are near-monotonic;
     `stop_before` carries slack for small disorder. The trade-off: an in-window
-    entry written before an entry older than the slack is not seen. Returns (entries in file order, skipped line
-    count, whether the read reached the start of the file). Only a regular file
-    is opened: a FIFO would block the caller.
+    entry written before an entry older than the slack is not seen.
+
+    Returns (entries in file order, skipped line count, whether the read reached
+    the start of the file). Only a regular file is opened: a FIFO would block
+    the caller.
     """
     st = os.stat(path)
     if stat.S_ISDIR(st.st_mode):
@@ -582,6 +584,8 @@ def main(argv=None):
         now = _parse_ts(args.now)
         if now is None:
             ap.error(f"--now is not an ISO-8601 time: {args.now!r}")
+        if not 1970 <= now.year <= 9000:
+            ap.error(f"--now must fall between the years 1970 and 9000: {args.now!r}")
 
     result = analyze(args.transcript, window_min=args.window_min, now=now,
                      model_windows=dict(args.model_window), default_window=args.default_window)

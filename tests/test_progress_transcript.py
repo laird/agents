@@ -257,6 +257,8 @@ def test_cli_unreadable_is_a_result_not_an_error(tmp_path):
 
 @pytest.mark.parametrize("args", [
     ["--now", "yesterday"],
+    ["--now", "0001-01-01T00:10:00+05:00"],
+    ["--now", "9999-12-31T23:59:59-05:00"],
     ["--window-min", "0"],
     ["--window-min", "99999999999999"],
     ["--model-window", "claude"],
@@ -368,3 +370,5 @@ def test_huge_token_counts_count_as_zero(tmp_path):
 def test_window_reaching_before_year_one(tmp_path):
     p = write_transcript(tmp_path / "t.jsonl", [turn("0001-01-01T00:05:00Z", 1000)])
     assert pt.analyze(p, now="0001-01-01T00:10:00Z")["status"] == "ok"
+    r = cli("--transcript", str(p), "--now", "0001-01-01T00:10:00Z")
+    assert r.returncode == 2 and "1970" in r.stderr
