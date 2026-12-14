@@ -708,6 +708,7 @@ This is a contract. Field set **version 1**:
 | `decomposed` | `issue_update --add-label decomposed` | `children` (from `AUTOCODER_EVENT_CHILDREN`) |
 | `deployed` | `deploy.sh`, after the check passes | `environment`, `sha`, `deployment` |
 | `released-tag` | `release.sh` | `tag`, `sha`, `environment` |
+| `progress-flagged` | `worker-progress-watchdog.sh`, the first time an issue is flagged in a rung of the progress ladder | `verdict`, `evidence` (first 300 characters), `cost` (tokens since the claim), `rung` |
 | `ctl` | `autocoder-ctl.sh`, after each command's result (not `help` or `status`); `issue` is the target when that is an issue number, else `null` | `action`, `target`, `ok` (boolean), `exit`, `actor`, `summary` (the result's `detail`, first 200 characters) |
 
 An issue counts as deployed or released once its `landed` sha is an ancestor of the

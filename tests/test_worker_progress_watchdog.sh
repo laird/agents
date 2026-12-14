@@ -1,0 +1,143 @@
+#!/bin/bash
+source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+# tests/test_worker_progress_watchdog.sh — pins worker-progress-watchdog.sh (#606, part of #602): one row
+# per claimed issue with a verdict, its evidence and the ladder's action; UNKNOWN without a transcript;
+# an idempotent repeated tick; a dry run that writes nothing.
+#
+# The fleet is a scratch repository with one worktree per issue (the branch names the issue), the file
+# issue backend, a private Claude projects directory holding fixture transcripts (the #603 fixtures,
+# whose windows end at NOW), pre-check logs aged with touch, and a private ledger and state directory.
+
+set -u
+PASS=0; FAIL=0
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
+SCRIPT="$ROOT/plugins/autocoder/scripts/worker-progress-watchdog.sh"
+FIX="$ROOT/tests/fixtures/progress-transcripts"
+NOW="2026-12-14T12:00:00Z"
+
+pass() { echo "PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 — expected '$2', got '$3'"; fi; }
+assert_contains() { if printf '%s' "$3" | grep -qF -- "$2"; then pass "$1"; else fail "$1 — '$2' not in: $3"; fi; }
+
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+export AUTOCODER_ISSUE_EVENTS="$T/issue-events.jsonl"
+export AUTOCODER_CLAUDE_PROJECTS_DIR="$T/projects"
+export PROGRESS_WATCHDOG_STATE_DIR="$T/state"
+unset AUTOCODER_VERDICT_LOGS AUTOCODER_VERDICT_PATTERN
+mkdir -p "$T/projects" "$T/logs"
+
+# ── The repository, its worktrees and the tracker ───────────────────────────────────────
+REPO="$T/repo"
+mkdir -p "$REPO"
+git -C "$REPO" init -q -b main
+commit_at() { # commit_at <dir> <iso>
+  GIT_AUTHOR_DATE="$2" GIT_COMMITTER_DATE="$2" git -C "$1" -c user.name=t -c user.email=t@t commit -q --allow-empty -m "at $2"
+}
+commit_at "$REPO" "2026-12-14T08:00:00Z"   # four hours before NOW: outside the 90-minute window
+ISSUES="$T/.issues"
+mkdir -p "$ISSUES/open" "$ISSUES/working" "$ISSUES/blocked" "$ISSUES/closed"
+cat > "$REPO/.autocoder.json" <<EOF
+{
+  "issueSource": "file",
+  "issueDir": "$ISSUES",
+  "workers": {"verdictLogs": ["$T/logs/*.log"]}
+}
+EOF
+for n in 101 202 303 404 505; do
+  printf -- '---\nnumber: %s\ntitle: issue %s\nlabels: [P2, working]\n---\nbody of %s\n' "$n" "$n" "$n" > "$ISSUES/working/$n.md"
+  git -C "$REPO" worktree add -q "$T/wt-$n" -b "feature/issue-$n" HEAD 2>/dev/null
+done
+printf -- '---\nnumber: 606\ntitle: unclaimed\nlabels: [P2]\n---\nnot claimed\n' > "$ISSUES/open/606.md"
+commit_at "$T/wt-202" "2026-12-14T11:45:00Z"   # 202 committed inside the window
+
+# Transcripts: 101 through its worktree's claim record (a session id found in any project directory);
+# the rest in the project directory named after the worktree path. 303 has none.
+proj() { printf '%s/%s' "$T/projects" "$(printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g')"; }
+mkdir -p "$T/projects/elsewhere"
+cp "$FIX/looping.jsonl" "$T/projects/elsewhere/sess-101.jsonl"
+printf '101 %s sess-101\n' "$(( $(date -u -d 2026-12-14T10:00:00Z +%s) * 1000 ))" \
+  > "$(git -C "$T/wt-101" rev-parse --absolute-git-dir)/autocoder-worker-state"
+for pair in 202:honest 404:saturated 505:honest; do
+  n="${pair%%:*}"; d="$(proj "$(cd "$T/wt-$n" && pwd -P)")"
+  mkdir -p "$d"; cp "$FIX/${pair#*:}.jsonl" "$d/s-$n.jsonl"
+done
+# 404 failed the same pre-check stage twice inside the window; 505's FAIL is older than the window.
+printf '=== prebank typecheck: FAIL\n' > "$T/logs/prebank-404-a.log"
+printf '=== prebank typecheck: FAIL\n' > "$T/logs/prebank-404-b.log"
+printf '=== prebank typecheck: FAIL\n=== prebank typecheck: FAIL\n' > "$T/logs/prebank-505.log"
+touch -d "2026-12-14T11:30:00Z" "$T/logs/prebank-404-a.log" "$T/logs/prebank-404-b.log"
+touch -d "2026-12-14T09:00:00Z" "$T/logs/prebank-505.log"
+
+run() { (cd "$REPO" && bash "$SCRIPT" --now "$NOW" "$@"); }
+field() { jq -r --argjson n "$2" ".[] | select(.issue == \$n) | $3" <<<"$1"; }
+flagged() { cat "$AUTOCODER_ISSUE_EVENTS" 2>/dev/null | grep -c '"progress-flagged"'; }
+
+# ── --dry-run writes nothing ─────────────────────────────────────────────────────────────
+OUT="$(run --once --json --dry-run)"
+assert_eq "dry run: one row per claimed issue (the unclaimed one left out)" "101 202 303 404 505" "$(jq -r '[.[].issue] | sort | map(tostring) | join(" ")' <<<"$OUT")"
+assert_eq "dry run writes no state" "" "$(ls -A "$T/state" 2>/dev/null)"
+assert_eq "dry run records no event" "0" "$(flagged)"
+
+# ── A real tick: the verdicts and the ladder's actions ───────────────────────────────────
+OUT="$(run --once --json)"
+assert_eq "looping worker: LOOPING" "LOOPING" "$(field "$OUT" 101 .verdict)"
+assert_eq "looping worker: the ladder nudges" "nudge" "$(field "$OUT" 101 .action)"
+assert_contains "looping evidence names the repeated calls" "identical tool calls" "$(field "$OUT" 101 '.evidence | join("; ")')"
+assert_contains "the claim record's session is the transcript" "sess-101.jsonl" "$(field "$OUT" 101 .transcript)"
+assert_eq "the claim time comes from the claim record" "2026-12-14T10:00:00Z" "$(field "$OUT" 101 .claimed_at)"
+assert_eq "a commit inside the window: PROGRESSING" "PROGRESSING" "$(field "$OUT" 202 .verdict)"
+assert_eq "PROGRESSING takes no action" "none" "$(field "$OUT" 202 .action)"
+assert_eq "no transcript: UNKNOWN" "UNKNOWN" "$(field "$OUT" 303 .verdict)"
+assert_eq "UNKNOWN is a status line, never an action" "status" "$(field "$OUT" 303 .action)"
+assert_contains "UNKNOWN says why" "no transcript for" "$(field "$OUT" 303 '.evidence | join("; ")')"
+assert_eq "full context plus repeated pre-check FAILs: CONTEXT_SATURATED" "CONTEXT_SATURATED" "$(field "$OUT" 404 .verdict)"
+assert_eq "CONTEXT_SATURATED: the ladder refreshes" "refresh" "$(field "$OUT" 404 .action)"
+assert_eq "the same-stage FAILs are counted" "2 prebank typecheck" "$(field "$OUT" 404 '"\(.precheck_same_stage_fails) \(.precheck_stage)"')"
+assert_eq "a FAIL older than the window does not count" "0" "$(field "$OUT" 505 .precheck_same_stage_fails)"
+assert_eq "no artifact and no repetition: LONG_BUT_HONEST" "LONG_BUT_HONEST" "$(field "$OUT" 505 .verdict)"
+assert_contains "no landed cost: the row says the ceilings are off" "ceilings off" "$(field "$OUT" 505 .spend_note)"
+assert_eq "the spend is counted from the transcript" "true" "$(field "$OUT" 101 '.cost > 0')"
+assert_eq "two flagged issues: two progress-flagged events" "2" "$(flagged)"
+EV="$(grep '"progress-flagged"' "$AUTOCODER_ISSUE_EVENTS" | jq -c 'select(.issue == 101)')"
+assert_eq "the event carries the verdict" "LOOPING" "$(jq -r .detail.verdict <<<"$EV")"
+assert_eq "the event carries the cost" "true" "$(jq -r '(.detail.cost | tonumber) > 0' <<<"$EV")"
+assert_contains "the event carries the evidence" "identical tool calls" "$(jq -r .detail.evidence <<<"$EV")"
+STATE_FILE="$(ls "$T/state"/ladder-*.json)"
+assert_eq "the ladder state names the nudge" "nudged" "$(jq -r '.issues["101"].rung' "$STATE_FILE")"
+
+# ── The same tick again: idempotent ──────────────────────────────────────────────────────
+BEFORE="$(cat "$STATE_FILE")"
+OUT2="$(run --once --json)"
+assert_eq "a repeated tick records no second progress-flagged" "2" "$(flagged)"
+assert_eq "a repeated tick leaves the same state" "$BEFORE" "$(cat "$STATE_FILE")"
+assert_eq "a repeated tick takes no second action" "none" "$(field "$OUT2" 101 .action)"
+
+# A later tick inside the nudge's deadline waits, and records no new flag at the same rung.
+OUT3="$(cd "$REPO" && bash "$SCRIPT" --now "2026-12-14T12:10:00Z" --json)"
+assert_eq "inside the deadline the ladder waits" "wait" "$(field "$OUT3" 101 .action)"
+assert_eq "still flagged at the same rung: no new event" "2" "$(flagged)"
+
+# ── Spend ceilings ───────────────────────────────────────────────────────────────────────
+OUT="$(run --json --dry-run --issue 202 --median-cost 1000)"
+assert_eq "cost past the hard ceiling: OVERBUDGET" "OVERBUDGET" "$(field "$OUT" 202 .verdict)"
+assert_eq "--issue keeps only that issue" "1" "$(jq length <<<"$OUT")"
+# A landed event after a tick that saw the issue's cost makes that cost a landed sample.
+printf '{"v":1,"ts":"2026-12-14T12:15:00Z","repo":null,"issue":505,"event":"landed","detail":{"sha":"x"}}\n' >> "$AUTOCODER_ISSUE_EVENTS"
+OUT="$(cd "$REPO" && bash "$SCRIPT" --now "2026-12-14T12:20:00Z" --json --dry-run)"
+assert_contains "a landed issue's last seen cost sets the median" "over 1 landed issue" "$(field "$OUT" 101 .spend_note)"
+
+# ── The evidence packet ──────────────────────────────────────────────────────────────────
+PK="$(run --packet --dry-run --issue 101)"
+assert_contains "the packet heads with the verdict" "#101 LOOPING" "$PK"
+assert_contains "the packet carries the transcript evidence" "Repeated identical calls:" "$PK"
+assert_contains "the packet carries the spend" "Cost since claim:" "$PK"
+
+# ── Usage ────────────────────────────────────────────────────────────────────────────────
+bash "$SCRIPT" --bogus >/dev/null 2>&1; assert_eq "an unknown argument exits 2" "2" "$?"
+bash "$SCRIPT" --issue abc >/dev/null 2>&1; assert_eq "a non-numeric --issue exits 2" "2" "$?"
+
+echo ""
+echo "Results: $PASS passed, $FAIL failed"
+[ "$FAIL" -eq 0 ]
