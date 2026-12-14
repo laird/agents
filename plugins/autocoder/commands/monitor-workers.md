@@ -431,8 +431,10 @@ out.
 
 ```bash
 # Each Bash call is a fresh shell: re-run the "Resolve SCRIPT_DIR" block above in this same call.
-PROGRESS_ROWS=$(mktemp "${TMPDIR:-/tmp}/progress-rows.XXXXXX")
-"${SCRIPT_DIR}/worker-progress-watchdog.sh" --once --json > "$PROGRESS_ROWS"   # the tick: saves the ladder state
+# A fixed path: the per-row calls below run in fresh shells and must find the same file.
+PROGRESS_ROWS="$(git rev-parse --git-common-dir)/autocoder-progress-rows.json"
+"${SCRIPT_DIR}/worker-progress-watchdog.sh" --once --json > "$PROGRESS_ROWS" \
+  || echo "❌ progress watchdog failed (exit $?): this tick judged nothing; report it, do not read it as all clear"
 jq -r '.[] | "#\(.issue) \(.verdict) -> \(.action) (rung \(.rung)): \(.evidence | join("; "))"' "$PROGRESS_ROWS"
 jq -r '.[] | select(.action | IN("nudge","refresh","restaff","escalate")) | .issue' "$PROGRESS_ROWS"   # the flagged rows
 ```
@@ -440,8 +442,10 @@ jq -r '.[] | select(.action | IN("nudge","refresh","restaff","escalate")) | .iss
 **For each flagged row** (its `action` is `nudge`, `refresh`, `restaff` or `escalate`):
 
 1. **Read only its evidence packet** (about 40 lines: the verdict and its evidence, claim,
-   commit, comment and READY times, pre-check fails, spend against the median, and the
-   transcript's last window). Do not open the worker's pane or its whole transcript.
+   commit and comment times, READY (yes/no), pre-check fails, spend against the median, and the
+   transcript's last window). Do not open the worker's pane or its whole transcript. The
+   packet re-judges from the state the tick just saved, so its header's action can read
+   `wait` or a later rung: act on the row in the rows file, not on the packet's header.
 
    ```bash
    "${SCRIPT_DIR}/worker-progress-watchdog.sh" --packet --dry-run --issue <N>   # read-only: no state, no event
@@ -454,6 +458,7 @@ jq -r '.[] | select(.action | IN("nudge","refresh","restaff","escalate")) | .iss
 3. **Act on that row only:**
 
    ```bash
+   PROGRESS_ROWS="$(git rev-parse --git-common-dir)/autocoder-progress-rows.json"   # the file the tick wrote
    "${SCRIPT_DIR}/worker-progress-act.sh" --rows "$PROGRESS_ROWS" --issue <N> --diagnosis-file "<N>=<diagnosis file>"
    # add --escalate-label needs-design when the diagnosis says the approach, not the worker, is wrong
    ```
@@ -496,8 +501,8 @@ further action until it progresses again; a new claim starts its ladder afresh.
   diagnosis quotes the packet; a verdict with no evidence is a bug in the watchdog, not
   grounds to act.
 - **One action per issue per tick.** The ladder saves its state before anything is done, so
-  an action is taken at most once, and `worker-progress-act.sh` records each step so a rerun
-  never repeats one that succeeded.
+  each action is chosen once; `worker-progress-act.sh` records each step, so the next tick
+  retries only a step that failed and never repeats one that succeeded.
 - **Only escalation ends work without a human, and it hands the issue to one.** The hard
   ceiling (and any escalation) labels the issue and releases `working` in the same step, so it
   lands in `/review-blocked`; no rung closes an issue or discards a branch.
