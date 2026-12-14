@@ -55,6 +55,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 
 DEFAULT_WINDOW_MIN = 90
@@ -68,6 +69,8 @@ MODEL_WINDOWS = {}
 LAST_TEXT_MAX = 600
 FAIL_TAIL_LINES = 8
 PACKET_MAX_LINES = 40
+READ_CHUNK = 1 << 20     # bytes read per step from the end of the transcript
+READ_SLACK_MIN = 10      # read this far before the window, for out-of-order timestamps
 
 SHELL_TOOLS = {"Bash", "PowerShell"}
 READ_TOOLS = {"Read"}
@@ -95,6 +98,17 @@ def _parse_ts(value):
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=_dt.timezone.utc)
     return ts
+
+
+def _str(value):
+    """A non-empty string field, or None. Entries come from a file, so every field
+    is checked before use: a wrong type skips the field, never the run."""
+    return value if isinstance(value, str) and value else None
+
+
+def _int(value):
+    """A token count: an int or float (never a bool), else 0."""
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
 
 
 def _iso(ts):
@@ -184,6 +198,61 @@ def _window_for(model, used, table, default):
     return window, False
 
 
+class _NotRegular(OSError):
+    pass
+
+
+def _read_tail(path, stop_before):
+    """Parse the transcript from its end back to the first entry older than `stop_before`.
+
+    Transcripts grow for the life of a session (hundreds of MB is common) and the
+    watchdog reads one per worker on every tick, so only the tail is read. An
+    entry's timestamp is near-monotonic in the file; `stop_before` already
+    carries some slack for that. Returns (entries in file order, skipped line
+    count, whether the read reached the start of the file). Only a regular file
+    is opened: a FIFO would block the caller.
+    """
+    st = os.stat(path)
+    if stat.S_ISDIR(st.st_mode):
+        raise IsADirectoryError(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise _NotRegular(path)
+    entries, skipped = [], 0
+    with open(path, "rb") as fh:
+        pos = fh.seek(0, os.SEEK_END)
+        buf = b""
+        while True:
+            if pos > 0:
+                step = min(READ_CHUNK, pos)
+                pos -= step
+                fh.seek(pos)
+                buf = fh.read(step) + buf
+                parts = buf.split(b"\n")
+                buf, lines = parts[0], parts[1:]   # parts[0] may be a partial line
+            else:
+                lines, buf = [buf], b""
+            for raw in reversed(lines):
+                line = raw.decode("utf-8", errors="replace").strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    skipped += 1
+                    continue
+                if not isinstance(obj, dict):
+                    skipped += 1
+                    continue
+                entries.append(obj)
+                ts = _parse_ts(obj.get("timestamp"))
+                if ts is not None and ts < stop_before:
+                    entries.reverse()
+                    return entries, skipped, False
+            if pos == 0 and not buf:
+                entries.reverse()
+                return entries, skipped, True
+
+
 def _unreadable(path, reason, window_min):
     return {
         "status": "unreadable",
@@ -214,37 +283,26 @@ def analyze(path, window_min=DEFAULT_WINDOW_MIN, now=None, model_windows=None,
         table.update(model_windows)
 
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            lines = fh.readlines()
+        entries, skipped, whole_file = _read_tail(path, start - _dt.timedelta(minutes=READ_SLACK_MIN))
     except FileNotFoundError:
         return _unreadable(path, "no such file", window_min)
     except IsADirectoryError:
         return _unreadable(path, "is a directory", window_min)
+    except _NotRegular:
+        return _unreadable(path, "not a regular file", window_min)
     except OSError as exc:
         return _unreadable(path, f"cannot read: {exc.strerror or exc}", window_min)
-
-    entries, skipped = [], 0
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            skipped += 1
-            continue
-        if not isinstance(obj, dict):
-            skipped += 1
-            continue
-        entries.append(obj)
     if not entries:
         return _unreadable(path, "no parseable entries" if skipped else "empty transcript", window_min)
 
+    # When the read stopped short of the file's start, the session began before
+    # the window and the whole window counts towards tokens per hour.
     first_ts = None
-    for obj in entries:
-        ts = _parse_ts(obj.get("timestamp"))
-        if ts and (first_ts is None or ts < first_ts):
-            first_ts = ts
+    if whole_file:
+        for obj in entries:
+            ts = _parse_ts(obj.get("timestamp"))
+            if ts and (first_ts is None or ts < first_ts):
+                first_ts = ts
 
     calls = {}            # tool_use_id -> (name, input)
     call_groups = {}      # (name, hash) -> {"name", "arg_hash", "count", "summary"}
@@ -271,8 +329,8 @@ def analyze(path, window_min=DEFAULT_WINDOW_MIN, now=None, model_windows=None,
         if etype == "system":
             if obj.get("subtype") == "compact_boundary":
                 meta = obj.get("compactMetadata") if isinstance(obj.get("compactMetadata"), dict) else {}
-                compactions.append({"time": _iso(ts), "trigger": meta.get("trigger"),
-                                    "pre_tokens": meta.get("preTokens"), "failed": False})
+                compactions.append({"time": _iso(ts), "trigger": _str(meta.get("trigger")),
+                                    "pre_tokens": _int(meta.get("preTokens")) or None, "failed": False})
             elif FAILED_COMPACT_RE.search(str(obj.get("content", ""))):
                 compactions.append({"time": _iso(ts), "trigger": "auto", "pre_tokens": None, "failed": True})
             continue
@@ -288,7 +346,7 @@ def analyze(path, window_min=DEFAULT_WINDOW_MIN, now=None, model_windows=None,
             usage = msg.get("usage") if isinstance(msg.get("usage"), dict) else None
             if usage:
                 # One API message is split over several entries that repeat its usage.
-                key = msg.get("id") or obj.get("requestId") or obj.get("uuid")
+                key = _str(msg.get("id")) or _str(obj.get("requestId")) or _str(obj.get("uuid")) or f"line-{in_window}"
                 if key not in usage_seen:
                     usage_seen.add(key)
                     turns += 1
@@ -296,14 +354,12 @@ def analyze(path, window_min=DEFAULT_WINDOW_MIN, now=None, model_windows=None,
                                         ("cache_creation", "cache_creation_input_tokens"),
                                         ("cache_read", "cache_read_input_tokens"),
                                         ("output", "output_tokens")):
-                        value = usage.get(field)
-                        if isinstance(value, (int, float)):
-                            tokens[name] += int(value)
+                        tokens[name] += _int(usage.get(field))
                 if not sidechain:
-                    used = sum(int(usage.get(f) or 0) for f in (
+                    used = sum(_int(usage.get(f)) for f in (
                         "input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
                     if used > 0:
-                        model = msg.get("model")
+                        model = _str(msg.get("model"))
                         window, inferred = _window_for(model, used, table, default_window)
                         context = {"model": model, "used_tokens": used, "window_tokens": window,
                                    "occupancy": round(used / window, 3), "window_inferred": inferred,
@@ -319,7 +375,7 @@ def analyze(path, window_min=DEFAULT_WINDOW_MIN, now=None, model_windows=None,
                     name = str(block.get("name", "?"))
                     tool_input = block.get("input")
                     tool_calls += 1
-                    if block.get("id"):
+                    if _str(block.get("id")):
                         calls[block["id"]] = (name, tool_input)
                     key = (name, _arg_hash(tool_input))
                     group = call_groups.setdefault(key, {
@@ -340,7 +396,7 @@ def analyze(path, window_min=DEFAULT_WINDOW_MIN, now=None, model_windows=None,
             for block in content:
                 if not isinstance(block, dict) or block.get("type") != "tool_result":
                     continue
-                name, tool_input = calls.get(block.get("tool_use_id"), (None, None))
+                name, tool_input = calls.get(_str(block.get("tool_use_id")), (None, None))
                 if name not in SHELL_TOOLS:
                     continue
                 text = _result_text(block.get("content"))

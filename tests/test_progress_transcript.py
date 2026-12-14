@@ -8,6 +8,7 @@ transcript. Every fixture ends its window at NOW. No network, no real ~/.claude.
 
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -263,3 +264,72 @@ def test_cli_unreadable_is_a_result_not_an_error(tmp_path):
 def test_cli_usage_errors(args):
     r = cli("--transcript", str(FIX / "honest.jsonl"), *args)
     assert r.returncode == 2
+
+
+# ── hostile input: odd field types, special files, the tail read ─────────────
+
+ODD_VALUES = [None, 5, 1.5, True, "x", ["a"], {"k": "v"}]
+
+
+def _paths(obj, prefix=()):
+    """Every key path in a JSON object."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            yield prefix + (k,)
+            yield from _paths(v, prefix + (k,))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            yield from _paths(v, prefix + (i,))
+
+
+def _set(obj, path, value):
+    for key in path[:-1]:
+        obj = obj[key]
+    obj[path[-1]] = value
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_any_field_of_any_type_never_crashes(tmp_path, name):
+    entries = [json.loads(l) for l in (FIX / name).read_text().splitlines()
+               if l.strip() and l.lstrip().startswith("{") and l.rstrip().endswith("}")]
+    p = tmp_path / "t.jsonl"
+    for i, entry in enumerate(entries):
+        for path in _paths(entry):
+            if path == ("timestamp",):
+                continue   # an entry without a usable timestamp is simply outside the window
+            for value in ODD_VALUES:
+                mutated = json.loads(json.dumps(entry))
+                _set(mutated, path, value)
+                write_transcript(p, entries[:i] + [mutated] + entries[i + 1:])
+                r = pt.analyze(p, now=NOW)
+                assert r["status"] == "ok", (path, value)
+                pt.render_packet(r)
+
+
+def test_fifo_is_unreadable_not_a_hang(tmp_path):
+    fifo = tmp_path / "pipe.jsonl"
+    os.mkfifo(fifo)
+    r = pt.analyze(fifo, now=NOW)
+    assert r["status"] == "unreadable" and r["reason"] == "not a regular file"
+
+
+def test_tail_read_stops_before_the_window(tmp_path):
+    # The garbage line sits before an entry older than the window: never read.
+    p = tmp_path / "t.jsonl"
+    p.write_text("not json\n" + "\n".join(json.dumps(e) for e in [
+        turn("2026-12-14T08:00:00Z", 1000), turn("2026-12-14T11:00:00Z", 2000)]) + "\n")
+    r = pt.analyze(p, now=NOW)
+    assert r["skipped_lines"] == 0 and r["tokens"]["turns"] == 1
+    assert r["tokens"]["hours"] == 1.5   # the session began before the window
+
+
+def test_session_starting_inside_the_window_uses_its_own_span(tmp_path):
+    p = write_transcript(tmp_path / "t.jsonl", [turn("2026-12-14T11:30:00Z", 3000)])
+    assert pt.analyze(p, now=NOW)["tokens"]["hours"] == 0.5
+
+
+@pytest.mark.parametrize("name", sorted(EXPECTED))
+def test_small_read_chunks_give_the_same_result(monkeypatch, name):
+    whole = run(name)
+    monkeypatch.setattr(pt, "READ_CHUNK", 37)
+    assert run(name) == whole
