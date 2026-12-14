@@ -45,6 +45,7 @@ auto-detected — uses `agent_status` as a BUSY fast path plus the same double-s
    - **Watch gate efficiency** (Step 2b) — Read every live or recent merge gate (duration, passes and re-gates, test-selection size, current stage) and name the remedy for each warning, so a train that is churning or testing too broadly is seen while it runs, not after
 3. **Detect stale "working" labels** — Find issues tagged "working" with no agent activity in the last hour; ask to remove (claims whose owner process is dead and that have no branch are released at once by `sweep-abandoned-claims.sh`)
 4. **Restart unhealthy workers** — Detect workers that are stalled AND consuming high memory (e.g. a wedged agent that ran out of context), and restart them in place on the same worktree/issue
+   - **Catch workers busy going nowhere** (Step 3c) — Run the progress watchdog: a worker looping on the same failure, holding a saturated context, or spending past the ceiling gets a nudge, a fresh session, a re-staff, or an escalation, one rung per tick, each with a diagnosis from its evidence packet
 5. **Find unblocked issues** — List open issues without blocking labels
 6. **Dispatch idle workers** — Write a dispatch file (`dispatch-issue.sh`) for a worker that runs the fix loop (the default); send `/autocoder:fix <issue_number>` via the multiplexer (tmux/cmux/herdr) only to a worker that runs none
 7. **Scale the fleet dynamically** — Create workers+worktrees (`add-worker`) when the claimable queue outgrows the fleet, and retire idle workers (`remove-worker --remove-worktree`) once their work is banked, so capacity tracks the queue in both directions
@@ -416,6 +417,115 @@ It records `verdict` and `verdict-nudged` lifecycle events, which the weekly rep
 as worker minutes idle after a verdict. A nudge is a defect report against the worker rule
 (fix.md Step 3: a verdict is polled from the foreground, never awaited through a
 notification); a worker nudged twice in a week gets that rule restated in its next dispatch.
+
+### Step 3c: Workers busy going nowhere: the progress watchdog (#602)
+
+Steps 3, 3b and 4b see a worker that has STOPPED. A worker can also be busy going nowhere:
+retrying the same failing command, re-reading the same files, failing a pre-check on the same
+stage again and again, or holding a context too full to hold the task, for hours, with no
+commit and no comment, at full token spend. Every tick, beside `worker-idle --all` and the
+verdict watchdog, run the progress watchdog. It judges each issue labelled `working` from
+read-only sources (the tracker, the worktree, the worker's transcript, the pre-check logs and
+the spend) and names the ladder's next action; `worker-progress-act.sh` carries that action
+out.
+
+```bash
+# Each Bash call is a fresh shell: re-run the "Resolve SCRIPT_DIR" block above in this same call.
+PROGRESS_ROWS=$(mktemp "${TMPDIR:-/tmp}/progress-rows.XXXXXX")
+"${SCRIPT_DIR}/worker-progress-watchdog.sh" --once --json > "$PROGRESS_ROWS"   # the tick: saves the ladder state
+jq -r '.[] | "#\(.issue) \(.verdict) -> \(.action) (rung \(.rung)): \(.evidence | join("; "))"' "$PROGRESS_ROWS"
+jq -r '.[] | select(.action | IN("nudge","refresh","restaff","escalate")) | .issue' "$PROGRESS_ROWS"   # the flagged rows
+```
+
+**For each flagged row** (its `action` is `nudge`, `refresh`, `restaff` or `escalate`):
+
+1. **Read only its evidence packet** (about 40 lines: the verdict and its evidence, claim,
+   commit, comment and READY times, pre-check fails, spend against the median, and the
+   transcript's last window). Do not open the worker's pane or its whole transcript.
+
+   ```bash
+   "${SCRIPT_DIR}/worker-progress-watchdog.sh" --packet --dry-run --issue <N>   # read-only: no state, no event
+   ```
+
+2. **Write the diagnosis**: one paragraph, in a file, naming what the worker repeats (or why
+   its context is full, or what it has spent), with the packet's evidence, and the concrete
+   next step (another approach, decompose the issue, or label it and release). It goes on
+   the issue as a comment and, for a nudge, into the worker's pane.
+3. **Act on that row only:**
+
+   ```bash
+   "${SCRIPT_DIR}/worker-progress-act.sh" --rows "$PROGRESS_ROWS" --issue <N> --diagnosis-file "<N>=<diagnosis file>"
+   # add --escalate-label needs-design when the diagnosis says the approach, not the worker, is wrong
+   ```
+
+   Exit 1 is a step that failed (the row is `partial` and names it) or another run holding the
+   lock: the next tick's run retries only the steps that did not succeed. Exit 2 is bad rows or
+   a corrupt record: report it, do not hand-edit the state.
+
+**The verdicts** (the first that applies wins):
+
+| Verdict | Means | Action |
+|---|---|---|
+| `OVERBUDGET` | spend past the hard ceiling (`hard_x` × the median cost of a landed issue); needs no transcript | `escalate`, at any rung |
+| `UNKNOWN` | no readable transcript for the worker | `status` only: a line in the summary, never an action |
+| `CONTEXT_SATURATED` | no artifact in the window, a repetition pattern, and context at or over `context_pct` or a compaction in the window | `refresh` |
+| `LOOPING` | no artifact (commit, comment, READY) in the window and a repetition pattern | `nudge` |
+| `OVERSPENDING` | spend past the soft ceiling (`soft_x`, or `soft_x_p0p1` for P0/P1) | `nudge` |
+| `PROGRESSING` | an artifact inside the window | `none`; the rung resets |
+| `LONG_BUT_HONEST` | no artifact, but no repetition either | `status` only |
+
+A repetition pattern is `repeat` identical tool calls, `repeat` re-reads of one file, a
+streak of `repeat` failing commands with the same exit, or `precheck_fails` same-stage
+pre-check FAILs.
+
+**The ladder** (per issue; its state survives a manager restart):
+
+| Rung | When | What `worker-progress-act.sh` does |
+|---|---|---|
+| `nudge` | `LOOPING` / `OVERSPENDING`, first flag | posts the diagnosis on the issue and sends the worker's pane one prompt: what it repeats, the next step, and a deadline of one window |
+| `refresh` | `CONTEXT_SATURATED`, first flag | writes a handoff (on the issue, and in the worktree's git dir), then restarts the session fresh in the same worktree on the same model with `/autocoder:fix N`: same issue, claim and branch |
+| `restaff` | still flagged after the nudge's or refresh's deadline | dispatches the issue to the same worktree, releases the claim, restarts the pane as a fresh worker on the deep tier (`managerModel`), and posts a handoff comment with the diagnosis, the branch and its tip. Once per issue |
+| `escalate` | flagged again after a re-staff (one window later), the hard ceiling, or a P0/P1 at its first flag | labels the issue `too-complex` (or `needs-design`) with the diagnosis and the spend, releasing `working` in the same step; restarts the pane so the stuck session stops; and raises it to the operator (`/review-blocked`, and `sentinel_notify` when `.autocoder/sentinel-hooks.sh` defines it) |
+
+Inside a deadline the row says `wait`, and nothing is done. An escalated issue gets no
+further action until it progresses again; a new claim starts its ladder afresh.
+
+**Safeguards:**
+
+- **Every verdict cites evidence.** A row's `evidence` names the facts behind it, and your
+  diagnosis quotes the packet; a verdict with no evidence is a bug in the watchdog, not
+  grounds to act.
+- **One action per issue per tick.** The ladder saves its state before anything is done, so
+  an action is taken at most once, and `worker-progress-act.sh` records each step so a rerun
+  never repeats one that succeeded.
+- **Only escalation ends work without a human, and it hands the issue to one.** The hard
+  ceiling (and any escalation) labels the issue and releases `working` in the same step, so it
+  lands in `/review-blocked`; no rung closes an issue or discards a branch.
+- **The detector never acts.** `worker-progress-watchdog.sh` writes only its own state files
+  and `progress-flagged` events; every action and its comment come from
+  `worker-progress-act.sh`, which records `progress-nudged`, `progress-refreshed`,
+  `progress-restaffed` and `progress-escalated`.
+
+Under `AUTOCODER_UNATTENDED=1` the steps are the same: the ladder already hands anything
+needing a human to `/review-blocked` and the notify hook.
+
+**Config: `workers.progress` in `.autocoder.json`** (a missing, non-numeric or non-positive
+value keeps the default):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `window_min` | `90` | the look-back window in minutes, and the nudge's deadline |
+| `repeat` | `3` | identical calls, re-reads of one file, or same-exit failures that count as repetition |
+| `precheck_fails` | `2` | same-stage pre-check FAILs that count as repetition |
+| `context_pct` | `80` | context occupancy (percent) that counts as saturated |
+| `soft_x` | `3.0` | soft ceiling, times the median cost per landed issue |
+| `soft_x_p0p1` | `5.0` | soft ceiling for P0/P1 issues |
+| `hard_x` | `8.0` | hard ceiling: escalate at any rung |
+| `medianCost` | learned | the median cost per landed issue, in tokens, set outright (or `--median-cost`). Unset, the watchdog learns it from the last 50 landed issues of the past 30 days; with neither, the ceilings are off and the rows say so |
+
+The pre-check logs are the verdict watchdog's (`workers.verdictLogs`, Step 3b). Transcripts
+are read from `AUTOCODER_CLAUDE_PROJECTS_DIR` (default `~/.claude/projects`); the state lives
+in `PROGRESS_WATCHDOG_STATE_DIR`. `--help` on either script has the rest.
 
 ### Step 4: Detect Stale "working" Labels
 
@@ -1207,11 +1317,18 @@ Quota (Step 4e): claude ok (5h 41%, 7d 12%) · codex ok (5h 16%, 7d 34%) · grok
 Gate efficiency (Step 2b): 1 live — train, pass 3, 2 re-gates, 262 files, 1h09m; 4 finished in 6h, 7–29 min
   WARN re-gate churn (2 re-gates) → ask the other swarm to hold landings while it gates
   WARN wide selection (262 files) → split the broad members off the next train
+
+Progress (Step 3c): 4 claimed — 2 PROGRESSING, 1 LONG_BUT_HONEST, 1 LOOPING
+  #612 LOOPING → nudged (same `bash tests/test_x.sh` failure 5× in 90 min; diagnosis posted)
 ```
 
 The quota line is the Step 4e `autocoder-ctl quota` result in one line: each installed
 provider's status and windows, and `best`. Always include it; a provider at `low` or
 `exhausted`, or `best` null, is the first thing the user should read.
+
+The progress block is the Step 3c rows in one line of counts by verdict, plus one line per
+flagged issue with the action taken and its evidence. `UNKNOWN` rows say why (no transcript
+on this host), so a blind spot is not read as health.
 
 The gate efficiency block is the Step 2b table in one or two lines plus every warning with
 its remedy; a tick with no gate live still says so (`Gate efficiency: no gate live, 3 READY

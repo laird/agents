@@ -18,6 +18,7 @@ Repeats `/monitor-workers` on a recurring interval. Each iteration:
 
 1. Checks worker status via the swarm's multiplexer (tmux, cmux, or herdr)
 2. Detects stale `working` labels
+   - Runs the progress watchdog: catches a worker that is busy going nowhere (looping, a saturated context, spend past the ceiling) and acts on it one rung per tick (monitor-workers Step 3c)
 3. Dispatches idle workers to unblocked issues (a worker that runs its own fix loop, the default, takes a dispatch file written by `dispatch-issue.sh`, an override of its next pick, never a typed `/clear` + `/fix <N>` that would end its loop). Grok uses these same bare names (`/fix`, `/fix-loop`, `/monitor-loop`, `/manager-resume`).
 4. Runs `/review-blocked` when all remaining issues are blocked
 
@@ -27,6 +28,19 @@ read/dispatch forms natively — including herdr-aware `worker-idle`, `worker-he
 and `restart-worker`. Run it **bare**; do not append per-multiplexer instructions
 to the loop prompt. An appended note goes stale (e.g. one claiming the helpers are
 tmux-only) and then overrides the newer, correct protocol on every tick.
+
+## Progress watchdog, every tick
+
+The loop is also where a worker that is busy going nowhere gets noticed. Each
+`/monitor-workers` iteration runs `worker-progress-watchdog.sh --once --json`
+beside `worker-idle --all` and the verdict watchdog (its Step 3c). For each flagged row the
+manager reads only that issue's evidence packet (`--packet --dry-run --issue N`), writes a
+one-paragraph diagnosis, and runs `worker-progress-act.sh` on that row. The ladder is nudge,
+then refresh (a fresh session on the same claim) or re-staff (a fresh worker on the deep
+tier), then escalate (a blocking label that releases `working` in the same step). Every
+verdict cites evidence, each issue gets at most one action per tick, and only escalation
+ends work without a human, by handing the issue to one. Thresholds are `workers.progress`
+in `.autocoder.json`; Step 3c lists the keys and defaults.
 
 ## Relationship to the Idle Sentinel
 

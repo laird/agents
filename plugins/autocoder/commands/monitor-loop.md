@@ -19,6 +19,7 @@ Schedules `/autocoder:monitor-workers` to run on a recurring interval using the 
 1. Checks worker status via the swarm's multiplexer (tmux, cmux, or herdr)
 2. Watches gate efficiency: every live or recent merge gate's duration, passes and re-gates, test-selection size and stage, with a warning and remedy for each threshold crossed (monitor-workers Step 2b)
 3. Detects stale "working" labels
+   - Runs the progress watchdog: catches a worker that is busy going nowhere (looping, a saturated context, spend past the ceiling) and acts on it one rung per tick (monitor-workers Step 3c)
 4. Dispatches idle workers to unblocked issues
 5. Runs `/autocoder:review-blocked` when all issues are blocked
 6. Deploys when all work is complete
@@ -50,6 +51,19 @@ The interval sets how late a warning can be: at the default 15 minutes a 20-minu
 seen at most one tick after it crossed the line, which is the point of the loop. A tick that
 skips the gate read because nothing else changed has skipped the one thing the operator asked
 the loop to watch.
+
+## Progress watchdog, every tick
+
+The loop is also where a worker that is busy going nowhere gets noticed. Each
+`/autocoder:monitor-workers` iteration runs `worker-progress-watchdog.sh --once --json`
+beside `worker-idle --all` and the verdict watchdog (its Step 3c). For each flagged row the
+manager reads only that issue's evidence packet (`--packet --dry-run --issue N`), writes a
+one-paragraph diagnosis, and runs `worker-progress-act.sh` on that row. The ladder is nudge,
+then refresh (a fresh session on the same claim) or re-staff (a fresh worker on the deep
+tier), then escalate (a blocking label that releases `working` in the same step). Every
+verdict cites evidence, each issue gets at most one action per tick, and only escalation
+ends work without a human, by handing the issue to one. Thresholds are `workers.progress`
+in `.autocoder.json`; Step 3c lists the keys and defaults.
 
 ## Routing mode (self vs manager)
 
