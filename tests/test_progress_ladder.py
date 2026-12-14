@@ -118,8 +118,8 @@ def run(steps, priority="P2", state=None):
 
 
 def test_loop_is_nudged_then_waits_out_the_deadline_then_restaffed_then_escalated():
-    actions, state = run([(0, "LOOPING"), (15, "LOOPING"), (90, "LOOPING"), (105, "LOOPING")])
-    assert actions == ["nudge", "wait", "restaff", "escalate"]
+    actions, state = run([(0, "LOOPING"), (15, "LOOPING"), (90, "LOOPING"), (105, "LOOPING"), (180, "LOOPING")])
+    assert actions == ["nudge", "wait", "restaff", "wait", "escalate"]
     assert state["rung"] == "escalated" and state["restaffs"] == 1
 
 
@@ -225,3 +225,45 @@ def test_cli_tick_saves_state_unless_dry_run(tmp_path):
     assert json.loads(again.stdout)[0]["action"] == "none"
     bad = subprocess.run(base, input="{}", capture_output=True, text=True)
     assert bad.returncode == 2 and "JSON array" in bad.stderr
+
+
+# ── review round 1 ────────────────────────────────────────────────────────────
+
+def test_overbudget_needs_no_transcript():
+    assert pl.classify(record(transcript=None, cost=100, median_cost=1), CFG, NOW)[0] == "OVERBUDGET"
+    assert pl.classify(record(transcript=None, cost=5, median_cost=1), CFG, NOW)[0] == "UNKNOWN"
+
+
+def test_restaffed_worker_gets_a_window_before_escalation():
+    actions, state = run([(0, "LOOPING"), (90, "LOOPING"), (105, "LOOPING"), (180, "LOOPING")])
+    assert actions == ["nudge", "restaff", "wait", "escalate"]
+    assert state["restaffs"] == 1
+
+
+@pytest.mark.parametrize("bad", ["inf", "nan", float("inf"), float("nan"), "-Infinity"])
+def test_non_finite_times_are_ignored(bad):
+    assert pl.to_epoch(bad) is None
+    assert pl.classify(record(last_commit_at=bad, cost=bad, median_cost=1), CFG, NOW)[0] == "LONG_BUT_HONEST"
+
+
+def test_corrupt_state_entry_does_not_crash():
+    action, state = pl.next_action({"restaffs": None, "rung": "bogus"}, "LOOPING", "P2", NOW, CFG)
+    assert action == "nudge" and state["restaffs"] == 0
+
+
+def test_unreadable_state_file_warns(tmp_path, capsys):
+    (tmp_path / "bad.json").write_text("{oops")
+    assert pl.load_state(str(tmp_path / "bad.json")) == {}
+    assert "unreadable" in capsys.readouterr().err
+
+
+def test_a_new_claim_starts_a_fresh_ladder():
+    first = record(issue=7, claimed_at=NOW - 500 * MIN, transcript=transcript(max_identical_calls=3), cost=100, median_cost=1)
+    rows, states = pl.tick([first], {}, CFG, NOW)
+    assert rows[0]["action"] == "escalate"
+    reclaimed = dict(first, claimed_at=NOW + 5 * MIN, cost=None)
+    rows, states = pl.tick([reclaimed], states, CFG, NOW + 10 * MIN)
+    assert rows[0]["action"] == "nudge" and states["7"]["restaffs"] == 0
+    # The same claim keeps its ladder.
+    rows, _ = pl.tick([reclaimed], states, CFG, NOW + 20 * MIN)
+    assert rows[0]["action"] == "wait"

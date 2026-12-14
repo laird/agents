@@ -24,12 +24,14 @@ RECORD (input; every field optional except `issue`):
   median_cost                the fleet's rolling median cost per landed issue (null: ceilings off)
 
 VERDICTS, highest rank first:
+  OVERBUDGET         cost past the hard ceiling (hard_x * median); needs no transcript
   UNKNOWN            no readable transcript: a status line, never an action
-  OVERBUDGET         cost past the hard ceiling (hard_x * median)
   CONTEXT_SATURATED  no artifact in the window, a repetition pattern, and context occupancy at or over
                      context_pct or a compaction in the window (outranks LOOPING)
   LOOPING            no artifact in the window and a repetition pattern
   OVERSPENDING       cost past the soft ceiling (soft_x * median; soft_x_p0p1 for P0/P1)
+                     (ranked above PROGRESSING on purpose: a worker that commits but spends past
+                     the ceiling is still worth a look, and a nudge costs one prompt)
   PROGRESSING        an artifact (commit, comment, READY) inside the window
   LONG_BUT_HONEST    no artifact and no repetition: a status line
 A repetition pattern is `repeat` identical tool calls, `repeat` re-reads of one file, a streak of
@@ -40,24 +42,30 @@ LADDER (per issue; state survives a manager restart through the state file):
   CONTEXT_SATURATED at rung none          -> refresh   (handoff, fresh session, same claim and branch)
   still flagged after a nudge or refresh  -> wait until the nudge's deadline (one window) passes,
                                              then restaff (once per issue)
-  flagged again after a restaff           -> escalate
+  still flagged after a restaff           -> wait one window for the new worker, then escalate
   OVERBUDGET at any rung                  -> escalate
   P0/P1 at the first flag                 -> escalate
   PROGRESSING                             -> none; the rung resets (the restaff count does not)
   LONG_BUT_HONEST / UNKNOWN               -> status
   escalated                               -> none until the issue progresses again
+A record whose claimed_at differs from the one in the state is a new claim: its ladder starts afresh.
+Actions: none, status, wait (inside a deadline: do nothing yet), nudge, refresh, restaff, escalate.
 One action per issue per tick: a second call with the same `now` returns `none` and the same state.
+The state is saved before the caller acts, so an action is taken at most once: a manager that
+dies between the save and the action loses that action, and the next tick moves on from there.
 
 CLI (the watchdog's entry point):
   progress_ladder.py tick --state FILE [--config .autocoder.json] [--now T] [--dry-run] < records.json
 reads a JSON array of records and prints a JSON array of rows
   {issue, verdict, evidence, action, reason, rung}
-saving the updated state unless --dry-run.
+saving the updated state unless --dry-run. Pass --now explicitly to replay a tick: the default
+is the wall clock, and only the same `now` is recognised as the same tick.
 """
 
 import argparse
 import datetime as _dt
 import json
+import math
 import os
 import sys
 import tempfile
@@ -110,11 +118,12 @@ def to_epoch(value):
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return float(value)
+        return float(value) if math.isfinite(value) else None
     if isinstance(value, str) and value.strip():
         text = value.strip()
         try:
-            return float(text)
+            number = float(text)
+            return number if math.isfinite(number) else None
         except ValueError:
             pass
         if text.endswith("Z"):
@@ -129,8 +138,12 @@ def to_epoch(value):
     return None
 
 
+def _finite(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def _num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+    return value if _finite(value) else 0
 
 
 # ── classify ──────────────────────────────────────────────────────────────────
@@ -146,17 +159,18 @@ def classify(record, config, now):
     window_s = cfg["window_min"] * 60
     transcript = record.get("transcript")
 
-    if not isinstance(transcript, dict) or transcript.get("unreadable"):
-        return "UNKNOWN", ["no readable transcript"]
-
-    evidence = []
+    # The hard ceiling needs no transcript: spend alone is the evidence, so it is checked first.
     cost, median = record.get("cost"), record.get("median_cost")
-    ceilings = (isinstance(cost, (int, float)) and isinstance(median, (int, float))
-                and not isinstance(cost, bool) and median > 0)
+    ceilings = (_finite(cost) and _finite(median) and median > 0)
     if ceilings:
         ratio = cost / median
         if ratio >= cfg["hard_x"]:
             return "OVERBUDGET", [f"cost {cost:g} is {ratio:.1f}x the median {median:g} (hard ceiling {cfg['hard_x']:g}x)"]
+
+    if not isinstance(transcript, dict) or transcript.get("unreadable"):
+        return "UNKNOWN", ["no readable transcript"]
+
+    evidence = []
 
     artifacts = []
     if record.get("ready"):
@@ -211,6 +225,7 @@ def next_action(state, verdict, priority, now, config=None):
     """
     cfg = merge_config(config)
     st = dict(_fresh_state(), **(state or {}))
+    st["restaffs"] = int(_num(st.get("restaffs")))  # a corrupt entry must not crash the tick
     now_s = to_epoch(now)
     tick = now_s if now_s is not None else now
     if st["last_tick"] is not None and st["last_tick"] == tick:
@@ -227,18 +242,19 @@ def next_action(state, verdict, priority, now, config=None):
     elif verdict == "OVERBUDGET":
         action = "escalate"
     elif verdict in FLAGGED:
-        if _is_high_priority(priority) or rung == "restaffed" or (rung == "none" and st["restaffs"] >= 1):
+        acted = to_epoch(st["acted_at"])
+        within_deadline = acted is not None and now_s is not None and now_s - acted < cfg["window_min"] * 60
+        if _is_high_priority(priority) or (rung == "none" and st["restaffs"] >= 1):
             action = "escalate"
         elif rung == "none":
             action = "refresh" if verdict == "CONTEXT_SATURATED" else "nudge"
-        else:  # nudged or refreshed, and still flagged
-            acted = to_epoch(st["acted_at"])
-            if acted is not None and now_s is not None and now_s - acted < cfg["window_min"] * 60:
-                action = "wait"
-            elif st["restaffs"] >= 1:
-                action = "escalate"
-            else:
-                action = "restaff"
+        elif within_deadline:
+            # A nudged, refreshed or re-staffed worker gets one window before the next rung.
+            action = "wait"
+        elif rung == "restaffed" or st["restaffs"] >= 1:
+            action = "escalate"
+        else:  # nudged or refreshed, and still flagged after the deadline
+            action = "restaff"
 
     if action in ("nudge", "refresh", "restaff", "escalate"):
         rung = {"nudge": "nudged", "refresh": "refreshed", "restaff": "restaffed", "escalate": "escalated"}[action]
@@ -256,7 +272,11 @@ def load_state(path):
     try:
         with open(path) as fh:
             data = json.load(fh)
-    except (OSError, ValueError):
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        print(f"progress_ladder: state file {path} is unreadable ({exc}); starting every issue afresh",
+              file=sys.stderr)
         return {}
     issues = data.get("issues") if isinstance(data, dict) else None
     return {str(k): v for k, v in issues.items() if isinstance(v, dict)} if isinstance(issues, dict) else {}
@@ -286,8 +306,15 @@ def tick(records, states, config, now):
         if not isinstance(record, dict) or record.get("issue") is None:
             continue
         key = str(record["issue"])
+        prior = states.get(key)
+        claimed = to_epoch(record.get("claimed_at"))
+        if prior is not None and claimed is not None and to_epoch(prior.get("claimed_at")) != claimed:
+            prior = None  # a new claim on the issue starts a fresh ladder
         verdict, evidence = classify(record, config, now)
-        action, states[key] = next_action(states.get(key), verdict, record.get("priority"), now, config)
+        action, new_state = next_action(prior, verdict, record.get("priority"), now, config)
+        if claimed is not None:
+            new_state["claimed_at"] = claimed
+        states[key] = new_state
         reason = "; ".join(evidence)
         rows.append({"issue": record["issue"], "verdict": verdict, "evidence": evidence,
                      "action": action, "reason": reason, "rung": states[key]["rung"]})
