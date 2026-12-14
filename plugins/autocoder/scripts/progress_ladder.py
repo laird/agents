@@ -308,7 +308,8 @@ def tick(records, states, config, now):
         key = str(record["issue"])
         prior = states.get(key)
         claimed = to_epoch(record.get("claimed_at"))
-        if prior is not None and claimed is not None and to_epoch(prior.get("claimed_at")) != claimed:
+        prior_claim = to_epoch(prior.get("claimed_at")) if prior is not None else None
+        if prior_claim is not None and claimed is not None and prior_claim != claimed:
             prior = None  # a new claim on the issue starts a fresh ladder
         verdict, evidence = classify(record, config, now)
         action, new_state = next_action(prior, verdict, record.get("priority"), now, config)

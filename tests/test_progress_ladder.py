@@ -267,3 +267,10 @@ def test_a_new_claim_starts_a_fresh_ladder():
     # The same claim keeps its ladder.
     rows, _ = pl.tick([reclaimed], states, CFG, NOW + 20 * MIN)
     assert rows[0]["action"] == "wait"
+
+
+def test_a_claim_time_appearing_later_keeps_the_ladder():
+    rec = record(issue=1, claimed_at=None, transcript=transcript(max_identical_calls=9))
+    rows, states = pl.tick([rec], {}, CFG, NOW)
+    rows, _ = pl.tick([dict(rec, claimed_at=NOW - 100 * MIN)], states, CFG, NOW + 10 * MIN)
+    assert rows[0]["action"] == "wait"
