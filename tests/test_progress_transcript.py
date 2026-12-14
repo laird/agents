@@ -258,6 +258,7 @@ def test_cli_unreadable_is_a_result_not_an_error(tmp_path):
 @pytest.mark.parametrize("args", [
     ["--now", "yesterday"],
     ["--window-min", "0"],
+    ["--window-min", "99999999999999"],
     ["--model-window", "claude"],
     ["--json", "--packet"],
 ])
@@ -268,7 +269,7 @@ def test_cli_usage_errors(args):
 
 # ── hostile input: odd field types, special files, the tail read ─────────────
 
-ODD_VALUES = [None, 5, 1.5, True, "x", ["a"], {"k": "v"}]
+ODD_VALUES = [None, 5, -3, 1.5, float("inf"), float("nan"), True, "x", ["a"], {"k": "v"}]
 
 
 def _paths(obj, prefix=()):
@@ -333,3 +334,25 @@ def test_small_read_chunks_give_the_same_result(monkeypatch, name):
     whole = run(name)
     monkeypatch.setattr(pt, "READ_CHUNK", 37)
     assert run(name) == whole
+
+
+def test_deeply_nested_line_is_skipped(tmp_path):
+    p = tmp_path / "t.jsonl"
+    p.write_text("[" * 100000 + "]" * 100000 + "\n" + json.dumps(turn("2026-12-14T11:00:00Z", 1000)) + "\n")
+    r = pt.analyze(p, now=NOW)
+    assert r["status"] == "ok" and r["skipped_lines"] == 1
+
+
+def test_non_finite_and_negative_usage_count_as_zero(tmp_path):
+    entry = turn("2026-12-14T11:00:00Z", 1000)
+    entry["message"]["usage"].update(input_tokens=float("inf"), output_tokens=-50)
+    r = pt.analyze(write_transcript(tmp_path / "t.jsonl", [entry]), now=NOW)
+    assert r["tokens"]["input"] == 0 and r["tokens"]["output"] == 0 and r["tokens"]["total"] == 1000
+
+
+def test_packet_with_a_lone_surrogate_prints(tmp_path):
+    p = tmp_path / "t.jsonl"
+    entry = turn("2026-12-14T11:00:00Z", 1000)
+    p.write_text(json.dumps(entry).replace('"working"', '"bad \\ud800 text"') + "\n")
+    r = cli("--transcript", str(p), "--now", NOW, "--packet")
+    assert r.returncode == 0 and "bad" in r.stdout

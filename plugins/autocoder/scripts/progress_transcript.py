@@ -52,6 +52,7 @@ import argparse
 import datetime as _dt
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -70,6 +71,7 @@ LAST_TEXT_MAX = 600
 FAIL_TAIL_LINES = 8
 PACKET_MAX_LINES = 40
 READ_CHUNK = 1 << 20     # bytes read per step from the end of the transcript
+MAX_WINDOW_MIN = 7 * 24 * 60   # a week; the watchdog uses 90 minutes
 READ_SLACK_MIN = 10      # read this far before the window, for out-of-order timestamps
 
 SHELL_TOOLS = {"Bash", "PowerShell"}
@@ -107,8 +109,12 @@ def _str(value):
 
 
 def _int(value):
-    """A token count: an int or float (never a bool), else 0."""
-    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+    """A token count: a finite, non-negative int or float (never a bool), else 0."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 0
+    if isinstance(value, float) and not math.isfinite(value):
+        return 0
+    return max(int(value), 0)
 
 
 def _iso(ts):
@@ -237,7 +243,7 @@ def _read_tail(path, stop_before):
                     continue
                 try:
                     obj = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):   # RecursionError: a hostile, deeply nested line
                     skipped += 1
                     continue
                 if not isinstance(obj, dict):
@@ -554,8 +560,8 @@ def main(argv=None):
     mode.add_argument("--packet", action="store_true", help="print the evidence packet")
     args = ap.parse_args(argv)
 
-    if args.window_min <= 0:
-        ap.error("--window-min must be positive")
+    if not 0 < args.window_min <= MAX_WINDOW_MIN:
+        ap.error(f"--window-min must be between 1 and {MAX_WINDOW_MIN}")
     if args.default_window <= 0:
         ap.error("--default-window must be positive")
     now = None
@@ -566,10 +572,9 @@ def main(argv=None):
 
     result = analyze(args.transcript, window_min=args.window_min, now=now,
                      model_windows=dict(args.model_window), default_window=args.default_window)
-    if args.packet:
-        print(render_packet(result))
-    else:
-        print(json.dumps(result, indent=2, sort_keys=True))
+    text = render_packet(result) if args.packet else json.dumps(result, indent=2, sort_keys=True)
+    # A transcript may carry a lone surrogate ("\ud800"); print a replacement, not a traceback.
+    sys.stdout.write(text.encode("utf-8", "replace").decode("utf-8") + "\n")
     return 0
 
 
