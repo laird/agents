@@ -25,8 +25,15 @@ Signals, all counted over entries whose timestamp is inside the window:
   last_text        the last assistant text in the window, truncated
 
 Lines that do not parse are skipped and counted, never fatal. A missing,
-unreadable or empty transcript returns {"status": "unreadable", ...}, so the
-caller can report UNKNOWN instead of guessing.
+unreadable or empty transcript returns {"status": "unreadable", "unreadable":
+true, ...}, so the caller can report UNKNOWN instead of guessing.
+
+The keys progress_ladder.classify() (#604) reads are flat numbers, so a reader
+never has to know the detail's shape: `unreadable` (bool),
+`max_identical_calls`, `max_file_rereads`, `failure_streak` (the longest),
+`context_pct` (0-100) and `compactions` (failed ones included). The detail
+behind them sits beside them: `repeated_calls`, `files_reread`,
+`failure_streaks`, `last_failure`, `context`, `compaction_events`.
 
 The context count includes cache-creation tokens on purpose. The turn after a
 cache miss carries the whole prompt as cache_creation_input_tokens; counting
@@ -270,6 +277,7 @@ def _read_tail(path, stop_before):
 def _unreadable(path, reason, window_min):
     return {
         "status": "unreadable",
+        "unreadable": True,
         "transcript": str(path),
         "reason": reason,
         "window": {"minutes": window_min},
@@ -460,28 +468,25 @@ def analyze(path, window_min=DEFAULT_WINDOW_MIN, now=None, model_windows=None,
 
     return {
         "status": "ok",
+        "unreadable": False,
         "transcript": str(path),
         "window": {"minutes": window_min, "start": _iso(start), "end": _iso(now)},
         "entries_in_window": in_window,
         "skipped_lines": skipped,
         "tool_calls": tool_calls,
         "repeated_calls": repeated,
-        "max_repeat": repeated[0]["count"] if repeated else (1 if tool_calls else 0),
+        "max_identical_calls": repeated[0]["count"] if repeated else (1 if tool_calls else 0),
         "files_reread": reread,
-        "max_reread": reread[0]["count"] if reread else 0,
-        "failure_streak": {
-            "longest": longest,
-            "current": current,
-            "max_length": longest["length"] if longest else 0,
-        },
+        "max_file_rereads": reread[0]["count"] if reread else 0,
+        "failure_streak": longest["length"] if longest else 0,
+        "failure_streaks": {"longest": longest, "current": current},
         "last_failure": last_failure,
         "tokens": tokens,
+        "context_pct": round(context["occupancy"] * 100, 1) if context else 0,
         "context": context,
-        "compactions": {
-            "count": len(compactions),
-            "failed": sum(1 for c in compactions if c["failed"]),
-            "events": compactions,
-        },
+        "compactions": len(compactions),
+        "compactions_failed": sum(1 for c in compactions if c["failed"]),
+        "compaction_events": compactions,
         "last_text": last_text,
         "last_text_time": _iso(last_text_ts),
     }
@@ -517,7 +522,7 @@ def render_packet(result, max_lines=PACKET_MAX_LINES):
     rr = result["files_reread"][:5]
     out += [f"  {r['count']}x {_one_line(r['path'], 140)}" for r in rr] or ["  none"]
 
-    streak = result["failure_streak"]
+    streak = result["failure_streaks"]
     lf = result["last_failure"]
     longest = streak["longest"]
     if longest:
@@ -539,8 +544,7 @@ def render_packet(result, max_lines=PACKET_MAX_LINES):
                    + (" (window inferred)" if ctx["window_inferred"] else ""))
     else:
         out.append("Context: no turn in the window")
-    comp = result["compactions"]
-    out.append(f"Compactions: {comp['count']} ({comp['failed']} failed)")
+    out.append(f"Compactions: {result['compactions']} ({result['compactions_failed']} failed)")
 
     out.append("Last words:")
     text = result.get("last_text") or "(no assistant text in the window)"
