@@ -9,7 +9,7 @@ merge-events.jsonl, so a project can reproduce its baseline.
   landing-report.py [--since DATE | --week [DATE|last]] [--until DATE] [--bucket day|week] [--batches]
                     [--log PATH] [--json] [--repo DIR] [--repo-id ID | --all-repos] [--train-gate-issue N]
                     [--train-ticks PATH] [--ci auto|off] [--ci-runs-cmd CMD] [--ci-workflow NAME ...] [--integration BRANCH]
-                    [--issue-events PATH] [--merge-events PATH] [--loop on|off] [--eval-results PATH] [--eval-decisions PATH]
+                    [--issue-events PATH] [--merge-events PATH] [--progress-stall-hours H] [--loop on|off] [--eval-results PATH] [--eval-decisions PATH]
                     [--harness-track PATH] [--harness-repo DIR]
                     [--history [--integration BRANCH]
                                [--batch-subject-regex RE] [--skip-subject-regex RE] [--ready-regex RE] [--claim-regex RE]
@@ -50,6 +50,13 @@ A RE-GATE is a batch that gates again a change an earlier, non-green batch of th
 gated (the same members after an infrastructure red, the halves of a bisection after a red): its
 reason is that earlier batch's verdict and cause, so the gate-minutes a red costs beyond its own
 run are visible.
+
+THE PROGRESS WATCHDOG on the week page (#602): the lifecycle ledger's `progress-flagged` (detail: verdict,
+evidence, cost), `progress-nudged`, `progress-refreshed`, `progress-restaffed` and `progress-escalated` events
+of the week, counted per kind; the flagged issues split STUCK (LOOPING, OVERSPENDING, OVERBUDGET) from FULL
+(CONTEXT_SATURATED) by each issue's last flag; and an ESTIMATE of the hours saved, labelled as one: each flagged
+issue the ladder then acted on is taken to have ended a stall of `--progress-stall-hours` (default 4), less the
+time from its first flag to the first action. A week with no such event says none.
 
 THE SELF-IMPROVEMENT LOOP on the week page (#395): a harness change is kept only when its evaluations
 improve, and the week page is where a reader sees whether the loop ran and what it kept. "Week in
@@ -491,6 +498,64 @@ def load_verdicts(path, repo_id=None):
     return out
 
 
+PROGRESS_EVENTS = ("progress-flagged", "progress-nudged", "progress-refreshed", "progress-restaffed", "progress-escalated")
+PROGRESS_STUCK = ("LOOPING", "OVERSPENDING", "OVERBUDGET")   # busy going nowhere
+PROGRESS_FULL = ("CONTEXT_SATURATED",)                       # context too full to hold the task
+PROGRESS_STALL_HOURS = 4.0   # the unattended stall an intervention is taken to end; --progress-stall-hours overrides
+
+
+def load_progress(path, repo_id=None):
+    """The lifecycle ledger's progress-watchdog events (#602): `progress-flagged` (detail: verdict, evidence,
+    cost) and the ladder's `progress-nudged`, `-refreshed`, `-restaffed`, `-escalated`, as
+    [(ts, event, issue, verdict)], verdict "" where the event carries none. Same repository rule as
+    load_claims; a missing file is []."""
+    out = []
+    if not path or not Path(path).exists():
+        return out
+    for line in Path(path).read_text(errors="replace").splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(e, dict) or e.get("event") not in PROGRESS_EVENTS or not parse_ts(e.get("ts")):
+            continue
+        if repo_id and e.get("repo") and e.get("repo") != repo_id:
+            continue
+        try:
+            issue = int(e.get("issue"))
+        except (TypeError, ValueError):
+            continue
+        d = e.get("detail") if isinstance(e.get("detail"), dict) else {}
+        out.append((parse_ts(e["ts"]), e["event"], issue, str(d.get("verdict") or "").upper()))
+    return sorted(out)
+
+
+def progress_watchdog(events, since, until, stall_hours=PROGRESS_STALL_HOURS):
+    """The progress watchdog's week: events per kind; the flagged issues split into STUCK (LOOPING,
+    OVERSPENDING, OVERBUDGET) and FULL (CONTEXT_SATURATED) by each issue's last flag in the window; and an
+    ESTIMATE of the hours saved. The estimate is not measured: each flagged issue the ladder then acted on
+    (nudged, refreshed, re-staffed or escalated) is taken to have ended a stall of `stall_hours`, less the
+    time from its first flag to that first action. A ledger with no progress event yields zero counts."""
+    win = [(t, e, i, v) for t, e, i, v in events if (since is None or t >= since) and (until is None or t < until)]
+    win.sort(key=lambda r: (r[0], r[1] != "progress-flagged"))   # a flag and its action in one tick share a second
+    counts = {e: 0 for e in PROGRESS_EVENTS}
+    last_verdict, first_flag, first_action = {}, {}, {}
+    for t, e, i, v in win:
+        counts[e] += 1
+        if e == "progress-flagged":
+            last_verdict[i] = v
+            first_flag.setdefault(i, t)
+        elif i in first_flag:
+            first_action.setdefault(i, t)
+    stuck = sorted(i for i, v in last_verdict.items() if v in PROGRESS_STUCK)
+    full = sorted(i for i, v in last_verdict.items() if v in PROGRESS_FULL)
+    other = sorted(i for i, v in last_verdict.items() if v not in PROGRESS_STUCK + PROGRESS_FULL)
+    saved = sum(max(0.0, stall_hours - (first_action[i] - first_flag[i]).total_seconds() / 3600) for i in first_action)
+    return {"events": counts, "total": len(win), "flagged_issues": len(last_verdict),
+            "stuck": stuck, "full": full, "other": other, "acted_on": len(first_action),
+            "hours_saved_estimate": round(saved, 1), "stall_hours": stall_hours}
+
+
 def verdict_idle(verdicts, ev, since, until):
     """Per PASS pre-check verdict, the gap to the issue's first READY after it: the time a worker sat on a
     green result before banking it (#7134: an unseen background verdict). A verdict with no READY after it
@@ -515,7 +580,7 @@ def verdict_idle(verdicts, ev, since, until):
             "nudges": len(nudges), "nudged_idle_s_total": sum(idle_known) if idle_known else None}
 
 
-def analyze(rows, since, until, bucket="week", ci=None, claims=None, verdicts=None, hotfix=None):
+def analyze(rows, since, until, bucket="week", ci=None, claims=None, verdicts=None, hotfix=None, progress=None, stall_hours=PROGRESS_STALL_HOURS):
     def inwin(r):
         t = parse_ts(r["ts"])
         return (since is None or t >= since) and (until is None or t < until)
@@ -662,6 +727,7 @@ def analyze(rows, since, until, bucket="week", ci=None, claims=None, verdicts=No
         "ci": ci_res,
         "workers": worker_idle_gaps(claims or [], ev, since, until),
         "verdicts": verdict_idle(verdicts or {}, ev, since, until),
+        "progress": progress_watchdog(progress or [], since, until, stall_hours),
         "hotfix": hotfix_ready_to_landed(ev, (hotfix or {}).get("lifecycle") or {}, since, until, label=(hotfix or {}).get("label"),
                                          labels_of=(hotfix or {}).get("labels_of"), readies_of=(hotfix or {}).get("readies_of"),
                                          threshold_s=(hotfix or {}).get("threshold_s") or HOTFIX_THRESHOLD_S),
@@ -1439,6 +1505,21 @@ def verdict_idle_text(a):
     return f"p50 {human(d['p50'])}, p90 {human(d['p90'])}, max {human(d['max'])} (n={d['n']} over {v['workers']} workers){nudged}"
 
 
+def progress_text(a):
+    """The progress watchdog's events, its stuck/full split and the hours-saved estimate with its basis, or none."""
+    pw = a.get("progress") or {"total": 0}
+    if not pw["total"]:
+        return "none (no progress-watchdog lifecycle event in the window)"
+    ev = pw["events"]
+    ids = lambda xs: (" (" + ", ".join(f"#{i}" for i in xs) + ")") if xs else ""
+    other = f"; other {len(pw['other'])}{ids(pw['other'])}" if pw["other"] else ""
+    return (f"flagged {ev['progress-flagged']}, nudged {ev['progress-nudged']}, refreshed {ev['progress-refreshed']}, "
+            f"re-staffed {ev['progress-restaffed']}, escalated {ev['progress-escalated']}; "
+            f"flagged issues {pw['flagged_issues']}: stuck {len(pw['stuck'])}{ids(pw['stuck'])}, full {len(pw['full'])}{ids(pw['full'])}{other}; "
+            f"hours saved (estimate): {pw['hours_saved_estimate']:.1f} h, assuming each of the {pw['acted_on']} flagged issue(s) "
+            f"the ladder acted on would otherwise have stalled {pw['stall_hours']:g} h, less the time from flag to action")
+
+
 def hotfix_text(a):
     """A hotfix's READY to landed, median and worst, with the landings over the threshold (a finding), or why n/a."""
     h = a.get("hotfix") or {"ready_to_landed_s": {"n": 0}, "hotfixes": 0, "over_threshold": [], "threshold_s": HOTFIX_THRESHOLD_S, "worst": None, "unmeasured": []}
@@ -1520,6 +1601,7 @@ def render_week(a):
         out.append("- Re-gates: 0")
     out.append("- Worker idle gap (READY of the previous issue to the next claim): " + idle_gap_text(a))
     out.append("- Worker idle after a verdict (a PASS pre-check verdict to the issue's READY): " + verdict_idle_text(a))
+    out.append("- Progress watchdog: " + progress_text(a))
     if "loop" in a:
         out += ["- Self-improvement loop:", "  - Findings: " + findings_text(a["loop"]["findings"]),
                 "  - Evals: " + evals_text(a["loop"]["evals"]), "  - Changes: " + changes_text(a["loop"]["changes"])]
@@ -1816,6 +1898,8 @@ def main(argv=None):
                    help="the harness checkout that tells whether a deployed commit contains a merged one")
     p.add_argument("--issue-events", default=state_file("AUTOCODER_ISSUE_EVENTS", "issue-events.jsonl"),
                    help="the lifecycle ledger (issue-events-lib.sh): its `claimed` events name the worker, for the worker idle gap; its `verdict` and `verdict-nudged` events (worker-verdict-watchdog.sh, #7134) for the idle time after a verdict")
+    p.add_argument("--progress-stall-hours", type=float, default=PROGRESS_STALL_HOURS,
+                   help="the week page's hours-saved ESTIMATE for the progress watchdog (#602): the unattended stall each flagged issue the ladder acted on is taken to have ended (default %(default)s)")
     p.add_argument("--hotfix-label", default="hotfix", help="the tracker label that marks a hotfix landing (beside a lifecycle `landed` event from a hotfix/ branch); empty: the branch alone")
     p.add_argument("--hotfix-threshold-s", type=int, default=HOTFIX_THRESHOLD_S, help="READY to landed above this is a finding on a hotfix (default 900: fifteen minutes)")
     p.add_argument("--tracker", choices=("auto", "off"), default="auto", help="auto: ask the tracker once per hotfix candidate for its labels and READY comments; off: the ledgers alone")
@@ -1902,11 +1986,13 @@ def main(argv=None):
     # directory's id (a row naming another repository is dropped), everything under --all-repos.
     claims = load_claims(a.issue_events, None if a.all_repos else (a.repo_id or derived))
     watchdog = load_verdicts(a.issue_events, None if a.all_repos else (a.repo_id or derived))
+    progress = load_progress(a.issue_events, None if a.all_repos else (a.repo_id or derived))
     lifecycle = load_lifecycle_landings(a.issue_events, None if a.all_repos else (a.repo_id or derived))
     tracker = tracker_issue_reader(repo_dir, re.compile(a.ready_regex)) if a.tracker == "auto" and not a.all_repos else None
     hotfix = {"lifecycle": lifecycle, "label": a.hotfix_label or None, "threshold_s": a.hotfix_threshold_s,
               "labels_of": tracker["labels_of"] if tracker else None, "readies_of": tracker["readies_of"] if tracker else None}
-    res = analyze(rows, since, until, a.bucket, ci=(landings, unrecorded, verdicts, meta, every_landing(rows)), claims=claims, verdicts=watchdog, hotfix=hotfix)
+    res = analyze(rows, since, until, a.bucket, ci=(landings, unrecorded, verdicts, meta, every_landing(rows)), claims=claims, verdicts=watchdog, hotfix=hotfix,
+                  progress=progress, stall_hours=a.progress_stall_hours)
     if week:
         res["week"] = week
         tick_path = a.train_ticks
