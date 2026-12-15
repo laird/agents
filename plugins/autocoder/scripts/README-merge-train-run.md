@@ -153,3 +153,21 @@ part). A new concern is a new `train_run_<name>.py` with its mixin, one entry in
 Its tests go in `tests/test_train_run_<name>.py`; share helpers through `tests/train_run_fx.py`. A test that
 replaces a module-level function patches it on the module that calls it (`train_run_notices._nudge_one`):
 patching `train_run.<name>` changes nothing the modules see. Then run `python3 scripts/package-plugin-scripts.py`.
+
+## Per-member path trailers (`train.pathTrailers`)
+
+A train lands as one squashed commit, so `git log` on the integration branch cannot say which member changed which
+kind of file. `train.pathTrailers` in the consumer's `.autocoder.json` lists path classes; for each member of the
+train (a merge commit whose subject is `member #<n>`), `train-path-trailers.py` matches the member's changed paths and
+`merge-to-integration.sh` appends the rendered lines as trailers to the squash message.
+
+```json
+{"train": {"pathTrailers": [
+  {"class": "migration", "pattern": "^db/migrations/(?P<file>.+)$", "template": "Touches-{class}: #{member} {file}"}
+]}}
+```
+
+`pattern` is a regex (`re.search`) over each changed path; `template` is filled with `{member}`, `{class}`, `{path}` and
+every named group of the pattern. Lines are de-duplicated. The helper only matches and renders: it does not know what a
+class means. A missing key, a bad entry or an unreadable repo adds no trailers (a warning on stderr) and never fails a
+landing.
