@@ -96,17 +96,23 @@ if [ "$FORCE" != 1 ]; then
   json=$(issue_get "$ISSUE" 2>/dev/null) || { echo "dispatch-issue: #$ISSUE cannot be read from the tracker; --force dispatches it unchecked" >&2; exit 1; }
   BRANCH=""
   [ -n "$WT_PATH" ] && BRANCH=$(git -C "$WT_PATH" branch --show-current 2>/dev/null || true)
-  why=$(printf '%s' "$json" | ISSUE="$ISSUE" BRANCH="$BRANCH" python3 -c '
+  # Another host's issue (#611): `claims.foreignHostLabels` in the main worktree's
+  # .autocoder.json. Refused by name, like a blocking label.
+  FOREIGN=$("$SCRIPT_DIR/foreign-host-labels.sh" "$MAIN/.autocoder.json")
+  why=$(printf '%s' "$json" | ISSUE="$ISSUE" BRANCH="$BRANCH" FOREIGN="${FOREIGN:-[]}" python3 -c '
 import json, os, sys
 d = json.load(sys.stdin)
 labels = {(l.get("name") if isinstance(l, dict) else l) for l in d.get("labels") or []}
 blocking = {"needs-approval", "needs-design", "needs-clarification", "too-complex", "blocked-external", "future", "decomposed", "blocked",
             "awaiting-integration", "merging", "proposal"}
 n, branch = os.environ["ISSUE"], os.environ["BRANCH"]
+foreign = set(json.loads(os.environ["FOREIGN"]))
 if str(d.get("state", "")).lower() != "open":
     print("#" + n + " is " + str(d.get("state")) + ", not open")
 elif labels & blocking:
     print(f"#{n} carries " + ", ".join(sorted(labels & blocking)) + ": blocked from autonomous work")
+elif labels & foreign:
+    print(f"#{n} carries " + ", ".join(sorted(labels & foreign)) + ": a label for another host (claims.foreignHostLabels), not work for this one")
 elif "working" in labels and branch not in (f"feature/issue-{n}", f"enhancement/issue-{n}-auto"):
     print(f"#{n} is `working` and the target is on {branch or chr(45)}, not its branch: someone else holds it")
 ')

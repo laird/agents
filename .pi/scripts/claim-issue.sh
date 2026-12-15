@@ -238,19 +238,26 @@ else
   [ -n "$CLAIMED_BY_BRANCH" ] || CLAIMED_BY_BRANCH="[]"
   echo "ℹ️  Issues with a live remote branch (excluded from claiming): $CLAIMED_BY_BRANCH"
 
+  # Another host's issues (#611): `.autocoder.json` `claims.foreignHostLabels` in the
+  # main worktree; an issue carrying one is left for the host it is labelled for.
+  FOREIGN_HOST_LABELS=$("${SCRIPT_DIR}/foreign-host-labels.sh")
+  [ -n "$FOREIGN_HOST_LABELS" ] || FOREIGN_HOST_LABELS="[]"
+  [ "$FOREIGN_HOST_LABELS" = "[]" ] || echo "ℹ️  Another host's labels (excluded from claiming): $FOREIGN_HOST_LABELS"
+
   # Ranked list of every candidate (retried in order on a race conflict).
   # issue_list --state open has already left out issues whose dependencies
   # ("Depends on: #N" lines, GitHub blocked-by) are not closed (issue-deps.sh).
   # Filter out issues with 'working' label (being worked on by another agent)
   # Also filter out issues with blocking labels (needs human review)
   # Also filter out decomposed parent issues (work on their sub-tasks instead)
-  jq -r --argjson claimed "$CLAIMED_BY_BRANCH" '
+  jq -r --argjson claimed "$CLAIMED_BY_BRANCH" --argjson foreign "$FOREIGN_HOST_LABELS" '
     [.[] |
     select(
       (.labels | map(.name) | any(. == "P0" or . == "P1" or . == "P2" or . == "P3"))
       and (.labels | map(.name) | any(. == "working") | not)
       and (.labels | map(.name) | any(. == "needs-approval" or . == "needs-design" or . == "needs-clarification" or . == "too-complex" or . == "blocked-external" or . == "future" or . == "decomposed" or . == "awaiting-integration" or . == "merging") | not)
       and ((.number | IN($claimed[])) | not)
+      and (.labels | map(.name) | any(IN($foreign[])) | not)
     ) |
     {
       number: .number,

@@ -617,6 +617,25 @@ them with `plugins/autocoder/scripts/touches-fns.sh hot`.
 { "claims": { "avoid_overlap": "prefer", "hot_window": "7d" } }
 ```
 
+### Leaving Another Host's Issues Alone
+
+Swarms on two hosts can share one tracker. Label each issue that only one host
+can do (it needs that host's credentials or hardware) with that host's label,
+e.g. `host:mac`. Then, on each host, list the **other** hosts' labels in the
+main worktree's `.autocoder.json`:
+
+```json
+{ "claims": { "foreignHostLabels": ["host:mac"] } }
+```
+
+An issue carrying any of them is never a candidate for this host's pick, in the
+fix-loop gate or in `/fix` without an issue number. A dispatch to one is refused
+by name: `dispatch-issue.sh` refuses it unless you pass `--force`, and the gate
+drops a forced one. `/fix <N>` named by hand still works it. The train's
+`anyLabels` (the host labels whose READYs this host's queue admits) is the
+inverse list, so configure both from the same host names. Unset or empty, the
+default, changes nothing.
+
 ### Resolving Merge Conflicts in the Merge Job
 
 When the merge job's rebase onto the integration branch stops on a conflict,

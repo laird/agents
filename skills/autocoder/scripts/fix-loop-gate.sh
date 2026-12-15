@@ -242,6 +242,12 @@ TRAIN_READY_LABELS="$(jq -c 'if (.train | type) == "object"
   else [] end' "${MAIN_WT:-.}/.autocoder.json" 2>/dev/null)" || TRAIN_READY_LABELS="[]"
 [ -n "$TRAIN_READY_LABELS" ] || TRAIN_READY_LABELS="[]"
 
+# ── 1d. Another host's issues are not this host's to pick (#611) ─────────
+# `.autocoder.json` `claims.foreignHostLabels` (main worktree): an issue carrying
+# any of them is left for the host it is labelled for, here and in dispatch_take.
+FOREIGN_HOST_LABELS="$(bash "${SCRIPT_DIR}/foreign-host-labels.sh" "${MAIN_WT:-.}/.autocoder.json")"
+[ -n "$FOREIGN_HOST_LABELS" ] || FOREIGN_HOST_LABELS="[]"
+
 # ── 2. Classify in pure python (no LLM) ──────────────────────────────────
 # Outputs one of:
 #   TRIAGE <n> <n> <n>...       (single line)
@@ -255,7 +261,7 @@ TRAIN_READY_LABELS="$(jq -c 'if (.train | type) == "object"
 classify() {
   # Note: heredoc IS python stdin; the issues JSON must come via env var
   # (heredoc overrides any `< file` redirect, so we use ALL_JSON_PATH).
-  ALL_JSON_PATH="$ALL_JSON" CLAIMED_BY_BRANCH="$CLAIMED_BY_BRANCH" TRAIN_READY_LABELS="$TRAIN_READY_LABELS" DISPATCHED_ELSEWHERE="$DISPATCHED_ELSEWHERE" \
+  ALL_JSON_PATH="$ALL_JSON" CLAIMED_BY_BRANCH="$CLAIMED_BY_BRANCH" TRAIN_READY_LABELS="$TRAIN_READY_LABELS" DISPATCHED_ELSEWHERE="$DISPATCHED_ELSEWHERE" FOREIGN_HOST_LABELS="$FOREIGN_HOST_LABELS" \
     CLAIM_TIERS_DIR="$SCRIPT_DIR" TIERS_CONFIG="${MAIN_WT:-.}/.autocoder.json" python3 - <<'PY'
 import json, os, random, sys
 sys.path.insert(0, os.environ["CLAIM_TIERS_DIR"])
@@ -280,6 +286,8 @@ try:
 except ValueError:
     dispatched_elsewhere = set()
 train_ready = set(json.loads(os.environ["TRAIN_READY_LABELS"]))
+# Labels marking an issue as another host's (#611): never a candidate here.
+foreign_host = set(json.loads(os.environ.get("FOREIGN_HOST_LABELS") or "[]"))
 tiers = load_tiers(os.environ["TIERS_CONFIG"])
 
 PRIORITY_LABELS = ("P0", "P1", "P2", "P3")
@@ -304,6 +312,8 @@ ready_for_train = 0
 for issue in issues:
     ls = labels(issue)
     if ls & BLOCKING:
+        continue
+    if ls & foreign_host:
         continue
     if issue["number"] in dispatched_elsewhere:
         continue
@@ -635,6 +645,10 @@ dispatch_take() {
   ls="$(printf '%s' "$json" | jq -r '[.labels[]?.name] | join(" ")' 2>/dev/null)"
   local blocked="" l
   for l in $ls; do case " needs-approval needs-design needs-clarification too-complex blocked-external future decomposed blocked awaiting-integration merging proposal " in *" $l "*) blocked="$l" ;; esac; done
+  # Another host's issue (#611): the dispatch is dropped by name, like a blocking label.
+  local foreign
+  foreign="$(printf '%s' "$json" | jq -r --argjson f "${FOREIGN_HOST_LABELS:-[]}" '[.labels[]?.name | select(IN($f[]))] | join(", ")' 2>/dev/null)" || foreign=""
+  [ -z "$foreign" ] || blocked="$foreign (a label for another host, claims.foreignHostLabels)"
   if [ "$state" != OPEN ] || [ -n "$blocked" ]; then
     echo "fix-loop-gate: dispatched #${n} dropped: ${blocked:+carries $blocked}${blocked:-is $state, not open}" >&2
     dispatch_remove "$DISPATCH_DIR" "$DISPATCH_OWN"
