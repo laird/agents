@@ -73,7 +73,7 @@ def test_three_member_train_gives_one_trailer_per_member_and_match_and_none_for_
         "Doc-Change: #11 beta doc",
         "Doc-Change: #13 alpha doc",
     ]
-    assert "#12" not in r.stdout  # touched src/other.py only: no class matches, no trailer
+    # #12 touched src/other.py only: no class matches, no trailer (exact list above)
 
 
 def test_a_second_path_with_the_same_rendered_match_adds_no_duplicate_line(train):

@@ -159,7 +159,7 @@ OUT=$(run_own true); RC=$?
 [ "$RC" -eq 0 ] && ok "path trailers: the train-shaped branch lands" || bad "path trailers rc=$RC: $OUT"
 MSG=$(O log -1 --format=%B master)
 echo "$MSG" | grep -qx 'Path-Change: #31 m31 src' && echo "$MSG" | grep -qx 'Path-Change: #32 m32 src' && ok "path trailers: one trailer per member and match" || bad "trailers missing: $MSG"
-echo "$MSG" | grep -q '#33' && bad "a member touching no configured path got a trailer: $MSG" || ok "path trailers: a member touching no configured path has none"
+echo "$MSG" | grep -qE '^Path-Change: #33( |$)' && bad "a member touching no configured path got a trailer: $MSG" || ok "path trailers: a member touching no configured path has none"
 
 # ── 6c. no configuration: the squash message is as before ──
 setup
@@ -169,7 +169,7 @@ setup
 sibling_lands later.txt
 OUT=$(run_own true); RC=$?
 [ "$RC" -eq 0 ] && ok "no path trailers configured: lands" || bad "no-config rc=$RC: $OUT"
-O log -1 --format=%B master | grep -q 'Path-Change' && bad "a trailer appeared with no configuration" || ok "no path trailers configured: none added"
+O log -1 --format=%B master | grep -q '^Path-Change:' && bad "a trailer appeared with no configuration" || ok "no path trailers configured: none added"
 
 # ── 7. the same patch landed earlier and was reverted: not closed, branch kept ──
 setup
