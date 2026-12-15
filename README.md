@@ -629,7 +629,8 @@ main worktree's `.autocoder.json`:
 ```
 
 An issue carrying any of them is never a candidate for this host's pick, in the
-fix-loop gate or in `/fix` without an issue number. A dispatch to one is refused
+fix-loop gate or in `/fix` without an issue number. This host does not triage it
+either; the host it is labelled for does. A dispatch to one is refused
 by name: `dispatch-issue.sh` refuses it unless you pass `--force`, and the gate
 drops a forced one. `/fix <N>` named by hand still works it. The train's
 `anyLabels` (the host labels whose READYs this host's queue admits) is the

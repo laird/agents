@@ -244,8 +244,9 @@ TRAIN_READY_LABELS="$(jq -c 'if (.train | type) == "object"
 
 # ── 1d. Another host's issues are not this host's to pick (#611) ─────────
 # `.autocoder.json` `claims.foreignHostLabels` (main worktree): an issue carrying
-# any of them is left for the host it is labelled for, here and in dispatch_take.
-FOREIGN_HOST_LABELS="$(bash "${SCRIPT_DIR}/foreign-host-labels.sh" "${MAIN_WT:-.}/.autocoder.json")"
+# any of them is left for the host it is labelled for, here and in dispatch_take,
+# and is not triaged here either: the host it is labelled for triages it.
+FOREIGN_HOST_LABELS="$(bash "${SCRIPT_DIR}/foreign-host-labels.sh" "${MAIN_WT:-.}/.autocoder.json" 2>/dev/null)" || FOREIGN_HOST_LABELS="[]"
 [ -n "$FOREIGN_HOST_LABELS" ] || FOREIGN_HOST_LABELS="[]"
 
 # ── 2. Classify in pure python (no LLM) ──────────────────────────────────
