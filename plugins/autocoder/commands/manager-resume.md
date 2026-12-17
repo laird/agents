@@ -23,7 +23,8 @@ In this mode there is no human to answer questions. Skip ALL AskUserQuestion ste
 apply the autonomous defaults instead:
 
 - **Step 5 (stale working labels):** do not ask — post an explanatory comment on the
-  issue, then release the label (exact commands in Step 5).
+  issue, then release the label (exact commands in Step 5). A human-held label (no
+  claim record) is never stale: report it and leave it.
 - **Step 6 (archive prompt):** do not ask, and NEVER archive `MANAGER-STATE.md`.
   Archival happens only when a successful step-down handoff replaces the file (CDR #12
   in the idle-sentinel spec): a crashed or killed manager must never destroy the state
@@ -249,6 +250,8 @@ git log origin/main --oneline --after="<saved_timestamp>" 2>/dev/null | head -20
 **Stale "working" labels** — issues still marked working but with no recent worktree activity (age > 60 min):
 - For each current "working" issue, check the matching worktree's age_min
 - Flag if age > 60 and pane shows idle
+- Except a human-held one: a `working` label with no claim record (Step 5) is reported
+  as human-held, never flagged as stale
 
 ### Step 4: Report
 
@@ -405,6 +408,27 @@ For each worktree row:
 the orphaned claims' labels.
 
 ### Step 5: Handle stale working labels
+
+**First, set aside human-held labels (#617).** A `working` label that no claim record
+backs (no `🔒 claim` marker, `[autocoder-claim]` or work-started comment since the last
+release) was added by a person. Age does not make it stale. Check each flagged issue:
+
+```bash
+source "${SCRIPT_DIR}/human-hold.sh"
+if issue_working_without_claim "$(issue_get <number>)"; then
+  if [ "$(human_hold_sweep_releases)" = true ]; then
+    issue_comment <number> --body "🔓 Releasing a 'working' label with no claim record: assignment.sweepReleasesHumanClaims is true in .autocoder.json (manager resume)."
+    issue_release <number>
+  else
+    echo "#<number>: human-held (working label with no claim record), left alone"
+  fi
+fi
+```
+
+List a human-held issue in the resume brief and never remove its label, attended or not.
+Only `assignment.sweepReleasesHumanClaims: true` releases it, with the comment above
+naming the policy; with no `assignment` block it is kept. The rest of this step applies
+to the other flagged issues.
 
 If any stale "working" labels were found (issue marked working but worker idle >60min), ask the manager:
 

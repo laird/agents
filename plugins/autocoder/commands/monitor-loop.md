@@ -18,7 +18,7 @@ Schedules `/autocoder:monitor-workers` to run on a recurring interval using the 
 
 1. Checks worker status via the swarm's multiplexer (tmux, cmux, or herdr)
 2. Watches gate efficiency: every live or recent merge gate's duration, passes and re-gates, test-selection size and stage, with a warning and remedy for each threshold crossed (monitor-workers Step 2b)
-3. Detects stale "working" labels
+3. Detects stale "working" labels, leaving a human-held one (a `working` label with no claim record) alone unless `assignment.sweepReleasesHumanClaims` is true
    - Runs the progress watchdog: catches a worker that is busy going nowhere (looping, a saturated context, spend past the ceiling) and acts on it one rung per tick (monitor-workers Step 3c)
 4. Dispatches idle workers to unblocked issues
 5. Runs `/autocoder:review-blocked` when all issues are blocked

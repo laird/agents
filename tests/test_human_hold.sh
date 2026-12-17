@@ -67,6 +67,15 @@ eq "no working label: not held" "1|" "$(held '{"labels":[{"name":"bug"}],"commen
 rm -f .autocoder.json
 eq "helper, no config: bare working" "0" "$(issue_working_without_claim "$W_BARE"; echo $?)"
 eq "helper, no config: claimed" "1" "$(issue_working_without_claim "$W_LOCK"; echo $?)"
+# #617: a worker that claims through start-issue-work.sh leaves only its work-started comment.
+for t in "🤖 **Automated Fix Started**" "🚀 **Enhancement Implementation Started**" "🤖 **Implementation Started**"; do
+  W_START=$(jq -cn --arg b "$t"$'\n\n**Branch**: `feature/issue-9`' '{labels:["working"],comments:[{body:$b}]}')
+  eq "helper: work-started comment ($t) is a claim record" "1" "$(issue_working_without_claim "$W_START"; echo $?)"
+done
+W_QUOTE=$(jq -cn '{labels:["working"],comments:[{body:"I saw **Automated Fix Started** earlier; taking this"}]}')
+eq "helper: quoting a start title is not a claim record" "0" "$(issue_working_without_claim "$W_QUOTE"; echo $?)"
+W_STARTREL=$(jq -cn '{labels:["working"],comments:[{body:"🤖 **Automated Fix Started**"},{body:"🔓 **Releasing claim**"}]}')
+eq "helper: a release ends a work-started claim" "0" "$(issue_working_without_claim "$W_STARTREL"; echo $?)"
 eq "helper reads stdin with -" "0" "$(printf '%s' "$W_BARE" | issue_working_without_claim -; echo $?)"
 eq "helper, bad JSON: exit 2" "2" "$(issue_working_without_claim 'not json' 2>/dev/null; echo $?)"
 conf "$POLICY"

@@ -109,7 +109,8 @@ declared at the next handoff and a notify-hook call (`sentinel_notify` in
 answer. The specific conversions:
 
 - **Step 4 (stale `working` labels):** do not ask — post an explanatory comment on the
-  issue, then `issue_release <number>`, exactly as the Step 4 approved path does.
+  issue, then `issue_release <number>`, exactly as the Step 4 approved path does. A
+  human-held label (no claim record) is never stale: report it and leave it.
 - **Step 4b (unhealthy-worker restarts):** do not ask — restart flagged `UNHEALTHY`
   workers automatically, the same behavior `--watch` mode already prescribes.
 - **Anything genuinely requiring a human** (exceeding the worker ceiling, teardown
@@ -553,7 +554,16 @@ dead owner, then releases the label. It leaves alone any claim it cannot judge f
 host: another host's, one with a branch, one with a live owner, and one with no marker.
 `--dry-run` lists what it would release. Those left alone go through the checks below.
 
-For each remaining issue with the "working" label, check if work is actually happening:
+**A `working` label with no claim record belongs to a person (#617).** The sweep reports
+such an issue as `kept #N: human-held (working label with no claim record)`: no `🔒 claim`
+marker, `[autocoder-claim]` or work-started comment backs the label since the last release,
+so someone added it by hand. It is **not** a candidate for the 60-minute rule, however old
+it is: list it in the report as human-held and never remove its label, attended or not.
+The one exception is `assignment.sweepReleasesHumanClaims: true` in `.autocoder.json`;
+then the sweep has already released it, with a comment naming that policy. With no
+`assignment` block such labels are kept.
+
+For each remaining issue with the "working" label (not human-held), check if work is actually happening:
 
 1. **Check worktree match**: Is there a worktree with a branch containing the issue number? If so, has it had commits in the last 60 minutes?
 2. **Check screen**: Can you find an agent actively working on this issue via the multiplexer screen read (tmux/cmux/herdr)?

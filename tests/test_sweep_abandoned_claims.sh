@@ -21,12 +21,14 @@ trap 'rm -rf "$TMP"' EXIT
 export ISSUE_SOURCE=github
 export FAKE_GH_DIR="$TMP/gh-issues"
 export AUTOCODER_SWEEP_HOST=testhost
+export AUTOCODER_CONFIG="$TMP/autocoder.json"   # no assignment block yet (#617)
+export AUTOCODER_BOT_LOGIN=swarm-bot             # never ask gh who we are
 
 # Scripts dir with a fake issues-gh.sh: issues are JSON files; `list --state
 # working` returns the ones labelled working; `release` drops that label.
 GH_DIR="$TMP/gh-scripts"
 mkdir -p "$GH_DIR"
-cp "$SCRIPT_DIR"/{sweep-abandoned-claims.sh,claim-owner.sh,claimed-issue-numbers.sh,git-net-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
+cp "$SCRIPT_DIR"/{sweep-abandoned-claims.sh,claim-owner.sh,human-hold.sh,claimed-issue-numbers.sh,git-net-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
 cat > "$GH_DIR/issues-gh.sh" <<'EOF'
 #!/bin/bash
 verb="$1"; shift
@@ -113,6 +115,12 @@ add_issue 16 "🔒 claim testhost-$DEAD $OLD_MS wt=/w" "Releasing stale 'working
              "🔒 [autocoder-claim] Starting fix for issue #16 — lock established"        # stale-released, re-claimed
 add_issue 17 "🔒 claim testhost-$LIVE $OLD_MS wt=/w" "🎨 **Blocked — Needs Design**" \
              "🔒 claim testhost-$DEAD $OLD_MS wt=/w"                                    # design-blocked, dead re-claim
+# #617: a `working` label with no claim record is a person's.
+add_issue 18                                                                               # label added by hand, no comments
+add_issue 19 "🤖 **Automated Fix Started**
+
+**Branch**: \`feature/issue-19\`"                                                         # a worker's start comment is a claim record
+add_issue 20 "🔒 claim testhost-$DEAD $OLD_MS wt=/w" "🔓 **Releasing claim** …"            # released, then labelled by hand
 
 # ── dry run changes nothing ───────────────────────────────────────────────
 OUT=$(bash "$GH_DIR/sweep-abandoned-claims.sh" --dry-run 2>&1)
@@ -143,7 +151,32 @@ assert_eq "markers before a release are ignored" "no" "$(has_working 13)"
 assert_eq "🚫 block resets markers: live re-claim kept" "yes" "$(has_working 15)"
 assert_eq "stale release resets markers: /fix re-claim kept" "yes" "$(has_working 16)"
 assert_eq "🎨 block resets markers: dead re-claim released" "no" "$(has_working 17)"
+assert_eq "hand-added label: kept"            "yes" "$(has_working 18)"
+assert_eq "hand-added label: no comment"      "0"   "$(comment_count 18)"
+assert_eq "hand-added label: reported as human-held" "1" \
+  "$(grep -cx 'kept #18: human-held (working label with no claim record)' <<< "$OUT")"
+assert_eq "work-started comment is a claim record: not human-held" "1" \
+  "$(grep -cx 'kept #19: its current claim has no owner marker to judge' <<< "$OUT")"
+assert_eq "label after a release: human-held" "1" "$(grep -c '^kept #20: human-held' <<< "$OUT")"
+assert_eq "label after a release: kept"       "yes" "$(has_working 20)"
 assert_eq "kept lines give a reason" "1" "$(grep -c '^kept #3: owner otherhost-.* is on another host' <<< "$OUT")"
+
+# ── sweepReleasesHumanClaims: true releases a claim-less label (#617) ───
+echo '{"assignment": {"sweepReleasesHumanClaims": true}}' > "$AUTOCODER_CONFIG"
+add_issue 21 "🔒 claim testhost-$DEAD $OLD_MS start=1700000000 wt=/w"                    # a dead worker's claim, as before
+OUT=$(bash "$GH_DIR/sweep-abandoned-claims.sh" --dry-run 2>&1)
+assert_eq "policy dry run reports #18" "1" "$(grep -c '^released #18: .*(dry run)$' <<< "$OUT")"
+assert_eq "policy dry run keeps the label" "yes" "$(has_working 18)"
+OUT=$(bash "$GH_DIR/sweep-abandoned-claims.sh" 2>&1)
+echo "$OUT" | sed 's/^/    /'
+assert_eq "policy: hand-added label released" "no" "$(has_working 18)"
+assert_eq "policy: release comment names the policy" "1" \
+  "$(python3 -c 'import json,sys; print(int("sweepReleasesHumanClaims" in json.load(open(sys.argv[1]))["comments"][-1]["body"]))' "$FAKE_GH_DIR/18.json")"
+assert_eq "policy: label after a release released" "no" "$(has_working 20)"
+assert_eq "policy: work-started claim still kept" "yes" "$(has_working 19)"
+assert_eq "policy: dead worker's claim still released" "no" "$(has_working 21)"
+assert_eq "policy: live owner still kept" "yes" "$(has_working 2)"
+rm -f "$AUTOCODER_CONFIG"
 
 # ── an unreachable remote releases nothing ────────────────────────────────
 add_issue 14 "🔒 claim testhost-$DEAD $OLD_MS wt=/w"

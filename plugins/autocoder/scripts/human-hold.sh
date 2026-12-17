@@ -59,9 +59,13 @@
 #       the policy; exit 1 when not, or when no `assignment` block is configured.
 #   issue_working_without_claim <issue-json>
 #       Exit 0 when the issue carries `working` but its current claim has no
-#       record: no `🔒 claim` marker or `[autocoder-claim]` comment since the last
-#       comment that ended a claim (🔓, 🚫, 🎨, "Releasing…"), the rules of
-#       sweep-abandoned-claims.sh. Policy-free: the sweep uses it with no block.
+#       record: no `🔒 claim` marker, `[autocoder-claim]` comment or autocoder
+#       work-started comment (a first line of "**Automated Fix Started**",
+#       "**Enhancement Implementation Started**" or "**Implementation Started**",
+#       after one emoji) since the last comment that ended a claim (🔓, 🚫, 🎨,
+#       "Releasing…"), the rules of sweep-abandoned-claims.sh. A worker that
+#       claims through start-issue-work.sh leaves only the work-started comment
+#       (#617). Policy-free: the sweep uses it with no block.
 #   human_hold_configured        exit 0 when an `assignment` block is configured
 #   human_hold_on_hold           print onHumanHold: skip (default), ask, or
 #                                "claim-if-stale <duration>"; an unknown value
@@ -124,13 +128,15 @@ def labels_of(issue):
     return out
 
 MARKER = re.compile(r"\s*🔒 claim \S+ \d+")
+# A worker's work-started comment: claim-issue.sh, start-issue-work.sh, the enhancement flow.
+STARTED = re.compile(r"\s*\S{0,2}\s*\*\*(Automated Fix Started|Enhancement Implementation Started|Implementation Started)\*\*\s*(\n|$)")
 
 def claim_recorded(issue):
     current = False
     for c in issue.get("comments") or []:
         body = (c.get("body") if isinstance(c, dict) else c) or ""
         b = body.lstrip()
-        if MARKER.match(body) or "[autocoder-claim]" in body:
+        if MARKER.match(body) or "[autocoder-claim]" in body or STARTED.match(body):
             current = True
         elif b.startswith(("🔓", "🚫", "🎨")) or b.lower().startswith("releasing"):
             current = False

@@ -17,7 +17,7 @@ Run `/monitor-workers` in a continuous loop. This is the default command for the
 Repeats `/monitor-workers` on a recurring interval. Each iteration:
 
 1. Checks worker status via the swarm's multiplexer (tmux, cmux, or herdr)
-2. Detects stale `working` labels
+2. Detects stale `working` labels, leaving a human-held one (a `working` label with no claim record) alone unless `assignment.sweepReleasesHumanClaims` is true
    - Runs the progress watchdog: catches a worker that is busy going nowhere (looping, a saturated context, spend past the ceiling) and acts on it one rung per tick (monitor-workers Step 3c)
 3. Dispatches idle workers to unblocked issues (a worker that runs its own fix loop, the default, takes a dispatch file written by `dispatch-issue.sh`, an override of its next pick, never a typed `/clear` + `/fix <N>` that would end its loop). Grok uses these same bare names (`/fix`, `/fix-loop`, `/monitor-loop`, `/manager-resume`).
 4. Runs `/review-blocked` when all remaining issues are blocked
