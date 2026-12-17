@@ -321,7 +321,10 @@ def test_daemon_stop_waits_for_the_live_gates_verdict_with_progress_and_returns_
         (fx.state / "release").touch()
         out, _ = stop.communicate(timeout=60)
         assert stop.returncode == 0, out
-        assert d.poll() is not None and d.returncode == 0           # the daemon had exited when --stop returned
+        # --stop returns once the daemon has released daemon.lock, the last act of its run loop: its work is done.
+        # The OS process still has to unwind, so wait for it rather than poll() at once (#626: that raced).
+        assert R.Daemon.holder(state) == ""                          # the daemon had ended when --stop returned
+        assert d.wait(timeout=30) == 0                               # ...and its process exits cleanly
         assert "waiting for the verdict of the gate g1" in out and f"#{issue}" in out and "running " in out
         assert "the daemon has exited" in out
         assert any("--verdict green" in r for r in _batch_rows(fx)) and fx.state_of(issue).lower() == "closed"
