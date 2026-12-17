@@ -25,8 +25,11 @@
 # re-labels it `merging` when relaunched), and only if its marker is the newest
 # one and no "Automated Fix Started" comment came after it (someone else took it).
 #
-# Exit: 0 found; 1 none; 2 bad arguments or no backend. Always fails toward
-#   "none", so a backend error can never stop a worker from claiming new work.
+# Exit: 0 found; 1 none; 2 bad arguments, no backend, or an invalid `branch`
+#   block in .autocoder.json (#623). A backend error always fails toward "none",
+#   so it can never stop a worker from claiming new work. fix-loop-gate.sh reads
+#   2 as "no bounce" too: the startup check fix-config.sh gains in #621
+#   (branch_policy_check) is where an invalid block stops the worker.
 
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,21 +112,20 @@ fi
 # branches are shared by every worktree of it. That keeps the per-issue issue_get
 # calls to our own candidates, not every worker's live issue. The branch-naming
 # policy (#623) says which local branches are issue branches and whose.
-# shellcheck source=branch-policy-fns.sh
-source "${SCRIPT_DIR}/branch-policy-fns.sh"
-GLOBS=()
-for kind in fix enhance; do
-  g=$(issue_branch_glob "$kind") || exit 2
-  GLOBS+=("refs/heads/$g")
-done
-LOCAL=""
-while IFS= read -r b; do
-  [ -n "$b" ] || continue
-  rc=0
-  n=$(issue_from_branch "$b") || rc=$?
-  [ "$rc" -eq 2 ] && exit 2
-  [ "$rc" -eq 0 ] && LOCAL="$LOCAL $n"
-done < <(git for-each-ref --format='%(refname:lstrip=2)' "${GLOBS[@]}" 2>/dev/null | sort -u)
+# Every local branch goes through the policy in one python call (an `accept`-only
+# name such as fix/12-login has no glob to list it by); an invalid `branch`
+# block exits 2, naming the key.
+LOCAL=$(git for-each-ref --format='%(refname:lstrip=2)' refs/heads/ 2>/dev/null | python3 -c '
+import sys
+sys.path.insert(0, sys.argv[1])
+import branch_policy as bp
+try:
+    policy = bp.load()
+except bp.PolicyError as e:
+    print(f"bounce-resume.sh: branch_policy: {e}", file=sys.stderr)
+    sys.exit(2)
+print(" ".join(sorted({n for n in (policy.issue_of(b) for b in sys.stdin.read().split()) if n})))
+' "$SCRIPT_DIR") || exit 2
 [ -n "$LOCAL" ] || exit 1
 nums=$(issue_list --state working --limit 200 2>/dev/null | LOCAL="$LOCAL" python3 -c '
 import json, os, sys

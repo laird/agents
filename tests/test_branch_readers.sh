@@ -95,6 +95,13 @@ git -C "$R" branch -q wip/T5 master
 (cd "$R" && bash -c 'source "$1/issue-fns.sh" && issue_comment 5 --body "<!-- autocoder-bounce kind=conflict worktree=$2 sha=abc sig=0123abcd -->"' _ "$SCRIPTS" "$R") >/dev/null 2>&1
 OUT=$(cd "$R" && bash "$SCRIPTS/bounce-resume.sh" find "$R" 2>/dev/null); RC=$?
 assert_eq "bounce-resume finds #5 on wip/T5" "5 conflict/0" "$OUT/$RC"
+# A branch matched only by `accept` (no glob lists it) is found too.
+add_issue 6; fi_ claim 6
+git -C "$R" branch -q -D wip/T5
+git -C "$R" branch -q legacy/6 master
+(cd "$R" && bash -c 'source "$1/issue-fns.sh" && issue_comment 6 --body "<!-- autocoder-bounce kind=gate worktree=$2 sha=abc sig=0123abce -->"' _ "$SCRIPTS" "$R") >/dev/null 2>&1
+OUT=$(cd "$R" && bash "$SCRIPTS/bounce-resume.sh" find "$R" 2>/dev/null); RC=$?
+assert_eq "bounce-resume finds #6 on the accept-only legacy/6" "6 gate/0" "$OUT/$RC"
 
 # ── the READY reader: train_lib.branch_owned / branch_names_issue ──────────
 PYOUT=$(cd "$R" && python3 - "$SCRIPTS" "$R" <<'PY' 2>&1

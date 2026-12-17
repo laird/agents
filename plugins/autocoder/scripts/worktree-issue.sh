@@ -123,12 +123,14 @@ except Exception:
   if [ "${ISSUE_SOURCE:-}" = file ]; then
     # The file tracker lives in this checkout: every claim in it is this swarm's,
     # so one whose branch no worktree holds has lost its worktree.
+    # The issue each worktree's branch names, read once (one resolver call per
+    # worktree, not one per claim and worktree).
+    held_issues=" "
+    while IFS='	' read -r _ b; do
+      [ -n "$b" ] && held_issues="$held_issues$(issue_of_branch "$b") "
+    done <<< "$WORKTREES"
     for n in $claims; do
-      held=false
-      while IFS='	' read -r _ b; do
-        [ "$(issue_of_branch "$b")" = "$n" ] && { held=true; break; }
-      done <<< "$WORKTREES"
-      [ "$held" = true ] || printf '%s\t-\n' "$n"
+      case "$held_issues" in *" $n "*) ;; *) printf '%s\t-\n' "$n" ;; esac
     done
     exit 0
   fi

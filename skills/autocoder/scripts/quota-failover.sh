@@ -567,7 +567,8 @@ tick() {
         switch_manager "$kind" "$best" "$mux" "$target" "$place" "$session" "$manifest" "$name" \
           && quota_note_banner "$key" "$sig" || true
       else
-        issue=$(quota_issue_of_worktree "$place")
+        issue=$(quota_issue_of_worktree "$place") \
+          || { quota_log "SKIP switch worker $key — invalid branch block in .autocoder.json (#623)"; continue; }
         switch_worker "$kind" "$best" "$mux" "$place" "$issue" "$LAST_RESET" "$manifest" "$kind>$best@${LAST_RESET:-unparsed}" \
           && quota_note_banner "$key" "$sig" || true
       fi
@@ -585,7 +586,8 @@ tick() {
         if [ "$role" = "manager" ]; then
           switch_manager "$kind" "$best" "$mux" "$target" "$place" "$session" "$manifest" "$name" || true
         else
-          issue=$(quota_issue_of_worktree "$place")
+          issue=$(quota_issue_of_worktree "$place") \
+            || { quota_log "SKIP failback worker $key — invalid branch block in .autocoder.json (#623)"; continue; }
           switch_worker "$kind" "$best" "$mux" "$place" "$issue" "" "$manifest" "failback>$best@$(quota_now)" || true
         fi
       fi

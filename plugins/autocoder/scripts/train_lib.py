@@ -1141,13 +1141,16 @@ def mentions_ready(cfg: Config, comments: list) -> bool:
     return any(ready_re.search(c["body"]) and not c["body"].lstrip().startswith(f"{cfg.swarm}:") for c in comments)
 
 
+_DEFAULT_BRANCH_POLICY = branch_policy.Policy()   # no `branch` block: compiled once, not per READY
+
+
 def branch_names_issue(branch: str, issue, policy=None) -> bool:
     """The branch's name carries the issue number. The branch-naming policy decides first (#623): the issue
     `policy.issue_of(branch)` reads back (the `branch` block of .autocoder.json, or its defaults when `policy` is
     None), so a branch cut by a custom `pattern` or matched by `accept` belongs to its issue. Failing that, the
     looser READY forms still count: `issue-<n>` (not followed by a digit) or a path segment starting `<n>-`
     (`hotfix/x/issue-12-y`, `12-login`); `issue-120` is not 12."""
-    if (policy or branch_policy.Policy()).issue_of(branch) == str(issue):
+    if (policy or _DEFAULT_BRANCH_POLICY).issue_of(branch) == str(issue):
         return True
     n = re.escape(str(issue))
     return bool(re.search(rf"(^|[^0-9A-Za-z])issue-{n}(?![0-9])", branch) or re.search(rf"(^|/){n}-", branch))
