@@ -551,6 +551,15 @@ checkout's own `.autocoder.json`, else the main worktree's.
 Use the glob to list candidate refs (`git for-each-ref`, `git ls-remote`), then
 pass each name through `issue_from_branch`. Tests: `tests/test_branch_policy.sh`.
 
+Two shell helpers do that for the scripts that cut a branch (#621):
+`issue_branch_for <n> [kind] [title]` returns an existing local or fetched
+`origin/` branch the policy reads as `<n>`, else the name it would cut, so a title
+edit under a `{slug}` pattern resumes the branch already there. `issue_remote_branches
+<n> [kind] [remote]` lists `<n>`'s branches on the remote (the claim lock).
+`claim-issue.sh`, `start-issue-work.sh` and `worker-state-fns.sh` name branches
+through them, and `fix-config.sh`, `claim-issue.sh` and `start-issue-work.sh` run
+`branch_policy_check` before any write. Tests: `tests/test_branch_policy_writers.sh`.
+
 ## Merge history: per-attempt logs and `merge-events.jsonl` (#184)
 
 Every merge attempt keeps its own log. `merge-launch.sh` archives the previous attempt's

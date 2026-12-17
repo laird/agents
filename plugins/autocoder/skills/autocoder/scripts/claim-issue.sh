@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # claim-issue.sh — /fix's claim, selection and branch setup (#289, step 2 of #242).
 #
-# Picks the issue /fix works next, locks it, puts the worktree on its
-# feature/issue-<N> branch and posts the work-started comment. This was inline
-# bash in commands/fix.md; it moved here unchanged so the protocol stays short
-# and the claim path can be tested.
+# Picks the issue /fix works next, locks it, puts the worktree on its issue
+# branch and posts the work-started comment. The branch name comes from
+# `.autocoder.json` `branch.pattern` (default feature/issue-<N>; #621). This was
+# inline bash in commands/fix.md; it moved here so the protocol stays short and
+# the claim path can be tested.
 #
 # Usage:
 #   claim-issue.sh --out FILE [--base integration|parent] [ISSUE_NUMBER]
@@ -26,7 +27,7 @@
 #   CLAIM_STATUS      claimed | idle | closed | refused | conflict
 #   ISSUE_NUM ISSUE_TITLE ISSUE_BODY ISSUE_PRIORITY
 #   RESUMING          true when this worktree resumed its own claim (#182)
-#   FIX_BRANCH        feature/issue-<N>
+#   FIX_BRANCH        the issue branch (feature/issue-<N> unless `branch.pattern` says otherwise)
 #   INTEGRATION_BRANCH  the resolved integration branch
 #   PARENT_BRANCH     the branch the work started from (--base parent only)
 #
@@ -66,6 +67,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/issue-fns.sh"
 # shellcheck source=landed-ready-fns.sh
 [ -f "${SCRIPT_DIR}/landed-ready-fns.sh" ] && source "${SCRIPT_DIR}/landed-ready-fns.sh"
+# shellcheck source=branch-policy-fns.sh
+source "${SCRIPT_DIR}/branch-policy-fns.sh"
 
 CLAIM_STATUS="refused"
 ISSUE_NUM="" ISSUE_TITLE="" ISSUE_BODY="" ISSUE_PRIORITY="" RESUMING=false FIX_BRANCH="" PARENT_BRANCH=""
@@ -81,6 +84,13 @@ write_handback() {
   exit "$rc"
 }
 trap write_handback EXIT
+
+# The branch-naming policy (#612, #621): `.autocoder.json` `branch`. An invalid block
+# stops the claim before any write, naming the key; it never falls back to the defaults.
+if ! branch_policy_check; then
+  echo "❌ The \`branch\` block in .autocoder.json is invalid (the key is named above). Fix it before claiming work."
+  exit 1
+fi
 
 # Race check for the GitHub backend (#309). Counts only the claim evidence after the
 # last release or block, anchored on this run's own marker (claim-window.sh), so a
@@ -147,9 +157,10 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
   # before the branch was made). Its pushed branch, start comment and claim marker are then ours,
   # so none of the lock checks below may read them as a rival's.
   RESUMING=false
-  if { [ "$(git branch --show-current 2>/dev/null)" = "feature/issue-${ISSUE_NUM}" ] || \
-       { ! git show-ref --verify -q "refs/heads/feature/issue-${ISSUE_NUM}" && \
-         [ -z "$(git ls-remote --heads origin "feature/issue-${ISSUE_NUM}" 2>/dev/null)" ]; }; } && \
+  ISSUE_BRANCH=$(issue_branch_for "$ISSUE_NUM" fix "$ISSUE_TITLE") || exit 1
+  if { [ "$(git branch --show-current 2>/dev/null)" = "$ISSUE_BRANCH" ] || \
+       { ! git show-ref --verify -q "refs/heads/${ISSUE_BRANCH}" && \
+         [ -z "$(issue_remote_branches "$ISSUE_NUM")" ]; }; } && \
      [ "$(cut -d' ' -f1 "$(git rev-parse --absolute-git-dir 2>/dev/null)/autocoder-worker-state" 2>/dev/null)" = "$ISSUE_NUM" ] && \
      jq -e '[.labels[]?.name] | index("working") != null' "$WORK/top-issue.json" >/dev/null 2>&1; then
     RESUMING=true
@@ -159,9 +170,9 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
   # Remote branch is the strongest lock — check it before the working label.
   # A peer may have pushed the branch before the label propagated, or a manager
   # may have cleared a stale label without realising work was still in flight.
-  REMOTE_BRANCH_SPEC=$(git ls-remote --heads origin "feature/issue-${ISSUE_NUM}" 2>/dev/null | wc -l | tr -d ' ')
-  if [ "$RESUMING" != "true" ] && [ "$REMOTE_BRANCH_SPEC" -gt "0" ]; then
-    echo "⚠️  Remote branch feature/issue-${ISSUE_NUM} already exists — another agent owns this issue."
+  REMOTE_BRANCH_SPEC=$(issue_remote_branches "$ISSUE_NUM" | head -n 1)
+  if [ "$RESUMING" != "true" ] && [ -n "$REMOTE_BRANCH_SPEC" ]; then
+    echo "⚠️  Remote branch ${REMOTE_BRANCH_SPEC} already exists — another agent owns this issue."
     echo "    To take over an abandoned branch, delete it from origin first."
     exit 1
   fi
@@ -169,7 +180,7 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
   # Check if issue already has 'working' label (being worked on by another agent)
   IS_WORKING=$(jq -r '.labels | map(.name) | any(. == "working")' "$WORK/top-issue.json")
   if [ "$IS_WORKING" = "true" ]; then
-    TARGET_BRANCH="feature/issue-${ISSUE_NUM}"
+    TARGET_BRANCH="$ISSUE_BRANCH"
     CURRENT_BRANCH=$(git branch --show-current 2>/dev/null || echo "")
     # Only start markers since the last release or block count (#309): an abandoned
     # run's start comment, ended by a 🔓 or a 🚫/🎨 block, is not a live lock.
@@ -301,9 +312,9 @@ else
     # Remote branch is a stronger lock than the working label: a worker may have pushed
     # the branch before the label propagated, or the label may have been cleaned by a
     # manager who thought the issue was stale. Skip immediately if the branch exists.
-    REMOTE_BRANCH_EXISTS=$(git ls-remote --heads origin "feature/issue-${ISSUE_NUM}" 2>/dev/null | wc -l | tr -d ' ')
-    if [ "$REMOTE_BRANCH_EXISTS" -gt "0" ]; then
-      echo "⚠️  Remote branch feature/issue-${ISSUE_NUM} already exists — skipping issue #$ISSUE_NUM"
+    REMOTE_BRANCH_EXISTS=$(issue_remote_branches "$ISSUE_NUM" | head -n 1)
+    if [ -n "$REMOTE_BRANCH_EXISTS" ]; then
+      echo "⚠️  Remote branch ${REMOTE_BRANCH_EXISTS} already exists — skipping issue #$ISSUE_NUM"
       continue
     fi
 
@@ -375,9 +386,14 @@ fi
 
 # ── Branch setup ─────────────────────────────────────────────────────────────
 # Never start work on the parent branch: a 'working' label with no matching
-# feature/issue-N branch looks like a stale/abandoned lock to peers and to
+# issue branch looks like a stale/abandoned lock to peers and to
 # /monitor-workers, which then try to reclaim the issue out from under you.
-FIX_BRANCH="feature/issue-${ISSUE_NUM}"
+# The name comes from the branch policy (#621): `feature/issue-<n>` by default.
+if ! FIX_BRANCH=$(issue_branch_for "$ISSUE_NUM" fix "$ISSUE_TITLE"); then
+  echo "❌ Cannot name the branch for #$ISSUE_NUM (the branch policy's reason is above)."
+  issue_update "$ISSUE_NUM" --remove-label "working" 2>/dev/null || true
+  exit 1
+fi
 INTEGRATION_BRANCH="${INTEGRATION_BRANCH:-$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')}"
 INTEGRATION_BRANCH="${INTEGRATION_BRANCH:-main}"
 if [ "$BASE_MODE" = "parent" ]; then
@@ -446,12 +462,12 @@ issue_comment "$ISSUE_NUM" --body "🤖 **Automated Fix Started**
 
 Starting automated fix for this issue.
 
-**Branch**: \`feature/issue-${ISSUE_NUM}\`
+**Branch**: \`${FIX_BRANCH}\`
 **Implementation Started**: $(date)
 
 Fix in progress..." 2>/dev/null || true
 
-echo "✅ Created branch: feature/issue-${ISSUE_NUM}"
+echo "✅ Created branch: ${FIX_BRANCH}"
 echo "✅ Added 'working' label (concurrency lock)"
 echo "✅ Posted GitHub comment"
 echo ""

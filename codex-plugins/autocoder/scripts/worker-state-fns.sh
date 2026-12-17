@@ -27,14 +27,18 @@
 #   - it is OPEN and still carries `working`;
 #   - it is still ours: no `🔒 claim` comment was posted after our claim's race
 #     window, so an issue released and since re-claimed elsewhere is not taken back;
-#   - this worktree is, or can be switched (clean tree) onto, feature/issue-N, or
+#   - this worktree is, or can be switched (clean tree) onto, its issue branch
+#     (feature/issue-N unless `.autocoder.json` `branch.pattern` says otherwise), or
 #     that branch does not exist yet (compacted before /fix created it). /fix treats
 #     a pre-claimed issue as a resume only from its own branch.
 # A checked-out branch alone is never enough: it cannot show who owns the issue now.
 # When the claim has ended (closed, `merging`, parked, blocked, released, re-claimed)
 # the record is cleared and the next tick claims fresh work.
 #
-# Requires issue-fns.sh to be sourced (issue_get).
+# Requires issue-fns.sh to be sourced (issue_get). Sources branch-policy-fns.sh
+# itself, for the issue's branch name (#621).
+# shellcheck source=branch-policy-fns.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/branch-policy-fns.sh"
 
 worker_state_file() {
   local gd
@@ -158,7 +162,10 @@ worker_resume_plan() {
     in_flight=true
   fi
 
-  target="feature/issue-${n}"
+  # The issue's branch per `.autocoder.json` `branch` (#621): an existing one first,
+  # else the name the policy cuts. An invalid policy is a config error the gate
+  # reports; keep the record for the tick after it is fixed.
+  target=$(issue_branch_for "$n" fix "$(printf '%s' "$json" | jq -r '.title // ""' 2>/dev/null)") || return 2
   if [ "$in_flight" = false ] && [ "$(git branch --show-current 2>/dev/null)" != "$target" ]; then
     local have_local=0 have_remote=0
     git show-ref --verify -q "refs/heads/${target}" && have_local=1

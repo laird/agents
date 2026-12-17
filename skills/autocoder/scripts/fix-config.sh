@@ -62,6 +62,15 @@ esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=issue-fns.sh
 source "${SCRIPT_DIR}/issue-fns.sh"
+# shellcheck source=branch-policy-fns.sh
+source "${SCRIPT_DIR}/branch-policy-fns.sh"
+
+# The branch-naming policy (#612, #621): refuse an invalid `.autocoder.json` `branch`
+# block at startup, naming the key, rather than cut branches its readers reject.
+if ! branch_policy_check; then
+  echo "❌ The \`branch\` block in .autocoder.json is invalid (the key is named above). Fix it, then run /fix again." >&2
+  exit 1
+fi
 
 TEST_COMMAND="" BUILD_COMMAND="" MERGE_MODE="" UNPRIORITIZED="" UNPRIORITIZED_COUNT=0
 SUPERPOWERS_AVAILABLE=false QUINT_AVAILABLE=false

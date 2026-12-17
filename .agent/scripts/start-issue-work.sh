@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Claim an issue, switch to its issue branch, and post the visible start marker.
+# The branch name comes from `.autocoder.json` `branch` (branch-policy-fns.sh, #621).
 #
 # Usage:
 #   start-issue-work.sh <issue_number> [--phase fix|enhance]
@@ -43,12 +44,10 @@ done
 
 case "$PHASE" in
   fix)
-    BRANCH="feature/issue-${ISSUE_NUM}"
     MARKER="Automated Fix Started"
     TITLE="Automated Fix Started"
     ;;
   enhance)
-    BRANCH="enhancement/issue-${ISSUE_NUM}-auto"
     MARKER="Enhancement Implementation Started"
     TITLE="Enhancement Implementation Started"
     ;;
@@ -62,6 +61,17 @@ esac
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=issue-fns.sh
 source "${SCRIPT_DIR}/issue-fns.sh"
+# shellcheck source=branch-policy-fns.sh
+source "${SCRIPT_DIR}/branch-policy-fns.sh"
+
+# The branch comes from the branch policy (#612, #621): `.autocoder.json` `branch`,
+# default feature/issue-<N> (fix) or enhancement/issue-<N>-auto (enhance). An invalid
+# block stops here, before the claim, naming the key; never a fallback to the defaults.
+ISSUE_TITLE_TEXT=$(issue_get "$ISSUE_NUM" 2>/dev/null | jq -r '.title // ""' 2>/dev/null || true)
+if ! BRANCH=$(issue_branch_for "$ISSUE_NUM" "$PHASE" "$ISSUE_TITLE_TEXT"); then
+  echo "Cannot name the branch for issue #${ISSUE_NUM}: fix the \`branch\` block in .autocoder.json (the key is named above)." >&2
+  exit 2
+fi
 
 current_branch() {
   git branch --show-current 2>/dev/null || true

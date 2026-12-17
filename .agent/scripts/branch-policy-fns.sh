@@ -34,3 +34,38 @@ issue_branch_glob() {
 branch_policy_check() {
   python3 "$_BRANCH_POLICY_PY" check
 }
+
+# issue_branch_for <issue> [fix|enhance] [title] (#621)
+#   The branch this checkout should work <issue> on: a local branch (or a fetched
+#   origin/ one) that the policy reads as <issue>, else the name the policy would cut.
+#   An existing branch wins, so a title edit under a `{slug}` pattern resumes
+#   the branch that is already there instead of forking a second one. Exit 2: invalid config.
+issue_branch_for() {
+  local issue="$1" kind="${2:-fix}" title="${3:-}" glob ref n
+  glob=$(issue_branch_glob "$kind") || return 2
+  while IFS= read -r ref; do
+    [ -n "$ref" ] || continue
+    n=$(issue_from_branch "$ref") || continue
+    if [ "$n" = "$((10#$issue))" ]; then
+      printf '%s\n' "${ref#origin/}"
+      return 0
+    fi
+  done < <(git for-each-ref --format='%(refname:lstrip=2)' "refs/heads/${glob}" 2>/dev/null
+           git for-each-ref --format='%(refname:lstrip=2)' "refs/remotes/origin/${glob}" 2>/dev/null)
+  issue_branch_name "$issue" "$kind" "$title"
+}
+
+# issue_remote_branches <issue> [fix|enhance] [remote] (#621)
+#   Prints each branch on <remote> (default origin) that the policy reads as
+#   <issue>, one per line; prints nothing when there is none. Exit 2: invalid config.
+issue_remote_branches() {
+  local issue="$1" kind="${2:-fix}" remote="${3:-origin}" glob ref n
+  glob=$(issue_branch_glob "$kind") || return 2
+  while read -r _ ref; do
+    ref="${ref#refs/heads/}"
+    [ -n "$ref" ] || continue
+    n=$(issue_from_branch "$ref") || continue
+    [ "$n" = "$((10#$issue))" ] && printf '%s\n' "$ref"
+  done < <(git ls-remote --heads "$remote" "refs/heads/${glob}" 2>/dev/null)
+  return 0
+}
