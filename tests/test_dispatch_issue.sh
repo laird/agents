@@ -91,6 +91,23 @@ backend issue_claim 5   # someone else took it meanwhile: the dispatch is droppe
 assert_eq "a dispatched issue now working on someone else's branch: tick idles" 1 "$(gate 1)"
 assert_has "...and says why" "someone else's claim" "$(cat "$TMP/gate-1.err")"
 [ -f "$DIR/proj-wt-1" ] && bad "dropped dispatch still on disk" || ok "dropped dispatch removed"
+# Origin cannot be asked (#627): the claim may be this worktree's with its branch only on
+# origin, so the dispatch is kept for the next tick, not dropped as someone else's.
+reset
+add_issue 15 "P1"
+(cd "$R" && bash "$DISPATCH" 15 --worktree proj-wt-1 >/dev/null 2>&1)
+backend issue_claim 15
+git -C "$R" remote add origin "$TMP/no-such-origin.git"
+assert_eq "origin unreachable: the tick idles" 1 "$(gate 1)"
+assert_has "...saying it keeps the dispatch" "origin cannot be asked" "$(cat "$TMP/gate-1.err")"
+[ -f "$DIR/proj-wt-1" ] && ok "...and the dispatch is still on disk" || bad "dispatch dropped although origin could not be asked"
+# A reachable origin without the branch is a definite no: dropped as before.
+git init -q --bare "$TMP/origin.git"
+git -C "$R" remote set-url origin "$TMP/origin.git"
+assert_eq "origin reachable, no branch there: the tick idles" 1 "$(gate 1)"
+assert_has "...dropping it as someone else's claim" "someone else's claim" "$(cat "$TMP/gate-1.err")"
+[ -f "$DIR/proj-wt-1" ] && bad "dispatch kept although origin said no" || ok "...and the dispatch is removed"
+git -C "$R" remote remove origin
 reset
 add_issue 6 "P1"
 (cd "$R" && bash "$DISPATCH" 6 --worktree proj-wt-1 >/dev/null 2>&1)

@@ -659,8 +659,24 @@ dispatch_take() {
   fi
   case " $ls " in
     *" working "*)
-      if git show-ref --verify -q "refs/heads/feature/issue-${n}" || git show-ref --verify -q "refs/heads/enhancement/issue-${n}-auto" \
-         || git_net ls-remote --exit-code --heads origin "feature/issue-${n}" >/dev/null 2>&1; then
+      # Branch evidence: local, or on origin. Only ls-remote's exit 2 is a definite "no
+      # such branch" (as in claim-takeover-fns.sh); an origin that cannot be asked (down,
+      # or a git_net timeout) keeps the dispatch for the next tick instead of dropping
+      # this worktree's own held claim as someone else's (#627). A checkout with no
+      # origin remote has no branch there.
+      local held=0 lr=0
+      if git show-ref --verify -q "refs/heads/feature/issue-${n}" || git show-ref --verify -q "refs/heads/enhancement/issue-${n}-auto"; then
+        held=1
+      elif git remote get-url origin >/dev/null 2>&1; then
+        git_net ls-remote --exit-code --heads origin "feature/issue-${n}" >/dev/null 2>&1 || lr=$?
+        if [ "$lr" -eq 0 ]; then
+          held=1
+        elif [ "$lr" -ne 2 ]; then
+          echo "fix-loop-gate: dispatched #${n} is \`working\` and origin cannot be asked for its branch (status ${lr}); keeping the dispatch for the next tick" >&2
+          return 1
+        fi
+      fi
+      if [ "$held" -eq 1 ]; then
         worker_state_set "$n" "" "$(_worker_session_id)"
         plan="$(worker_resume_plan)"; rc=$?
         case "$rc" in
