@@ -33,7 +33,9 @@
 # and reported as `kept #N: human-held (working label with no claim record)`,
 # and the 60-minute rule leaves it alone too. Only
 # `assignment.sweepReleasesHumanClaims: true` in .autocoder.json releases it,
-# with a comment naming that policy.
+# with a comment naming that policy. With that policy on, a run can catch the
+# few seconds in which start-issue-work.sh has added the label but not yet
+# created its branch or posted its start comment, and release a live claim.
 #
 # A released issue gets a comment naming the dead owner(s), then loses the
 # `working` label, so peers can tell a sweep from a crashed worker.
@@ -66,7 +68,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=true; shift ;;
     --remote)  REMOTE="${2:?--remote needs a value}"; shift 2 ;;
-    -h|--help) sed -n '2,51p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,53p' "$0"; exit 0 ;;
     *) echo "sweep-abandoned-claims: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done

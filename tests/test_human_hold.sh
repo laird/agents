@@ -74,6 +74,8 @@ for t in "🤖 **Automated Fix Started**" "🚀 **Enhancement Implementation Sta
 done
 W_QUOTE=$(jq -cn '{labels:["working"],comments:[{body:"I saw **Automated Fix Started** earlier; taking this"}]}')
 eq "helper: quoting a start title is not a claim record" "0" "$(issue_working_without_claim "$W_QUOTE"; echo $?)"
+W_WORD=$(jq -cn '{labels:["working"],comments:[{body:"ok **Implementation Started**"}]}')
+eq "helper: a word before the title is not a claim record" "0" "$(issue_working_without_claim "$W_WORD"; echo $?)"
 W_STARTREL=$(jq -cn '{labels:["working"],comments:[{body:"🤖 **Automated Fix Started**"},{body:"🔓 **Releasing claim**"}]}')
 eq "helper: a release ends a work-started claim" "0" "$(issue_working_without_claim "$W_STARTREL"; echo $?)"
 eq "helper reads stdin with -" "0" "$(printf '%s' "$W_BARE" | issue_working_without_claim -; echo $?)"

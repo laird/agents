@@ -129,7 +129,7 @@ def labels_of(issue):
 
 MARKER = re.compile(r"\s*🔒 claim \S+ \d+")
 # A worker's work-started comment: claim-issue.sh, start-issue-work.sh, the enhancement flow.
-STARTED = re.compile(r"\s*\S{0,2}\s*\*\*(Automated Fix Started|Enhancement Implementation Started|Implementation Started)\*\*\s*(\n|$)")
+STARTED = re.compile(r"\s*[^\w\s]{0,2}\s*\*\*(Automated Fix Started|Enhancement Implementation Started|Implementation Started)\*\*\s*(\n|$)")
 
 def claim_recorded(issue):
     current = False
