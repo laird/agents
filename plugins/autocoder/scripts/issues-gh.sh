@@ -169,7 +169,8 @@ cmd_list() {
 # ── get ────────────────────────────────────────────────────────────────────
 cmd_get() {
   local n="$1"
-  gh issue view "$n" --json number,title,body,labels,state,comments || exit 1
+  # assignees: human-hold.sh's `assignee` signal reads them (#616).
+  gh issue view "$n" --json number,title,body,labels,state,comments,assignees || exit 1
 }
 
 # ── update ─────────────────────────────────────────────────────────────────

@@ -2792,3 +2792,71 @@ def test_load_config_refuses_an_explicit_state_dir_in_an_unsafe_parent(fx):
             T.load_config(fx.work, env=env)
     finally:
         shared.chmod(0o755)
+
+
+# ── human-held: a person holds the issue under the `assignment` policy (#616, part of #613) ────────────────────
+def _assignment(fx, block):
+    cfg = json.loads((fx.work / ".autocoder.json").read_text())
+    if block is None:
+        cfg.pop("assignment", None)
+    else:
+        cfg["assignment"] = block
+    (fx.work / ".autocoder.json").write_text(json.dumps(cfg))
+
+
+def _assign(fx, n, who):
+    sh(sys.executable, str(ISSUES_FILE), "update", str(n), "--assignee", who, cwd=fx.work)
+
+
+def _label(fx, n, label):
+    sh(sys.executable, str(ISSUES_FILE), "update", str(n), "--add-label", label, cwd=fx.work)
+
+
+@pytest.fixture
+def held_fx(fx, monkeypatch):
+    monkeypatch.delenv("AUTOCODER_CONFIG", raising=False)
+    monkeypatch.setenv("AUTOCODER_BOT_LOGIN", "swarm-bot")   # never ask `gh api user`
+    fx.branch("feature/a", {"a.txt": "a\n"}); fx.branch("feature/b", {"b.txt": "b\n"})
+    fx.a, fx.b = fx.ready("a", "feature/a"), fx.ready("b", "feature/b")
+    _assign(fx, fx.a, "alice")
+    return fx
+
+
+def test_no_assignment_block_leaves_an_assigned_item_planned(held_fx):
+    fx = held_fx
+    q = fx.queue()
+    assert q[fx.a]["state"] == "queue" and q[fx.b]["state"] == "queue"
+    assert "human-held" not in T.status_line(list(q.values()), when="W")
+
+
+def test_a_human_assigned_item_is_human_held_and_never_on_a_train(held_fx):
+    fx = held_fx
+    _assignment(fx, {"humanHolds": ["assignee"], "handoffLabel": "swarm"})
+    lines = []
+    rows = T.plan_queue(fx.cfg(), log=lines.append)
+    q = {r["issue"]: r for r in rows}
+    assert q[fx.a]["state"] == "human-held" and q[fx.a]["branch"] == "-"
+    assert q[fx.a]["note"] == "human-held: alice (assignee): a person holds this issue, so it is not an item until they add the `swarm` label or unassign themselves"
+    assert q[fx.b]["state"] == "queue"
+    assert f"#{fx.a}: human-held: alice (assignee)" in lines
+    assert f"| 1 human-held (#{fx.a})" in T.status_line(rows, when="W")
+    out, fault = T.plan_train(fx.cfg(), rows)
+    assert fault is None
+    assert [ln.split("\t")[:2] for ln in out if ln.startswith("train\t")] == [["train", str(fx.b)]]
+    assert any(ln.startswith(f"skip\t{fx.a}\t") for ln in out)
+
+
+def test_the_handoff_label_makes_a_held_item_an_item_again(held_fx):
+    fx = held_fx
+    _assignment(fx, {"humanHolds": ["assignee"], "handoffLabel": "swarm"})
+    assert fx.queue()[fx.a]["state"] == "human-held"
+    _label(fx, fx.a, "swarm")
+    assert fx.queue()[fx.a]["state"] == "queue"
+
+
+def test_a_bot_assignee_is_not_a_human_hold(held_fx):
+    fx = held_fx
+    _assignment(fx, {"humanHolds": ["assignee"], "botLogins": ["alice"]})
+    assert fx.queue()[fx.a]["state"] == "queue"
+    _assign(fx, fx.b, "swarm-bot")   # the swarm's own login
+    assert fx.queue()[fx.b]["state"] == "queue"

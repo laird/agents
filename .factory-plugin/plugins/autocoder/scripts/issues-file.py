@@ -255,7 +255,7 @@ def to_gh_json(data: dict) -> dict:
     state = "CLOSED" if status == "closed" else "OPEN"
     labels_raw = data.get("labels") or []
     labels = [{"name": l} for l in labels_raw]
-    return {
+    out = {
         "number": data.get("number"),
         "title": data.get("title", ""),
         "body": data.get("body", ""),
@@ -264,6 +264,9 @@ def to_gh_json(data: dict) -> dict:
         "comments": [],
         "blockedBy": _blocked_by(data),
     }
+    if data.get("assignee"):   # gh's shape; human-hold.sh's `assignee` signal reads it (#616)
+        out["assignees"] = [{"login": str(data["assignee"])}]
+    return out
 
 
 def _blocked_by(data: dict) -> list:

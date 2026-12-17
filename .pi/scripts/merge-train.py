@@ -4,7 +4,10 @@
   queue   [--in-flight N,N] [--status-line]   the ordered queue of READY issues, one TSV row per item:
                                               order state issue branch tip rank created note basis
                                               (basis: `preflight` for a READY enqueue.sh posted from a
-                                              host that does not gate, else `ready`)
+                                              host that does not gate, else `ready`). An issue a person
+                                              holds under `.autocoder.json` `assignment` (human-hold.sh) is
+                                              a `human-held` row, never an item (#616); the status line
+                                              counts them
   plan    [--size N] [--in-flight N,N]        the next train: `train`, `skip` and `drop` rows; exits 2
                                               with the planner's fault when the plan cannot be trusted;
                                               every merge runs hooks off, and each candidate's probe

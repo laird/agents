@@ -39,6 +39,7 @@ import branch_policy  # noqa: E402  the one branch-naming resolver (#620, #612);
 
 SCRIPTS = Path(__file__).resolve().parent
 ISSUE_FNS = SCRIPTS / "issue-fns.sh"
+HUMAN_HOLD = SCRIPTS / "human-hold.sh"   # #614: whether a person holds an issue, under `.autocoder.json` `assignment`
 TEST_CMD_FNS = SCRIPTS / "test-cmd-fns.sh"   # is_docs_only_diff: the one documents rule (merge-to-integration.sh applies the same)
 
 DEFAULT_READY_RE = r"(^|[^A-Za-z])READY([^A-Za-z]|$)"
@@ -2417,6 +2418,9 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
     the sha the READY named (("", "") when there is nothing to say); plan_queue appends the text to the note. States:
 
     no-ready    (plan_queue) the label is set and a comment mentions READY, but none says READY first
+    human-held  (plan_queue) a person holds the issue under the `assignment` policy (human-hold.sh, #616): not an
+                item whatever its READY says; the note names the holder and the signal. The hand-off label, or
+                the hold ending, makes it an item again. No `assignment` block: never this state
     no-branch   the READY names nothing on the remote (note: the names it tried, or the bare names the branch
                 pattern refused, #531; a cycle tells the issue once per READY)
     foreign-branch  the READY names a branch that exists but does not belong to the issue (`branchOwnership:
@@ -2579,14 +2583,16 @@ UNREAD_NOTE = "the READY could not be read: issue_get exited {rc} with {n} comme
 # An item the tick that launched this cycle listed as launchable, which the plan's own listing does not return at all.
 UNLISTED_NOTE = ("launchable at the tick that launched this cycle but absent from the plan's own listing ({got} item(s) listed now, "
                  "{want} launchable then): a listing lost in transport or a label change; not planned this cycle, listed again next")
-SKIP_ROW_STATES = ("unread", "unlisted", "no-ready")   # rows with no branch: the plan passes them over, each with its reason
+# A labelled item a person holds under the `assignment` policy (#616, part of #613): not an item while they hold it.
+HUMAN_HELD_NOTE = "human-held: {who} ({signal}): a person holds this issue, so it is not an item until they {release}"
+SKIP_ROW_STATES = ("unread", "unlisted", "no-ready", "human-held")   # rows with no branch: the plan passes them over, each with its reason
 
 
-def read_item(cfg: Config, issue):
-    """One item's tracker read for the plan: (comments, exit, error).
+def read_issue(cfg: Config, issue):
+    """One item's tracker read: (issue object, exit, error).
 
     A read that failed (a non-zero exit, after tracker()'s transport retries) or whose body is not an issue is
-    (None, exit, message), never an empty answer; a read that succeeded is (ready_comments(issue), 0, "")."""
+    (None, exit, message), never an empty answer; a read that succeeded is (the issue object, 0, "")."""
     try:
         r = tracker(cfg, "issue_get", str(issue), check=False)
     except RuntimeError as e:
@@ -2599,7 +2605,48 @@ def read_item(cfg: Config, issue):
         return None, 0, f"unreadable body ({e})"
     if not isinstance(data, dict):
         return None, 0, "unreadable body (not an issue object)"
-    return ready_comments(data), 0, ""
+    return data, 0, ""
+
+
+def read_item(cfg: Config, issue):
+    """One item's tracker read for the plan: (comments, exit, error); read_issue() with the READY comments taken out."""
+    data, rc, err = read_issue(cfg, issue)
+    return (ready_comments(data) if data is not None else None), rc, err
+
+
+def _human_hold(cfg: Config, fn: str, data=None):
+    """Run one function of human-hold.sh in the repo (so it reads the repo's `.autocoder.json`): (exit, stdout).
+    `data`, when given, is the issue object, sent on stdin. The shell helper is the one place the rules live, so the
+    planner and the claim, pick and sweep paths cannot drift apart."""
+    r = subprocess.run(["bash", "-c", 'source "$1" || exit 99; shift; "$@"', "_", str(HUMAN_HOLD), fn, *(["-"] if data is not None else [])],
+                       capture_output=True, text=True, cwd=str(cfg.repo), input=json.dumps(data) if data is not None else None)
+    return r.returncode, r.stdout.strip()
+
+
+def human_hold_policy(cfg: Config):
+    """The hand-off label when an `assignment` block is configured ("" when it names none), else None: no block, no
+    check, and the plan is what it was before #613."""
+    rc, _ = _human_hold(cfg, "human_hold_configured")
+    if rc != 0:
+        return None
+    return _human_hold(cfg, "human_hold_handoff_label")[1]
+
+
+def human_holder(cfg: Config, data, log=None):
+    """(holder, signal) when a person holds the issue under the `assignment` policy, else None. An issue or config
+    the helper could not read (exit 2) is not held: the READY decides, as it did before the policy, and `log` says so."""
+    rc, out = _human_hold(cfg, "issue_held_by_human", data)
+    if rc == 0 and out:
+        who, _, signal = out.partition(" ")
+        return who, signal or "-"
+    if rc not in (0, 1) and log:
+        log(f"#{data.get('number', '?')}: human-hold check failed (exit {rc}); planned on its READY")
+    return None
+
+
+def human_held_note(who, signal, handoff):
+    release = (f"add the `{handoff}` label or unassign themselves" if handoff else "unassign themselves or the hold ends")
+    return HUMAN_HELD_NOTE.format(who=who, signal=signal, release=release)
 
 
 def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, listing=None, mark_next_train=False):
@@ -2645,6 +2692,7 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     # #460: a reader outside the train (`queue`) marks a launchable item as waiting for the next train while one is live.
     # A cycle plans under its own lease, so it never asks.
     live = mark_next_train and train_live(cfg)
+    handoff = human_hold_policy(cfg)   # once per listing: None when no `assignment` block is configured (#616)
 
     def key(it):
         lane = 0 if any(lb in cfg.lane_labels for lb in it["labels"]) else 1
@@ -2658,7 +2706,13 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     rows, found = [], 0
     for n, it in enumerate(sorted(items, key=key), 1):
         issue = it["number"]
-        comments, rc, err = read_item(cfg, issue)
+        data, rc, err = read_issue(cfg, issue)
+        held = human_holder(cfg, data, log=say) if data is not None and handoff is not None else None
+        if held:   # a person holds it (#616): not an item, whatever its READY says
+            rows.append(skip_row(n, issue, it["labels"], it["createdAt"], "human-held", human_held_note(*held, handoff)))
+            say(f"#{issue}: human-held: {held[0]} ({held[1]})")
+            continue
+        comments = ready_comments(data) if data is not None else None
         picked = pick_ready(cfg, comments, issue) if comments else None
         if picked is None:
             if comments:   # a complete read with comments, none of them a READY: a true no-READY, never retried
@@ -2758,7 +2812,7 @@ def repo_id(cfg: Config):
 def status_line(rows, when=None):
     when = when or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
     waiting = []
-    counts, nxt, named, preflight, reds, lifted, backs, greens = {}, None, {"no-branch": [], "in-lane": [], "held": [], "dep-held": [], "unread": [], "unlisted": []}, 0, [], [], [], []
+    counts, nxt, named, preflight, reds, lifted, backs, greens = {}, None, {"no-branch": [], "in-lane": [], "held": [], "dep-held": [], "human-held": [], "unread": [], "unlisted": []}, 0, [], [], [], []
     for r in rows:
         reds = r.get("red") or reds
         for sha in r.get("lifted") or []:
@@ -2779,7 +2833,7 @@ def status_line(rows, when=None):
         if r["state"] in named:
             named[r["state"]].append(f"#{r['issue']}")
     order = ["queue", "in-flight", "in-lane", "in-train", "launched", "hold", "held", "dep-held", "conflict", "generator-failed", "driver-fault",
-             "stale", "train-dropped", "tip-moved", "on-master", "regenerate-only", "unchecked", "no-branch", "unread", "unlisted"]
+             "stale", "train-dropped", "tip-moved", "on-master", "regenerate-only", "unchecked", "no-branch", "human-held", "unread", "unlisted"]
     line = f"{when} merge-train: {len(rows)} ready | next {nxt or 'none'}"
     if reds:
         line += " | red master " + ",".join(f"#{n}" for n in reds)
