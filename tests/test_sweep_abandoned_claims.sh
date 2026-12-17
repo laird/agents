@@ -22,6 +22,9 @@ export ISSUE_SOURCE=github
 export FAKE_GH_DIR="$TMP/gh-issues"
 export AUTOCODER_SWEEP_HOST=testhost
 export AUTOCODER_CONFIG="$TMP/autocoder.json"   # no assignment block yet (#617)
+# An empty config, not a missing one: the branch policy refuses a named file that is
+# absent (a typo), so the sweep would release nothing (#622).
+echo '{}' > "$AUTOCODER_CONFIG"
 export AUTOCODER_BOT_LOGIN=swarm-bot             # never ask gh who we are
 
 # Scripts dir with a fake issues-gh.sh: issues are JSON files; `list --state
@@ -176,7 +179,7 @@ assert_eq "policy: label after a release released" "no" "$(has_working 20)"
 assert_eq "policy: work-started claim still kept" "yes" "$(has_working 19)"
 assert_eq "policy: dead worker's claim still released" "no" "$(has_working 21)"
 assert_eq "policy: live owner still kept" "yes" "$(has_working 2)"
-rm -f "$AUTOCODER_CONFIG"
+echo '{}' > "$AUTOCODER_CONFIG"
 
 # ── an unreachable remote releases nothing ────────────────────────────────
 add_issue 14 "🔒 claim testhost-$DEAD $OLD_MS wt=/w"
