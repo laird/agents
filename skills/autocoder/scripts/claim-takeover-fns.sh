@@ -9,8 +9,8 @@
 #
 #   🔒 claim <host>-<pid> <epoch-ms> [start=<epoch-s>] [wt=<path>]
 #
-# A claim is abandoned when there is no evidence of work (no feature/issue-N
-# branch, local or on origin) AND either
+# A claim is abandoned when there is no evidence of work (no branch for the
+# issue, local or on origin, #622) AND either
 #   - its owner is on THIS host and is dead: the pid is gone, or now belongs to a
 #     different process (its start time differs from the recorded start=), AND
 #     the claim's worktree (wt=) does not hold THIS claim in its #182 record (same
@@ -28,7 +28,8 @@
 # means the claim stands. An issue is taken over only when EVERY claim on it is
 # abandoned.
 #
-# Requires claim-owner.sh to be sourced (for _co_start).
+# Requires claim-owner.sh to be sourced (for _co_start). Sources
+# branch-policy-fns.sh itself.
 #
 #   claims_abandoned <issue-json> <issue-num> [<now-ms>]
 #     stdout: one "<ms> <id> <reason>" line per claim, when all are abandoned
@@ -37,17 +38,24 @@
 
 # shellcheck source=git-net-fns.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-net-fns.sh"   # bounded: a stalled origin must not hang the gate (#625)
+# shellcheck source=branch-policy-fns.sh
+source "$(dirname "${BASH_SOURCE[0]}")/branch-policy-fns.sh"
 
-# _ct_branch_exists <issue-num> → exit 0 when feature/issue-N exists locally (the
-# branch namespace every worktree on this host shares) or on origin, AND when
-# origin cannot be asked: only a definite "no such branch" (ls-remote exit 2)
-# counts as no evidence. The origin call is bounded by git_net (#220): a stall
-# times out (exit 124/137), which is not 2, so the claim stands.
+# _ct_branch_exists <issue-num> → exit 0 when a branch for the issue exists
+# locally (the branch namespace every worktree on this host shares) or on origin,
+# AND when origin cannot be asked or the branch policy is invalid: only a definite
+# "no such branch" counts as no evidence. A branch is the issue's when the branch
+# policy (#612) or the older `issue-<N>` rule names it (issues_in_branches
+# --claims, #622), so a custom-named branch such as team/12-login counts. The
+# origin listing is bounded by git_net (#220, #625): a stall times out and fails
+# the listing, so the claim stands.
 _ct_branch_exists() {
-  local n="$1" rc=0
-  git show-ref --verify -q "refs/heads/feature/issue-${n}" && return 0
-  git_net ls-remote --exit-code --heads origin "feature/issue-${n}" >/dev/null 2>&1 || rc=$?
-  [ "$rc" -ne 2 ]
+  local n="$1" refs claims
+  refs=$(git_net ls-remote --heads origin 2>/dev/null) || return 0
+  claims=$( { printf '%s\n' "$refs" | sed 's#.*refs/heads/##'
+              git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null; } \
+    | issues_in_branches --claims) || return 0
+  printf '%s\n' "$claims" | awk -v n="$n" '$1 == n {found=1} END {exit !found}'
 }
 
 # _ct_worktree_holds <wt-path> <issue-num> <claim-ms> → exit 0 when that

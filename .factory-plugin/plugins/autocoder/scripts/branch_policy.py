@@ -29,14 +29,16 @@ Config file: `AUTOCODER_CONFIG` when set; else the checkout's own
 `git worktree list --porcelain`).
 
 Python: `load(config_path=None) -> Policy`; `Policy.name(issue, kind="fix",
-title=None)`, `Policy.issue_of(branch)`, `Policy.glob(kind="fix")`;
-`PolicyError` carries the key.
+title=None)`, `Policy.issue_of(branch)`, `Policy.claim_issues(branch)`,
+`Policy.glob(kind="fix")`; `PolicyError` carries the key.
 
 CLI (exit 0 ok, 1 no match for issue-of, 2 configuration error, 64 usage):
   branch_policy.py [--config FILE] name <issue> [fix|enhance] [title]
   branch_policy.py [--config FILE] issue-of <branch>
   branch_policy.py [--config FILE] glob [fix|enhance]
   branch_policy.py [--config FILE] check
+  branch_policy.py [--config FILE] scan [--claims]   (branch names on stdin;
+      prints "<issue> <branch>" for each one that names an issue, #622)
 """
 from __future__ import annotations
 
@@ -58,6 +60,10 @@ KNOWN_KEYS = ("pattern", "enhancementPattern", "accept")
 SLUG_MAX = 40
 BRANCH_PREFIXES = ("refs/heads/", "refs/remotes/origin/", "remotes/origin/", "origin/")
 
+# The claim readers' rules from before #612, kept beside the policy so a
+# branch cut under the old names stays a claim lock after a `branch` block is
+# added: `issue-<N>` anywhere in the name, and a hotfix lane's `hotfix/<N>`.
+_LEGACY_CLAIM = (re.compile(r"issue-([0-9]+)"), re.compile(r"(?:^|/)hotfix/([0-9]+)(?:[-/]|$)"))
 _PLACEHOLDER = re.compile(r"\{([^{}]*)\}")
 _PCRE_GROUP = re.compile(r"\(\?<([A-Za-z_][A-Za-z0-9_]*)>")
 
@@ -201,6 +207,21 @@ class Policy:
                 return str(int(issue)) if re.fullmatch(r"[0-9]+", issue) else issue
         return None
 
+    def claim_issues(self, branch):
+        """Every issue a branch is claim evidence for: issue_of() plus the legacy
+        claim rules. Over-counting a claim only keeps an issue out of the pick;
+        under-counting lets two workers take it, so the readers take the union."""
+        found = []
+        issue = self.issue_of(branch)
+        if issue is not None:
+            found.append(issue)
+        for rx in _LEGACY_CLAIM:
+            for m in rx.finditer((branch or "").strip()):
+                n = str(int(m.group(1)))
+                if n not in found:
+                    found.append(n)
+        return found
+
     def glob(self, kind="fix") -> str:
         kind = self._kind(kind)
         return "".join(text if piece == "lit" else "*" for piece, text in self._pieces[kind])
@@ -258,14 +279,14 @@ def main(argv) -> int:
             return 64
         path, args = args[1], args[2:]
     usage = ("usage: branch_policy.py [--config FILE] name <issue> [fix|enhance] [title]"
-             " | issue-of <branch> | glob [fix|enhance] | check")
-    if not args or args[0] not in ("name", "issue-of", "glob", "check"):
+             " | issue-of <branch> | glob [fix|enhance] | check | scan [--claims]")
+    if not args or args[0] not in ("name", "issue-of", "glob", "check", "scan"):
         print(usage, file=sys.stderr)
         return 64
     cmd, rest = args[0], args[1:]
-    limits = {"name": (1, 3), "issue-of": (1, 1), "glob": (0, 1), "check": (0, 0)}
+    limits = {"name": (1, 3), "issue-of": (1, 1), "glob": (0, 1), "check": (0, 0), "scan": (0, 1)}
     lo, hi = limits[cmd]
-    if not lo <= len(rest) <= hi:
+    if not lo <= len(rest) <= hi or (cmd == "scan" and rest not in ([], ["--claims"])):
         print(usage, file=sys.stderr)
         return 64
     try:
@@ -275,6 +296,16 @@ def main(argv) -> int:
         if cmd == "name":
             print(policy.name(rest[0], rest[1] if len(rest) > 1 else "fix",
                               rest[2] if len(rest) > 2 else None))
+            return 0
+        if cmd == "scan":
+            for line in sys.stdin:
+                branch = line.strip()
+                if not branch:
+                    continue
+                found = policy.claim_issues(branch) if rest else [policy.issue_of(branch)]
+                for issue in found:
+                    if issue is not None:
+                        print(f"{issue} {branch}")
             return 0
         if cmd == "glob":
             print(policy.glob(rest[0] if rest else "fix"))

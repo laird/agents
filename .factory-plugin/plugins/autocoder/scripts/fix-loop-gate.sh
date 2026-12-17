@@ -105,6 +105,22 @@ if [ -z "${ISSUE_SOURCE:-}" ]; then
   exit 2
 fi
 
+# The branch policy (#612: the `branch` block of .autocoder.json) decides which
+# branches are an issue's claim. An invalid block is a configuration error: exit
+# 2 naming the key, never a fall back to the default names (#622).
+# shellcheck source=branch-policy-fns.sh
+source "${SCRIPT_DIR}/branch-policy-fns.sh"
+# Only exit 2 is the resolver's verdict on the block; any other failure (python
+# itself failing to run) is not a configuration error and is left to the steps
+# that need python, which have their own handling.
+BRANCH_POLICY_RC=0; branch_policy_check || BRANCH_POLICY_RC=$?
+if [ "$BRANCH_POLICY_RC" -eq 2 ]; then
+  echo "fix-loop-gate: the \`branch\` block in .autocoder.json is invalid (see above); fix it before the gate can claim work" >&2
+  exit 2
+elif [ "$BRANCH_POLICY_RC" -ne 0 ]; then
+  echo "fix-loop-gate: could not run the branch-policy check (exit ${BRANCH_POLICY_RC}); carrying on" >&2
+fi
+
 # ── 0. Resume this worktree's own claim before claiming anything new (#182) ──
 # A worker compacted, cleared or restarted mid-issue would otherwise claim fresh
 # work and strand its own `working` issue. AUTOCODER_RESUME_OWN_CLAIM=0 disables.
@@ -225,7 +241,8 @@ trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 issue_list --state open --limit 500 > "$ALL_JSON"
 
 # ── 1b. Issues with a live remote branch are someone's work in flight ────
-# /fix treats a pushed feature/issue-N branch as the strongest lock, because it
+# /fix treats a pushed branch for the issue (feature/issue-N, or the name the
+# branch policy gives it, #612) as the strongest lock, because it
 # survives a dropped or not-yet-propagated `working` label. This gate used to
 # filter on labels alone, so an issue its owner was actively resuming (#140) or
 # working (#153) was claimed by a second worker (#210). One ls-remote per tick;
@@ -659,21 +676,24 @@ dispatch_take() {
   fi
   case " $ls " in
     *" working "*)
-      # Branch evidence: local, or on origin. Only ls-remote's exit 2 is a definite "no
-      # such branch" (as in claim-takeover-fns.sh); an origin that cannot be asked (down,
-      # or a git_net timeout) keeps the dispatch for the next tick instead of dropping
-      # this worktree's own held claim as someone else's (#627). A checkout with no
-      # origin remote has no branch there.
-      local held=0 lr=0
-      if git show-ref --verify -q "refs/heads/feature/issue-${n}" || git show-ref --verify -q "refs/heads/enhancement/issue-${n}-auto"; then
+      # Branch evidence: a branch for #n, local or on origin, under the branch policy
+      # or the older `issue-<N>` rule (issues_in_branches --claims, #622). An origin
+      # that cannot be asked (down, or a git_net timeout) keeps the dispatch for the
+      # next tick instead of dropping this worktree's own held claim as someone
+      # else's (#627). A checkout with no origin remote has no branch there.
+      local held=0 lr=0 refs=""
+      if git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null \
+           | issues_in_branches --claims 2>/dev/null | awk -v n="$n" '$1 == n {found=1} END {exit !found}'; then
         held=1
       elif git remote get-url origin >/dev/null 2>&1; then
-        git_net ls-remote --exit-code --heads origin "feature/issue-${n}" >/dev/null 2>&1 || lr=$?
-        if [ "$lr" -eq 0 ]; then
-          held=1
-        elif [ "$lr" -ne 2 ]; then
+        refs=$(git_net ls-remote --heads origin 2>/dev/null) || lr=$?
+        if [ "$lr" -ne 0 ]; then
           echo "fix-loop-gate: dispatched #${n} is \`working\` and origin cannot be asked for its branch (status ${lr}); keeping the dispatch for the next tick" >&2
           return 1
+        fi
+        if printf '%s\n' "$refs" | sed 's#.*refs/heads/##' \
+             | issues_in_branches --claims 2>/dev/null | awk -v n="$n" '$1 == n {found=1} END {exit !found}'; then
+          held=1
         fi
       fi
       if [ "$held" -eq 1 ]; then

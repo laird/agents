@@ -13,9 +13,9 @@
 #   release-gate-claim.sh <issue> "<reason>"
 #
 # Releases only a claim this worktree's gate recorded (the worker-state record,
-# worker-state-fns.sh) and only before /fix has started on it HERE: if a
-# feature/issue-<N> branch exists in this checkout, the work has begun and /fix's
-# explicit-release path (comment + label removal) is the right tool, not this. A
+# worker-state-fns.sh) and only before /fix has started on it HERE: if a branch
+# for #<N> (feature/issue-<N>, or the name the branch policy gives it) exists in
+# this checkout, the work has begun and /fix's explicit-release path (comment + label removal) is the right tool, not this. A
 # branch that exists only on origin is another worker's (a banked READY, a
 # worker mid-flight whose claim the gate took over): the gate's label is still
 # the only thing this worktree put on the issue, and giving it back is right
@@ -40,6 +40,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/issue-fns.sh"
 # shellcheck source=worker-state-fns.sh
 source "${SCRIPT_DIR}/worker-state-fns.sh"
+# shellcheck source=branch-policy-fns.sh
+source "${SCRIPT_DIR}/branch-policy-fns.sh"
 
 STATE_FILE="$(worker_state_file 2>/dev/null || true)"
 HELD=""; HELD_MS=""
@@ -50,11 +52,26 @@ if [ "$HELD" != "$N" ]; then
   exit 1
 fi
 
+# The branches that are #N's: named by the branch policy (#612) or by the older
+# `issue-<N>` rule (issues_in_branches --claims, #622), so a custom-named branch
+# such as team/12-login counts. An invalid policy is a configuration error.
+# claims_in <listing> → "<issue> <branch>" lines; exits the script on an invalid
+# policy, so it is never called inside $(...).
+claims_in() {
+  if ! CLAIMS=$(printf '%s\n' "$1" | issues_in_branches --claims); then
+    echo "release-gate-claim: the branch policy in .autocoder.json is invalid; not touching #${N}" >&2
+    exit 1
+  fi
+}
+ours() { printf '%s\n' "$CLAIMS" | awk -v n="$N" '$1 == n {print $2}'; }
+
 # Only a LOCAL branch means this worktree started the work (claim-issue.sh cuts
 # it here); a branch on origin alone is another worker's, and the still-ours
 # check below keeps that worker's own claim untouched.
-if git show-ref --verify --quiet "refs/heads/feature/issue-${N}"; then
-  echo "release-gate-claim: feature/issue-${N} exists in this checkout, so work on #${N} has started here; use /fix's explicit release instead" >&2
+claims_in "$(git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null)"
+LOCAL_BRANCH=$(ours | head -1)
+if [ -n "$LOCAL_BRANCH" ]; then
+  echo "release-gate-claim: ${LOCAL_BRANCH} exists in this checkout, so work on #${N} has started here; use /fix's explicit release instead" >&2
   exit 1
 fi
 
@@ -64,14 +81,17 @@ fi
 # banked branch (a READY waiting to land), where the label is only the gate's and
 # the release below still gives it back. Without a recorded claim time there is
 # nothing to compare with, so the branch decides nothing.
-if [ -n "$HELD_MS" ] && [ -n "$(git ls-remote --heads origin "feature/issue-${N}" 2>/dev/null)" ] \
-   && git fetch -q origin "feature/issue-${N}" 2>/dev/null; then
-  TIP_MS=$(( $(git log -1 --format=%ct FETCH_HEAD 2>/dev/null || echo 0) * 1000 ))
-  if [ "$TIP_MS" -gt "$HELD_MS" ]; then
-    echo "release-gate-claim: feature/issue-${N} on origin was pushed after this worktree's claim, so a live worker holds #${N}; clearing the record only" >&2
-    worker_state_clear
-    exit 0
-  fi
+if [ -n "$HELD_MS" ]; then
+  claims_in "$(git ls-remote --heads origin 2>/dev/null | sed 's#.*refs/heads/##')"
+  for REMOTE_BRANCH in $(ours); do
+    git fetch -q origin "$REMOTE_BRANCH" 2>/dev/null || continue
+    TIP_MS=$(( $(git log -1 --format=%ct FETCH_HEAD 2>/dev/null || echo 0) * 1000 ))
+    if [ "$TIP_MS" -gt "$HELD_MS" ]; then
+      echo "release-gate-claim: ${REMOTE_BRANCH} on origin was pushed after this worktree's claim, so a live worker holds #${N}; clearing the record only" >&2
+      worker_state_clear
+      exit 0
+    fi
+  done
 fi
 
 # An issue that cannot be read back is left alone, as the gate's own #204

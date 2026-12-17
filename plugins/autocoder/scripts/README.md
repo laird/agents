@@ -547,6 +547,17 @@ checkout's own `.autocoder.json`, else the main worktree's.
 | `issue_from_branch <branch>` | `issue-of <branch>` | `.issue_of(branch)` | the issue, or exit 1 / `None` |
 | `issue_branch_glob [fix\|enhance]` | `glob [kind]` | `.glob(kind)` | the pattern with each placeholder as `*` |
 | `branch_policy_check` | `check` | `bp.load()` | exit 0 valid, 2 invalid (`bp.PolicyError.key`) |
+| `issues_in_branches [--claims]` | `scan [--claims]` | `.issue_of(b)` / `.claim_issues(b)` | branch names on stdin → `<issue> <branch>` lines |
+
+The claim-lock readers (`claimed-issue-numbers.sh`, `sweep-abandoned-claims.sh`,
+`claim-takeover-fns.sh`, `release-gate-claim.sh` and the fix-loop gate's
+held-branch check, #622) list branches once and pass them through
+`issues_in_branches --claims`. A branch is a claim on an issue when the policy
+names it there, or under the rules from before the policy (`issue-<N>` anywhere
+in the name, `hotfix/<N>`), so a branch cut before a `branch` block was added
+still holds its issue. Counting a claim twice only keeps an issue out of the
+pick; missing one lets two workers take it. The gate runs `branch_policy_check`
+at startup and exits 2 (`GATE_CONFIG_ERROR`) on an invalid block.
 
 Use the glob to list candidate refs (`git for-each-ref`, `git ls-remote`), then
 pass each name through `issue_from_branch`. Tests: `tests/test_branch_policy.sh`.

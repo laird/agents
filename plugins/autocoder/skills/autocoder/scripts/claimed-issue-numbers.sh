@@ -29,13 +29,16 @@
 # Output: JSON array of integers on stdout, e.g. [18,20,25,36]
 #         Empty array if the remote is unreachable — fail open, because failing
 #         closed would stall the whole swarm on a network blip.
-# Exit:   0 always (see above). Diagnostics go to stderr.
+# Exit:   0, also for an unreachable remote (see above); 2 when the `branch`
+#         block of .autocoder.json is invalid. Diagnostics go to stderr.
 
 set -uo pipefail
 
 REMOTE="${1:-origin}"
 # shellcheck source=git-net-fns.sh
 source "$(dirname "${BASH_SOURCE[0]}")/git-net-fns.sh"   # bounded: a stall fails open (#220)
+# shellcheck source=branch-policy-fns.sh
+source "$(dirname "${BASH_SOURCE[0]}")/branch-policy-fns.sh"
 
 BRANCHES=$(git_net ls-remote --heads "$REMOTE" 2>/dev/null | sed 's#.*refs/heads/##')
 if [ -z "$BRANCHES" ]; then
@@ -44,14 +47,17 @@ if [ -z "$BRANCHES" ]; then
     exit 0
 fi
 
-# Match issue-<N> anywhere in the branch name. This deliberately accepts
-# feature/, fix/, enhancement/ and any future prefix, and tolerates trailing
-# text (fix/issue-8-rename-... -> 8). A hotfix branch names its issue first:
-# hotfix/<N>-<slug> and hotfix/<N> count too. Branches with no
-# number are skipped, and a shape with no match is an empty list, not an exit.
-{
-    printf '%s\n' "$BRANCHES" | grep -oE 'issue-[0-9]+' | grep -oE '[0-9]+' || true
-    printf '%s\n' "$BRANCHES" | grep -oE '(^|/)hotfix/[0-9]+([-/]|$)' | grep -oE '[0-9]+' || true
-} \
+# A branch is a claim when the branch policy (#612: the `branch` block of
+# .autocoder.json, branch_policy.py) names an issue in it, or under the rules
+# from before the policy: issue-<N> anywhere in the name (feature/, fix/,
+# enhancement/ and any future prefix, trailing text tolerated: fix/issue-8-... -> 8)
+# and a hotfix lane's hotfix/<N>-<slug> or hotfix/<N>. Branches naming no issue are
+# skipped, and a listing with no match is an empty list, not an exit. An invalid
+# `branch` block is a configuration error, not a network blip: exit 2, naming the key.
+CLAIMS=$(printf '%s\n' "$BRANCHES" | issues_in_branches --claims) || {
+    echo "claimed-issue-numbers: the branch policy in .autocoder.json is invalid (see above)" >&2
+    exit 2
+}
+printf '%s\n' "$CLAIMS" | awk '$1 ~ /^[0-9]+$/ {print $1}' \
     | sort -un \
     | python3 -c 'import sys,json; print(json.dumps([int(n) for n in sys.stdin.read().split()]))'

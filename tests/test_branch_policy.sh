@@ -136,6 +136,21 @@ run python3 "$PY" --config "$TMP/no-such.json" check; assert_eq "missing --confi
 unset AUTOCODER_CONFIG
 run issue_branch_name 012; assert_eq "zero-padded issue is normalised" "feature/issue-12" "$OUT"
 
+# ── scan: a listing on stdin, one python process (#622) ──────────────────────
+cfg '{"branch":{"pattern":"dev/{issue}/{slug}"}}'
+LIST=$'dev/12/login\nfeature/issue-30\nhotfix/7177\nwip/issue-120x\nmaster\n'
+assert_eq "scan: the policy's names only (writer pattern, default accept)" \
+  $'12 dev/12/login\n30 feature/issue-30' "$(printf '%s' "$LIST" | python3 "$PY" scan)"
+assert_eq "scan --claims: policy plus the older claim rules" \
+  $'12 dev/12/login\n30 feature/issue-30\n7177 hotfix/7177\n120 wip/issue-120x' \
+  "$(printf '%s' "$LIST" | python3 "$PY" scan --claims)"
+assert_eq "issues_in_branches wraps scan" "12 dev/12/login" \
+  "$(source "$SCRIPT_DIR/branch-policy-fns.sh"; printf 'dev/12/login\n' | issues_in_branches)"
+cfg '{"branch":{"accept":["("]}}'
+run sh -c "printf 'x\n' | python3 '$PY' scan --claims"; assert_eq "scan: invalid block exits 2" "2" "$RC"
+run python3 "$PY" scan --bogus;   assert_eq "scan: unknown flag exits 64" "64" "$RC"
+unset AUTOCODER_CONFIG
+
 # ── Usage ───────────────────────────────────────────────────────────────────
 run issue_branch_name 12 sideways; assert_eq "unknown kind exits 2" "2" "$RC"
 run python3 "$PY" bogus;           assert_eq "unknown command exits 64" "64" "$RC"

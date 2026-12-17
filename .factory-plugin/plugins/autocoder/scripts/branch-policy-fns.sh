@@ -7,6 +7,7 @@
 #   issue_from_branch <branch>                       prints the issue it names (exit 1: none)
 #   issue_branch_glob [fix|enhance]                  the pattern with each placeholder as '*'
 #   branch_policy_check                              exit 0 when the `branch` block is valid
+#   issues_in_branches [--claims]                    branch names on stdin -> "<issue> <branch>" lines
 #
 # The policy is the `branch` block of .autocoder.json (see branch_policy.py and
 # scripts/README.md). Every function exits 2, naming the key on stderr, when the
@@ -68,4 +69,13 @@ issue_remote_branches() {
     [ "$n" = "$((10#$issue))" ] && printf '%s\n' "$ref"
   done < <(git ls-remote --heads "$remote" "refs/heads/${glob}" 2>/dev/null)
   return 0
+}
+
+# issues_in_branches [--claims] — branch names on stdin; prints "<issue> <branch>"
+# for each one that names an issue. With --claims a branch also counts under the
+# pre-#612 claim rules (`issue-<N>` anywhere, `hotfix/<N>`), so a branch cut
+# before a `branch` block was added is still a claim lock (#622). One python
+# process for the whole listing. Exit 2 on an invalid config.
+issues_in_branches() {
+  python3 "$_BRANCH_POLICY_PY" scan "$@"
 }
