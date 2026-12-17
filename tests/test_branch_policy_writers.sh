@@ -84,7 +84,13 @@ assert_eq "remote lock: a named claim on #20 is refused" 1 "$RC"
 assert_has "remote lock: the message names the rival branch" "$OUTPUT" "team/20-claimed-elsewhere"
 assert_eq "remote lock: #20 stays open (nothing written)" yes "$([ -f "$ISSUES/open/020.md" ] && echo yes || echo no)"
 run_claim
-assert_has "remote lock: selection skips #20" "$OUTPUT" "Remote branch team/20-claimed-elsewhere already exists — skipping issue #20"
+# Selection skips #20 either way: claimed-issue-numbers.sh reads the configured name as a
+# claim and drops it up front (#622), or the per-issue remote check skips it (#621).
+case "$OUTPUT" in
+  *"Remote branch team/20-claimed-elsewhere already exists — skipping issue #20"*|*"live remote branch (excluded from claiming): [20]"*)
+    ok "remote lock: selection skips #20" ;;
+  *) bad "remote lock: selection skips #20 — neither skip message in: $OUTPUT" ;;
+esac
 assert_eq "remote lock: selection claims nothing else" "" "$ISSUE_NUM"
 
 # ── 3. an invalid block is refused before any write, naming the key
