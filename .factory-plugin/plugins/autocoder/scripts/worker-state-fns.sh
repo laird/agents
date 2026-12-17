@@ -74,15 +74,24 @@ _WORKER_CLAIM_PATTERN_DEFAULT='\A\s*claim\b|(?:\A|\n)\s*[*_]*(who|branch|accepta
 # read comments in the order the backend lists them, so "after ours" is positional:
 # the gate's machine claim carrying our recorded ms marks our place, and only
 # comments below it can be somebody else's claim.
+#
+# Autocoder's own bookkeeping is never a free-text claim (#624): claim-issue.sh's race
+# marker and the work-started comment that /fix, start-issue-work.sh and the
+# enhancement flow post once the gate has claimed. The work-started comment carries a
+# "**Branch**:" line, which the pattern above matches, so without this the session
+# that holds the issue disowned it on its next tick and claimed new work over it.
+# Matched on the comment's first line only, so a hand-written claim that quotes one of
+# these titles still counts.
 _WORKER_CLAIM_JQ='
   def machine: "^\\s*🔒 claim \\S+ (?<ms>[0-9]+)( start=[0-9]+)?( wt=[^\\n]*)?\\s*$";
+  def bookkeeping: "\\A\\s*(🔒 \\[autocoder-claim\\]|\\S{0,2}\\s*\\*\\*(Automated Fix Started|Enhancement Implementation Started|Implementation Started)\\*\\*\\s*(\\n|\\z))";
   def comments: [.comments[]? | {body: (.body // ""), who: ((.author | objects | .login) // (.user | objects | .login) // "")}];
   def free_text_after_ours($t; $p):
     comments as $c
     | ($c | map([.body | capture(machine)? | .ms | tonumber] | first)) as $ms
     | ($ms | index($t)) as $mine
     | if $mine == null then empty
-      else $c[$mine + 1:] | map(select(.body | test($p; "i"))) | .[]
+      else $c[$mine + 1:] | map(select((.body | test(bookkeeping) | not) and (.body | test($p; "i")))) | .[]
       end;
 '
 

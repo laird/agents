@@ -142,6 +142,28 @@ _worker_still_ours "$FREE" 1000 && bad "a later free-text claim was not seen as 
   || ok "a free-text claim after ours takes the issue from the resume check"
 FREE_OLD='{"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"Claim: worker-7 earlier"},{"body":"🔒 claim hostA-1 1000"}]}'
 _worker_still_ours "$FREE_OLD" 1000 && ok "a free-text claim before ours does not" || bad "an older free-text claim disowned us"
+# #624: autocoder's own work-started comment, posted by /fix in the session that holds the
+# claim, carries a "**Branch**:" line. It is bookkeeping, not another worker's claim.
+STARTED='{"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"🔒 claim hostA-1 1000 start=900 wt=/src/a"},{"body":"🤖 **Automated Fix Started**\n\nStarting automated fix for this issue.\n\n**Branch**: `feature/issue-9`\n**Implementation Started**: today\n\nFix in progress..."}]}'
+_worker_still_ours "$STARTED" 1000 && ok "our own work-started comment (claim-issue.sh) keeps the issue ours" \
+  || bad "claim-issue.sh's work-started comment was read as another worker's claim"
+for title in "🤖 **Enhancement Implementation Started**" "🚀 **Enhancement Implementation Started**" "🤖 **Implementation Started**"; do
+  J=$(jq -cn --arg t "$title" '{state:"OPEN",labels:[{name:"working"}],comments:[{body:"🔒 claim hostA-1 1000"},{body:($t + "\n\n**Branch**: `enhancement/issue-9-auto`\n")}]}')
+  _worker_still_ours "$J" 1000 && ok "work-started comment '$title' keeps the issue ours" \
+    || bad "work-started comment '$title' was read as another worker's claim"
+done
+RACECHK='{"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"🔒 claim hostA-1 1000"},{"body":"🔒 [autocoder-claim] Starting fix for issue #9 — lock established (x)"},{"body":"🤖 **Automated Fix Started**\n\n**Branch**: `feature/issue-9`"}]}'
+_worker_still_ours "$RACECHK" 1000 && ok "claim-issue.sh's race marker plus work-started comment keep the issue ours" \
+  || bad "claim-issue.sh's race marker was read as another worker's claim"
+assert_eq "no later claimer is named for our own bookkeeping" "" "$(_worker_later_claimer "$STARTED" 1000)"
+# A hand-written claim with the same bold field still counts as another holder.
+HAND='{"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"🔒 claim hostA-1 1000"},{"body":"Taking this one.\n**Who**: worker-7\n**Branch**: `feature/issue-9`"}]}'
+_worker_still_ours "$HAND" 1000 && bad "a hand-written who:/branch: claim after ours was ignored" \
+  || ok "a hand-written who:/branch: claim after ours is still another holder"
+# A work-started title quoted mid-comment does not hide a hand-written claim.
+QUOTED='{"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"🔒 claim hostA-1 1000"},{"body":"Claim: worker-7, ignore the old **Automated Fix Started** note"}]}'
+_worker_still_ours "$QUOTED" 1000 && bad "a claim quoting a work-started title was ignored" \
+  || ok "a claim that merely quotes a work-started title is still another holder"
 _worker_still_ours '{"state":"OPEN","labels":[{"name":"working"}],"comments":[]}' "" \
   && ok "file backend (no claim comments, none recorded) is ours" || bad "file-backend record rejected"
 _worker_still_ours '{"state":"CLOSED","labels":[{"name":"working"}],"comments":[]}' "" \
