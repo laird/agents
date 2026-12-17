@@ -94,6 +94,8 @@ source "${SCRIPT_DIR}/issue-fns.sh"
 # and a claim signed by a dead pid cannot be told apart from an orphan (#202).
 # shellcheck source=claim-owner.sh
 source "${SCRIPT_DIR}/claim-owner.sh"
+# shellcheck source=git-net-fns.sh
+source "${SCRIPT_DIR}/git-net-fns.sh"   # bounded origin calls: a stall must not hang the tick (#220, #625)
 OWNER_PID="$(claim_owner_pid "$$")"
 WORKER_ID="$(claim_owner_id "$OWNER_PID")"
 OWNER_EXTRA="$(claim_owner_extra "$OWNER_PID")"
@@ -658,7 +660,7 @@ dispatch_take() {
   case " $ls " in
     *" working "*)
       if git show-ref --verify -q "refs/heads/feature/issue-${n}" || git show-ref --verify -q "refs/heads/enhancement/issue-${n}-auto" \
-         || git ls-remote --exit-code --heads origin "feature/issue-${n}" >/dev/null 2>&1; then
+         || git_net ls-remote --exit-code --heads origin "feature/issue-${n}" >/dev/null 2>&1; then
         worker_state_set "$n" "" "$(_worker_session_id)"
         plan="$(worker_resume_plan)"; rc=$?
         case "$rc" in
