@@ -616,6 +616,21 @@ if [ -f "${SCRIPT_DIR}/landed-ready-fns.sh" ]; then
   # shellcheck source=landed-ready-fns.sh
   source "${SCRIPT_DIR}/landed-ready-fns.sh"
 fi
+# A person holding an issue (#615, the `assignment` policy in .autocoder.json): not
+# claimed, not taken over, reported once per tick. No policy: nothing is read.
+HH_ON=0
+if [ -f "${SCRIPT_DIR}/human-hold.sh" ]; then
+  # shellcheck source=human-hold.sh
+  source "${SCRIPT_DIR}/human-hold.sh"
+  human_hold_configured 2>/dev/null && HH_ON=1
+fi
+# held_by_human <issue> → exit 0 (and report it) when a person holds it.
+held_by_human() {
+  local line
+  [ "$HH_ON" -eq 1 ] || return 1
+  line="$(human_hold_issue "$1")" || return 1
+  echo "fix-loop-gate: ${line}" >&2
+}
 
 # take_over_abandoned <issue> → exit 0 when this worker now holds the issue.
 take_over_abandoned() {
@@ -715,6 +730,11 @@ dispatch_take() {
       dispatch_remove "$DISPATCH_DIR" "$DISPATCH_OWN"
       return 1 ;;
   esac
+  if held_by_human "$n"; then
+    echo "fix-loop-gate: dispatched #${n} dropped: a person holds it" >&2
+    dispatch_remove "$DISPATCH_DIR" "$DISPATCH_OWN"
+    return 1
+  fi
   CLAIM_MS=""
   issue_claim "$n" 2>/dev/null || { echo "fix-loop-gate: dispatched #${n} could not be claimed; dropping the dispatch" >&2; dispatch_remove "$DISPATCH_DIR" "$DISPATCH_OWN"; return 1; }
   PENDING_CLAIM="$n"; PENDING_FRESH=1; PENDING_EXCLUDE=""
@@ -767,6 +787,7 @@ while read -r PHASE ISSUE_NUM PRIORITY KIND <&3; do
   esac
 
   CLAIM_MS=""
+  held_by_human "$ISSUE_NUM" && continue
   if [ "$PHASE" = TAKEOVER ]; then
     take_over_abandoned "$ISSUE_NUM" || continue
     if [ "$KIND" = enhance ]; then PHASE=ENHANCE; else PHASE=FIX; fi

@@ -69,6 +69,11 @@ source "${SCRIPT_DIR}/issue-fns.sh"
 [ -f "${SCRIPT_DIR}/landed-ready-fns.sh" ] && source "${SCRIPT_DIR}/landed-ready-fns.sh"
 # shellcheck source=branch-policy-fns.sh
 source "${SCRIPT_DIR}/branch-policy-fns.sh"
+# shellcheck source=human-hold.sh
+[ -f "${SCRIPT_DIR}/human-hold.sh" ] && source "${SCRIPT_DIR}/human-hold.sh"
+# A person holding an issue (#615, the `assignment` policy): never claimed. No policy: nothing is read.
+HH_ON=0
+declare -F human_hold_configured >/dev/null && human_hold_configured 2>/dev/null && HH_ON=1
 
 CLAIM_STATUS="refused"
 ISSUE_NUM="" ISSUE_TITLE="" ISSUE_BODY="" ISSUE_PRIORITY="" RESUMING=false FIX_BRANCH="" PARENT_BRANCH=""
@@ -165,6 +170,15 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
      jq -e '[.labels[]?.name] | index("working") != null' "$WORK/top-issue.json" >/dev/null 2>&1; then
     RESUMING=true
     echo "🔁 Resuming this worktree's own claim on #$ISSUE_NUM. Re-read the issue's comments and the branch (git log origin/<integration>..HEAD) before continuing; do not redo finished work."
+  fi
+
+  # A person holds it (#615): refuse before any write. A resumed claim is this
+  # worktree's own, already held when the person's signal (if any) appeared.
+  if [ "$RESUMING" != "true" ] && [ "$HH_ON" -eq 1 ] \
+     && HOLD_LINE=$(human_hold_issue "$ISSUE_NUM"); then
+    echo "🙋 ${HOLD_LINE}. Not starting it."
+    echo "   The holder can add the hand-off label (assignment.handoffLabel) or unassign themselves to give it to the swarm."
+    exit 1
   fi
 
   # Remote branch is the strongest lock — check it before the working label.
@@ -315,6 +329,12 @@ else
     REMOTE_BRANCH_EXISTS=$(issue_remote_branches "$ISSUE_NUM" | head -n 1)
     if [ -n "$REMOTE_BRANCH_EXISTS" ]; then
       echo "⚠️  Remote branch ${REMOTE_BRANCH_EXISTS} already exists — skipping issue #$ISSUE_NUM"
+      continue
+    fi
+
+    # A person holds it (#615): report it and try the next candidate.
+    if [ "$HH_ON" -eq 1 ] && HOLD_LINE=$(human_hold_issue "$ISSUE_NUM"); then
+      echo "🙋 ${HOLD_LINE} — skipping"
       continue
     fi
 
