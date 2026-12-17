@@ -91,7 +91,7 @@ bash "$REL" 41 >/dev/null 2>&1 && bad "missing reason accepted" || ok "missing r
 # 6. GitHub-shaped backend (fake): a claim another worker took after ours is not
 #    ours to release; an unreadable issue or a failed label removal is left alone.
 GH="$TMP/gh-scripts"; mkdir -p "$GH"
-cp "$SCRIPT_DIR"/{release-gate-claim.sh,issue-fns.sh,worker-state-fns.sh,issue-config.sh} "$GH/"
+cp "$SCRIPT_DIR"/{release-gate-claim.sh,issue-fns.sh,worker-state-fns.sh,branch-policy-fns.sh,branch_policy.py,issue-config.sh} "$GH/"
 cat > "$GH/issues-gh.sh" <<'FAKE'
 #!/bin/bash
 verb="$1"; shift
