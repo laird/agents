@@ -32,7 +32,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-import branch_policy   # the one branch-naming resolver (#620, #612); this directory is on sys.path for every importer
+if str(Path(__file__).resolve().parent) not in sys.path:   # a test may load this file by path (importlib)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+import branch_policy  # noqa: E402  the one branch-naming resolver (#620, #612); it ships beside this file
 
 
 SCRIPTS = Path(__file__).resolve().parent

@@ -63,7 +63,7 @@ trap 'release_lease; rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
 cp "$SCRIPT_DIR/merge-launch.sh" "$SCRIPT_DIR/test-cmd-fns.sh" "$SCRIPT_DIR/repo-id-fns.sh" \
    "$SCRIPT_DIR/feature-ref-fns.sh" "$SCRIPT_DIR/git-net-fns.sh" "$SCRIPT_DIR/merge-archive-fns.sh" \
-   "$SCRIPT_DIR/merge-train.py" "$SCRIPT_DIR/train_lib.py" "$TMP/bin/"
+   "$SCRIPT_DIR/merge-train.py" "$SCRIPT_DIR/train_lib.py" "$SCRIPT_DIR/branch_policy.py" "$TMP/bin/"
 cat > "$TMP/bin/merge-to-integration.sh" <<STUB
 #!/bin/bash
 printf '%s\n' "\$@" > "$TMP/mti-args"
