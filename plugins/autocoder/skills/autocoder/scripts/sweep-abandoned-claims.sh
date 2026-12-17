@@ -18,9 +18,9 @@
 #      claim-owner.sh finds no long-lived agent process it names the gate's
 #      short-lived caller, which is dead seconds after a perfectly live claim;
 #      by the time the grace period ends that worker has created its branch.
-#   4. No branch, local or on the remote, names the issue (`issue-<N>`). If the
-#      remote cannot be read the sweep releases nothing: an unknown remote is
-#      not proof that no work was pushed.
+#   4. No branch, local or on the remote, names the issue (under the branch
+#      policy or as `issue-<N>`, #622). If the remote cannot be read the sweep
+#      releases nothing: an unknown remote is not proof that no work was pushed.
 #
 # Anything this host cannot judge is left alone: a claim from another host, an
 # id that is not `<host>-<pid>` (AUTOCODER_WORKER_ID set verbatim), an issue
@@ -57,6 +57,8 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=issue-fns.sh
 source "${SCRIPT_DIR}/issue-fns.sh"
+# shellcheck source=branch-policy-fns.sh
+source "${SCRIPT_DIR}/branch-policy-fns.sh"
 # shellcheck source=claim-owner.sh
 source "${SCRIPT_DIR}/claim-owner.sh"   # for _co_start
 # shellcheck source=human-hold.sh
@@ -89,9 +91,13 @@ WORKING=$(issue_list --state working 2>/dev/null) || {
 # candidates, wrong for releasing claims. If the remote cannot be read, stop.
 REMOTE_REFS=$(git ls-remote --heads "$REMOTE" 2>/dev/null) || {
   echo "sweep-abandoned-claims: cannot read branches from '$REMOTE'; releasing nothing" >&2; exit 1; }
-BRANCH_NUMS=" $( { printf '%s\n' "$REMOTE_REFS" | sed 's#.*refs/heads/##'
+# A branch names its issue under the branch policy or the older claim rules
+# (issues_in_branches --claims, #622). An invalid policy releases nothing.
+BRANCH_CLAIMS=$( { printf '%s\n' "$REMOTE_REFS" | sed 's#.*refs/heads/##'
                    git for-each-ref --format='%(refname:short)' refs/heads 2>/dev/null; } \
-  | grep -oE 'issue-[0-9]+' | grep -oE '[0-9]+' | sort -un | tr '\n' ' ') "
+  | issues_in_branches --claims) || {
+  echo "sweep-abandoned-claims: the branch policy in .autocoder.json is invalid; releasing nothing" >&2; exit 1; }
+BRANCH_NUMS=" $(printf '%s\n' "$BRANCH_CLAIMS" | awk '$1 ~ /^[0-9]+$/ {print $1}' | sort -un | tr '\n' ' ') "
 NOW_MS=$(( $(date +%s) * 1000 ))
 
 # owner_dead <pid> <start-or-empty> — 0 when the owner process is gone.
@@ -193,7 +199,7 @@ print("\n".join(current))
   fi
   issue_comment "$n" --body "🔓 **Releasing abandoned claim**
 
-**Reason**: the claim's owner process ($owners) is no longer running on \`$HOST\`, and no \`issue-$n\` branch exists locally or on \`$REMOTE\`, so no work was in flight.
+**Reason**: the claim's owner process ($owners) is no longer running on \`$HOST\`, and no branch for #$n exists locally or on \`$REMOTE\`, so no work was in flight.
 **Released by**: \`sweep-abandoned-claims.sh\` (/monitor-workers)
 
 Releasing the \`working\` lock so another agent can pick this up." >/dev/null 2>&1 \
