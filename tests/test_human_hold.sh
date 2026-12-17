@@ -86,6 +86,12 @@ eq "bad signals skipped, valid one still checked" "0|gina assignee" "$RC|$OUT"
 if grep -q "bad regex" "$TMP/err" && grep -q "want comment:/regex/flags" "$TMP/err" && grep -q "unknown signal" "$TMP/err"; then
   ok "bad signals each warn on stderr"; else bad "bad signals each warn on stderr — got: $(cat "$TMP/err")"; fi
 
+# ── long issues: the JSON goes on stdin, not the environment (~128 KB cap) ────
+BIG=$(python3 -c 'import json; print(json.dumps({"labels":["working"],"assignees":["lee"],"comments":[{"author":"lee","body":"x"*200000}]}))')
+eq "200 KB issue: held, exit 0" "0|lee assignee" "$(held "$BIG")"
+eq "200 KB issue: working helper exit 0" "0" "$(issue_working_without_claim "$BIG"; echo $?)"
+eq "singular assignee field held" "0|mo assignee" "$(held '{"assignee":"mo"}')"
+
 # ── open PR by a human ────────────────────────────────────────────────────────
 conf '{"assignment":{"humanHolds":["open-pr-by-human"],"botLogins":["my-swarm-bot"]}}'
 eq "open human PR: held" "0|hank open-pr-by-human" "$(held '{"linkedPullRequests":[{"state":"OPEN","author":{"login":"hank"}}]}')"
@@ -134,6 +140,9 @@ OUT=$( unset AUTOCODER_BOT_LOGIN; PATH="$TMP/bin:$PATH"; issue_held_by_human '{"
        issue_held_by_human '{"assignees":["ghuser"]}'; echo "rc=$?" )
 eq "gh login is the swarm's own login" "rc=1 rc=1" "$(echo $OUT)"
 eq "gh asked once per shell" "1" "$(wc -l < "$TMP/gh-calls" | tr -d ' ')"
+rm -f "$TMP/gh-calls"; printf '#!/bin/sh\necho called >> "%s/gh-calls"\nexit 1\n' "$TMP" > "$TMP/bin/gh"
+( unset AUTOCODER_BOT_LOGIN; PATH="$TMP/bin:$PATH"; issue_held_by_human '{"assignees":["x"]}' >/dev/null; issue_held_by_human '{"assignees":["x"]}' >/dev/null )
+eq "failed gh lookup is retried, not cached" "2" "$(wc -l < "$TMP/gh-calls" | tr -d ' ')"
 
 echo ""
 echo "human-hold: $PASS passed, $FAIL failed"

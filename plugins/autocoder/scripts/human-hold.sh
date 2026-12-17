@@ -24,7 +24,8 @@
 # Signals (`humanHolds`, checked in the order listed; the first that matches is
 # reported). With the block present and no `humanHolds` key, the first three are
 # checked.
-#   assignee                              a non-bot assignee. When
+#   assignee                              a non-bot assignee (`assignees`, or a
+#                                         singular `assignee`). When
 #                                         humanAssigneeAllowlist is non-empty, only
 #                                         an assignee on that list counts.
 #   working-label-without-claim-comment   a `working` label with no current claim
@@ -89,9 +90,9 @@ def load_config():
     return block if isinstance(block, dict) else None
 
 def load_issue():
-    raw = os.environ.get("HH_ISSUE")
-    if raw == "-" or raw is None:
-        raw = sys.stdin.read()
+    # On stdin, never in the environment: an env string is capped at ~128 KB,
+    # and a long comment thread would fail the exec (126) and read as "not held".
+    raw = sys.stdin.read()
     try:
         issue = json.loads(raw)
     except Exception:
@@ -158,7 +159,10 @@ def is_open(state):
 def check(signal, issue, block, botset):
     if signal == "assignee":
         allow = {a.lower() for a in (block.get("humanAssigneeAllowlist") or []) if isinstance(a, str)}
-        for a in issue.get("assignees") or []:
+        people = list(issue.get("assignees") or [])
+        if issue.get("assignee"):
+            people.append(issue["assignee"])   # file/Jira frontmatter keep one
+        for a in people:
             who = login_of(a)
             if is_bot(who, botset):
                 continue
@@ -277,7 +281,8 @@ _hh_config_path() {
 # the cache survives between calls.
 _hh_self_login() {
   if [ -n "${AUTOCODER_BOT_LOGIN+x}" ]; then _HH_SELF="$AUTOCODER_BOT_LOGIN"; return; fi
-  if [ -z "${_HH_SELF_CACHED+x}" ]; then
+  # Only a non-empty answer is cached: a failed lookup is asked again next call.
+  if [ -z "${_HH_SELF_CACHED:-}" ]; then
     _HH_SELF_CACHED=$(command -v gh >/dev/null 2>&1 && gh api user --jq .login 2>/dev/null || true)
   fi
   _HH_SELF="$_HH_SELF_CACHED"
@@ -289,7 +294,13 @@ _hh_run() {   # _hh_run <mode> [issue-json]
   _HH_SELF=""
   # Only a configured policy needs the swarm's login, so a repo without one never calls gh.
   if [ "$1" = held ] && [ -f "$cfg" ] && grep -q '"assignment"' "$cfg" 2>/dev/null; then _hh_self_login; fi
-  HH_CONFIG="$cfg" HH_ISSUE="${2-}" HH_SELF="$_HH_SELF" python3 -c "$_HH_PY" "$1"
+  if [ "$#" -lt 2 ]; then
+    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" python3 -c "$_HH_PY" "$1" </dev/null
+  elif [ "$2" = "-" ]; then
+    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" python3 -c "$_HH_PY" "$1"
+  else
+    printf '%s' "$2" | HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" python3 -c "$_HH_PY" "$1"
+  fi
 }
 
 issue_held_by_human()         { _hh_run held "${1:--}"; }
