@@ -179,14 +179,16 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
     echo "🔁 Resuming this worktree's own claim on #$ISSUE_NUM. Re-read the issue's comments and the branch (git log origin/<integration>..HEAD) before continuing; do not redo finished work."
   fi
 
-  # A person holds it (#615): refuse before any write. Only an issue nobody has
-  # labelled `working`: a resumed claim is this worktree's own, and a `working`
-  # issue is a hand-off or a rival's, which the lock checks below already judge
-  # (the file backend returns no comments, so its every `working` issue would
-  # read as a hand-added label).
+  # A person holds it (#615): refuse before any write. A resumed claim is this
+  # worktree's own. On a `working` issue the working-label signal is left out: it
+  # is a hand-off or a rival's claim, which the lock checks below judge (the file
+  # backend returns no comments, so its every `working` issue would read as a
+  # hand-added label). Its assignee and other signals still count.
+  HH_SKIP=""
+  jq -e '[.labels[]?.name] | index("working") != null' "$WORK/top-issue.json" >/dev/null 2>&1 \
+    && HH_SKIP="working-label-without-claim-comment"
   if [ "$RESUMING" != "true" ] && [ "$HH_ON" -eq 1 ] \
-     && ! jq -e '[.labels[]?.name] | index("working") != null' "$WORK/top-issue.json" >/dev/null 2>&1 \
-     && HOLD_LINE=$(human_hold_issue "$ISSUE_NUM" "$(cat "$WORK/top-issue.json")"); then
+     && HOLD_LINE=$(HH_SKIP="$HH_SKIP" human_hold_issue "$ISSUE_NUM" "$(cat "$WORK/top-issue.json")"); then
     echo "🙋 ${HOLD_LINE}. Not starting it."
     echo "   The holder can add the hand-off label (assignment.handoffLabel) or unassign themselves to give it to the swarm."
     exit 1

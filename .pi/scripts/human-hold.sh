@@ -72,7 +72,7 @@
 #                                warns on stderr and reads as skip
 #   human_hold_handoff_label     print handoffLabel (empty when unset)
 #   human_hold_sweep_releases    print true or false (default false)
-#   human_hold_issue <number> [issue-json]
+#   human_hold_issue <number> [issue-json]   (HH_SKIP=<signal,...> leaves signals out)
 #       The claim and pick paths' check (#615). With no `assignment` block, exit 1
 #       at once and read nothing. Otherwise read the issue (issue_get, or the JSON
 #       given), add its assignees on the GitHub backend (issue_get does not fetch
@@ -268,8 +268,10 @@ def main(mode):
         warn("humanHolds is not a list; no signal checked")
         sys.exit(1)
     botset = bots(block)
+    # Signals a caller has ruled out (HH_SKIP, comma-separated; #615).
+    skip = {x.strip() for x in os.environ.get("HH_SKIP", "").split(",") if x.strip()}
     for signal in holds:
-        if not isinstance(signal, str):
+        if not isinstance(signal, str) or signal in skip:
             continue
         who = check(signal, issue, block, botset)
         if who:
@@ -308,11 +310,11 @@ _hh_run() {   # _hh_run <mode> [issue-json]
   # Only a configured policy needs the swarm's login, so a repo without one never calls gh.
   if [ "$1" = held ] && [ -f "$cfg" ] && grep -q '"assignment"' "$cfg" 2>/dev/null; then _hh_self_login; fi
   if [ "$#" -lt 2 ]; then
-    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" python3 -c "$_HH_PY" "$1" </dev/null
+    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -c "$_HH_PY" "$1" </dev/null
   elif [ "$2" = "-" ]; then
-    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" python3 -c "$_HH_PY" "$1"
+    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -c "$_HH_PY" "$1"
   else
-    printf '%s' "$2" | HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" python3 -c "$_HH_PY" "$1"
+    printf '%s' "$2" | HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -c "$_HH_PY" "$1"
   fi
 }
 

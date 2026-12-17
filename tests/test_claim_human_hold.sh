@@ -177,6 +177,14 @@ assert_eq "claim 1, working hand-off with a policy: exit 0" 0 "$RC"
 assert_eq "claim 1, working hand-off with a policy: claimed" 1 "$ISSUE_NUM"
 assert_lacks "claim 1, working hand-off with a policy: not reported as held" "human-held" "$OUTPUT"
 
+# ── …but a person's assignment on a `working` issue still holds it ────────
+reset; config "$POLICY"
+issue 1 P1 "bug, P1, working" alice
+mv "$ISSUES/open/001.md" "$ISSUES/working/001.md"
+run_claim 1
+assert_eq "claim 1, working and assigned to a person: exit 1" 1 "$RC"
+assert_has "claim 1, working and assigned to a person: says who" "human-held #1: alice (assignee)" "$OUTPUT"
+
 # ── claim-issue.sh without a policy: unchanged ────────────────────────────
 reset; config ""
 issue 1 P1 "bug, P1" alice
