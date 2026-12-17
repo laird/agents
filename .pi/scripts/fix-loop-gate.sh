@@ -622,7 +622,14 @@ HH_ON=0
 if [ -f "${SCRIPT_DIR}/human-hold.sh" ]; then
   # shellcheck source=human-hold.sh
   source "${SCRIPT_DIR}/human-hold.sh"
-  human_hold_configured 2>/dev/null && HH_ON=1
+  if human_hold_configured 2>/dev/null; then
+    HH_ON=1
+    # Ask for the swarm's own login once: human_hold_issue runs in a subshell, where its cache is lost.
+    if [ -z "${AUTOCODER_BOT_LOGIN+x}" ]; then
+      _hh_self_login
+      [ -z "$_HH_SELF" ] || export AUTOCODER_BOT_LOGIN="$_HH_SELF"
+    fi
+  fi
 fi
 # held_by_human <issue> → exit 0 (and report it) when a person holds it.
 held_by_human() {

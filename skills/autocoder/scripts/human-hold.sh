@@ -342,8 +342,10 @@ human_hold_issue() {
   fi
   if [ "${ISSUE_SOURCE:-}" = github ] && command -v gh >/dev/null 2>&1 \
      && ! printf '%s' "$json" | jq -e 'has("assignees")' >/dev/null 2>&1; then
-    if extra=$(gh issue view "$n" --json assignees 2>/dev/null) && [ -n "$extra" ]; then
-      json=$(jq -c --argjson x "$extra" '. + $x' <<<"$json" 2>/dev/null) || true
+    local merged
+    if extra=$(gh issue view "$n" --json assignees 2>/dev/null) && [ -n "$extra" ] \
+       && merged=$(jq -c --argjson x "$extra" '. + $x' <<<"$json" 2>/dev/null) && [ -n "$merged" ]; then
+      json="$merged"
     else
       echo "human-hold: cannot read #${n}'s assignees; checking the other signals only" >&2
     fi

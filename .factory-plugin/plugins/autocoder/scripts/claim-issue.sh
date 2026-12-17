@@ -73,7 +73,14 @@ source "${SCRIPT_DIR}/branch-policy-fns.sh"
 [ -f "${SCRIPT_DIR}/human-hold.sh" ] && source "${SCRIPT_DIR}/human-hold.sh"
 # A person holding an issue (#615, the `assignment` policy): never claimed. No policy: nothing is read.
 HH_ON=0
-declare -F human_hold_configured >/dev/null && human_hold_configured 2>/dev/null && HH_ON=1
+if declare -F human_hold_configured >/dev/null && human_hold_configured 2>/dev/null; then
+  HH_ON=1
+  # Ask for the swarm's own login once: human_hold_issue runs in a subshell, where its cache is lost.
+  if [ -z "${AUTOCODER_BOT_LOGIN+x}" ]; then
+    _hh_self_login
+    [ -n "$_HH_SELF" ] && export AUTOCODER_BOT_LOGIN="$_HH_SELF"
+  fi
+fi
 
 CLAIM_STATUS="refused"
 ISSUE_NUM="" ISSUE_TITLE="" ISSUE_BODY="" ISSUE_PRIORITY="" RESUMING=false FIX_BRANCH="" PARENT_BRANCH=""
@@ -172,10 +179,14 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
     echo "🔁 Resuming this worktree's own claim on #$ISSUE_NUM. Re-read the issue's comments and the branch (git log origin/<integration>..HEAD) before continuing; do not redo finished work."
   fi
 
-  # A person holds it (#615): refuse before any write. A resumed claim is this
-  # worktree's own, already held when the person's signal (if any) appeared.
+  # A person holds it (#615): refuse before any write. Only an issue nobody has
+  # labelled `working`: a resumed claim is this worktree's own, and a `working`
+  # issue is a hand-off or a rival's, which the lock checks below already judge
+  # (the file backend returns no comments, so its every `working` issue would
+  # read as a hand-added label).
   if [ "$RESUMING" != "true" ] && [ "$HH_ON" -eq 1 ] \
-     && HOLD_LINE=$(human_hold_issue "$ISSUE_NUM"); then
+     && ! jq -e '[.labels[]?.name] | index("working") != null' "$WORK/top-issue.json" >/dev/null 2>&1 \
+     && HOLD_LINE=$(human_hold_issue "$ISSUE_NUM" "$(cat "$WORK/top-issue.json")"); then
     echo "🙋 ${HOLD_LINE}. Not starting it."
     echo "   The holder can add the hand-off label (assignment.handoffLabel) or unassign themselves to give it to the swarm."
     exit 1

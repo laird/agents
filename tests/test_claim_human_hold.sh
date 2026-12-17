@@ -166,6 +166,17 @@ run_claim 1
 assert_eq "claim 1, hand-off label: exit 0" 0 "$RC"
 assert_eq "claim 1, hand-off label: claimed" 1 "$ISSUE_NUM"
 
+# ── claim-issue.sh, targeted, on a `working` hand-off: the lock checks judge it ──
+# The file backend returns no comments, so a `working` issue would read as a
+# hand-added label; a targeted /fix on it stays the pre-claimed hand-off.
+reset; config "$POLICY"
+issue 1 P1 "bug, P1, working"
+mv "$ISSUES/open/001.md" "$ISSUES/working/001.md"
+run_claim 1
+assert_eq "claim 1, working hand-off with a policy: exit 0" 0 "$RC"
+assert_eq "claim 1, working hand-off with a policy: claimed" 1 "$ISSUE_NUM"
+assert_lacks "claim 1, working hand-off with a policy: not reported as held" "human-held" "$OUTPUT"
+
 # ── claim-issue.sh without a policy: unchanged ────────────────────────────
 reset; config ""
 issue 1 P1 "bug, P1" alice
