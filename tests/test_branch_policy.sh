@@ -129,6 +129,13 @@ refuse "branch not an object"       '{"branch":"feature/issue-{issue}"}'        
 cfg '{"branch":{"accept":["^x/(?<issue>[0-9]+)$"]}}'
 run issue_from_branch "x/1"; assert_eq "valid config after refusals reads fine" "1" "$OUT"
 
+# ── An explicit config path that does not exist is refused ─────────────────
+export AUTOCODER_CONFIG="$TMP/no-such.json"
+run issue_branch_name 1; assert_eq "missing AUTOCODER_CONFIG file exits 2" "2/" "$RC/$OUT"
+run python3 "$PY" --config "$TMP/no-such.json" check; assert_eq "missing --config file exits 2" "2" "$RC"
+unset AUTOCODER_CONFIG
+run issue_branch_name 012; assert_eq "zero-padded issue is normalised" "feature/issue-12" "$OUT"
+
 # ── Usage ───────────────────────────────────────────────────────────────────
 run issue_branch_name 12 sideways; assert_eq "unknown kind exits 2" "2" "$RC"
 run python3 "$PY" bogus;           assert_eq "unknown command exits 64" "64" "$RC"

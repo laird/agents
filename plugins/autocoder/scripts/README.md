@@ -532,10 +532,11 @@ convention in `.autocoder.json`, so a plugin update never overwrites it:
 
 **An invalid block is refused, never replaced by the defaults.** A pattern with
 no `{issue}`, an unknown placeholder, an unbalanced brace, an `accept` entry that
-does not compile or has no `issue` group, an unknown key, or a `.autocoder.json`
-that does not parse: every call exits 2 and names the key on stderr, e.g.
+does not compile or has no `issue` group, an unknown key, a `.autocoder.json`
+that does not parse, or an `AUTOCODER_CONFIG` file that does not exist: every call exits 2 and names the key on stderr, e.g.
 `branch_policy: branch.accept[1]: no named group "issue"`. A caller treats exit
-2 as a configuration error and stops.
+2 as a configuration error and stops. `issue_from_branch` exits 1 when a branch
+names no issue, which is not an error: under `set -e`, call it inside an `if`.
 
 The config file is `AUTOCODER_CONFIG` when set (tests use this), else the
 checkout's own `.autocoder.json`, else the main worktree's.

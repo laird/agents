@@ -168,6 +168,7 @@ class Policy:
         issue = str(issue)
         if not re.fullmatch(r"[0-9]+", issue):
             raise PolicyError("issue", f"'{issue}' is not an issue number")
+        issue = str(int(issue))  # 012 -> 12, so issue_of(name(n)) == n
         out = []
         for piece, text in self._pieces[kind]:
             if piece == "lit":
@@ -197,7 +198,7 @@ class Policy:
             m = rx.search(branch)
             if m and m.group("issue"):
                 issue = m.group("issue")
-                return str(int(issue)) if issue.isdigit() else issue
+                return str(int(issue)) if re.fullmatch(r"[0-9]+", issue) else issue
         return None
 
     def glob(self, kind="fix") -> str:
@@ -231,7 +232,11 @@ def config_path() -> str | None:
 
 
 def load(config_path_arg=None) -> Policy:
+    explicit = config_path_arg or os.environ.get("AUTOCODER_CONFIG")
     path = config_path_arg or config_path()
+    if explicit and not os.path.exists(explicit):
+        # A named file that is missing is a typo, not "no config": never fall back.
+        raise PolicyError(explicit, "config file does not exist")
     if not path or not os.path.exists(path):
         return Policy()
     try:
