@@ -159,8 +159,13 @@ class Policy:
         else:
             accepted = [re.compile(e) for e in DEFAULT_ACCEPT]
         # The writer's own patterns first, so they always win and always match.
-        self.regexes = [_writer_regex(self._pieces["fix"]),
-                        _writer_regex(self._pieces["enhance"])] + accepted
+        writers = [_writer_regex(self._pieces["fix"]), _writer_regex(self._pieces["enhance"])]
+        self.regexes = writers + accepted
+        # The claim readers (#622) use only what the consumer wrote: the writer
+        # patterns, plus `accept` when it is configured. The default accept's
+        # `<word>/<digits>-` shape would turn release/2024-q1 into a lock on #2024
+        # for a consumer that never asked for it.
+        self.claim_regexes = writers + (accepted if "accept" in block else [])
 
     @staticmethod
     def _kind(kind):
@@ -195,12 +200,16 @@ class Policy:
 
     def issue_of(self, branch):
         """The issue a branch names, or None. First matching regex wins."""
+        return self._match(self.regexes, branch)
+
+    @staticmethod
+    def _match(regexes, branch):
         branch = (branch or "").strip()
         for prefix in BRANCH_PREFIXES:
             if branch.startswith(prefix):
                 branch = branch[len(prefix):]
                 break
-        for rx in self.regexes:
+        for rx in regexes:
             m = rx.search(branch)
             if m and m.group("issue"):
                 issue = m.group("issue")
@@ -208,11 +217,11 @@ class Policy:
         return None
 
     def claim_issues(self, branch):
-        """Every issue a branch is claim evidence for: issue_of() plus the legacy
-        claim rules. Over-counting a claim only keeps an issue out of the pick;
+        """Every issue a branch is claim evidence for: the writer patterns and a
+        configured `accept` (not the default accept), plus the legacy claim rules. Over-counting a claim only keeps an issue out of the pick;
         under-counting lets two workers take it, so the readers take the union."""
         found = []
-        issue = self.issue_of(branch)
+        issue = self._match(self.claim_regexes, branch)
         if issue is not None:
             found.append(issue)
         for rx in _LEGACY_CLAIM:

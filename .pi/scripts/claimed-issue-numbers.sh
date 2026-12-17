@@ -48,16 +48,23 @@ if [ -z "$BRANCHES" ]; then
 fi
 
 # A branch is a claim when the branch policy (#612: the `branch` block of
-# .autocoder.json, branch_policy.py) names an issue in it, or under the rules
+# .autocoder.json, branch_policy.py: its patterns and any configured `accept`)
+# names an issue in it, or under the rules
 # from before the policy: issue-<N> anywhere in the name (feature/, fix/,
 # enhancement/ and any future prefix, trailing text tolerated: fix/issue-8-... -> 8)
 # and a hotfix lane's hotfix/<N>-<slug> or hotfix/<N>. Branches naming no issue are
 # skipped, and a listing with no match is an empty list, not an exit. An invalid
 # `branch` block is a configuration error, not a network blip: exit 2, naming the key.
-CLAIMS=$(printf '%s\n' "$BRANCHES" | issues_in_branches --claims) || {
+SCAN_RC=0
+CLAIMS=$(printf '%s\n' "$BRANCHES" | issues_in_branches --claims) || SCAN_RC=$?
+if [ "$SCAN_RC" -eq 2 ]; then
     echo "claimed-issue-numbers: the branch policy in .autocoder.json is invalid (see above)" >&2
     exit 2
-}
+elif [ "$SCAN_RC" -ne 0 ]; then
+    echo "claimed-issue-numbers: the branch scan failed (exit $SCAN_RC) — failing open" >&2
+    echo "[]"
+    exit 0
+fi
 printf '%s\n' "$CLAIMS" | awk '$1 ~ /^[0-9]+$/ {print $1}' \
     | sort -un \
     | python3 -c 'import sys,json; print(json.dumps([int(n) for n in sys.stdin.read().split()]))'

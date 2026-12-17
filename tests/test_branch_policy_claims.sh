@@ -65,6 +65,9 @@ claimed() { bash "$SCRIPT_DIR/claimed-issue-numbers.sh" origin 2>/dev/null; }
 config '{}'
 push_branch dev/12/login
 assert_eq "no branch block: dev/12/login is not a claim" "[]" "$(claimed)"
+push_branch release/2024-q1; push_branch user/1-oneoff
+assert_eq "no branch block: <word>/<digits>- branches are not claims (default accept is not a lock)" "[]" "$(claimed)"
+drop_branch release/2024-q1; drop_branch user/1-oneoff
 config "$CUSTOM"
 assert_eq "custom block: dev/12/login claims #12" "[12]" "$(claimed)"
 push_branch feature/issue-30
@@ -168,6 +171,29 @@ config '{"branch":{"pattern":"dev/{slug}"}}'
 assert_eq "pattern without {issue}: gate exits 2" 2 "$(run_gate)"
 grep -q 'branch.pattern' "$TMP/gate.err" && ok "pattern without {issue}: branch.pattern named" \
   || bad "pattern without {issue}: stderr was: $(cat "$TMP/gate.err")"
+
+# Every other reader fails closed on an invalid block too (still the bad pattern).
+assert_eq "invalid block: takeover treats the branch check as evidence" yes "$(takeover_branch 99)"
+reset_issues
+add_issue 41 "bug, P0"
+printf '41 %s x\n' "$(( $(date +%s) * 1000 ))" > "$(git rev-parse --absolute-git-dir)/autocoder-worker-state"
+mv "$ISSUE_DIR_PATH/open/041.md" "$ISSUE_DIR_PATH/working/041.md"
+rc=0; out=$(bash "$SCRIPT_DIR/release-gate-claim.sh" 41 "test" 2>&1) || rc=$?
+assert_eq "invalid block: release-gate-claim.sh refuses" 1 "$rc"
+case "$out" in *"branch policy in .autocoder.json is invalid"*) ok "invalid block: release says why" ;;
+  *) bad "invalid block: release message was: $out" ;; esac
+[ -f "$ISSUE_DIR_PATH/working/041.md" ] && ok "invalid block: #41 left working" || bad "invalid block: #41 released"
+rc=0; AUTOCODER_SWEEP_HOST="$(hostname)" AUTOCODER_SWEEP_MIN_AGE_S=0 \
+  bash "$SCRIPT_DIR/sweep-abandoned-claims.sh" >/dev/null 2>"$TMP/sweep.err" || rc=$?
+assert_eq "invalid block: the sweep exits 1" 1 "$rc"
+grep -q 'releasing nothing' "$TMP/sweep.err" && ok "invalid block: the sweep releases nothing" \
+  || bad "invalid block: sweep stderr was: $(cat "$TMP/sweep.err")"
+
+# ── 8. An unreachable origin still fails open ───────────────────────────────
+config "$CUSTOM"
+g remote set-url origin "$TMP/nowhere.git"
+assert_eq "unreachable origin: claimed-issue-numbers.sh prints []" "[]" "$(claimed)"
+g remote set-url origin "$TMP/origin.git"
 
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"

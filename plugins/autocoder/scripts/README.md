@@ -552,8 +552,10 @@ checkout's own `.autocoder.json`, else the main worktree's.
 The claim-lock readers (`claimed-issue-numbers.sh`, `sweep-abandoned-claims.sh`,
 `claim-takeover-fns.sh`, `release-gate-claim.sh` and the fix-loop gate's
 held-branch check, #622) list branches once and pass them through
-`issues_in_branches --claims`. A branch is a claim on an issue when the policy
-names it there, or under the rules from before the policy (`issue-<N>` anywhere
+`issues_in_branches --claims`. A branch is a claim on an issue when the
+consumer's own `pattern`, `enhancementPattern` or configured `accept` names it
+there (the default accept list is not a claim rule, so `release/2024-q1` never
+locks #2024), or under the rules from before the policy (`issue-<N>` anywhere
 in the name, `hotfix/<N>`), so a branch cut before a `branch` block was added
 still holds its issue. Counting a claim twice only keeps an issue out of the
 pick; missing one lets two workers take it. The gate runs `branch_policy_check`
