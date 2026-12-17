@@ -121,13 +121,24 @@ ctl_verb_status() {
   done
   wait
 
-  local j branch issue act workers=()
+  # shellcheck source=branch-policy-fns.sh
+  source "${_ctlc_DIR}/branch-policy-fns.sh"
+  local j branch issue act rc workers=()
   for ((j = 1; j <= i; j++)); do
     IFS=$'\x1f' read -r m number worktree pane mstate < "$tmp/$j.row"
     # An empty worktree would make `git -C ""` read the caller's own checkout.
     branch=""
     [ -n "$worktree" ] && branch=$(git -C "$worktree" symbolic-ref --short -q HEAD 2>/dev/null || true)
-    issue=$(printf '%s' "$branch" | sed -nE 's#^(feature|enhancement|fix)/issue-([0-9]+)([^0-9].*)?$#\2#p')
+    # The branch-naming policy names the issue (#623), read in the worker's own
+    # checkout so its .autocoder.json applies. An invalid `branch` block fails the verb.
+    issue="" rc=0
+    if [ -n "$branch" ]; then
+      issue=$(cd "$worktree" && issue_from_branch "$branch" 2>"$tmp/policy.err") || rc=$?
+      if [ "$rc" -eq 2 ]; then
+        local why; why=$(cat "$tmp/policy.err" 2>/dev/null)
+        rm -rf "$tmp"; ctl_fail "$root" "${why:-invalid branch block in .autocoder.json}"; return
+      fi
+    fi
     act=$(cat "$tmp/$j.act" 2>/dev/null)
     printf '%s' "$act" | jq -e . >/dev/null 2>&1 || act='{"activity":"unknown","reason":"probe failed"}'
     workers+=("$(jq -cn --arg session "$(basename "$m" .json)" --arg number "$number" --arg worktree "$worktree" \

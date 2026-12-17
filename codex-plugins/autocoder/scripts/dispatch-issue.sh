@@ -18,7 +18,7 @@
 # hold (someone else's claim; a `working` issue whose branch the target worktree is
 # on is the reboot path: the worker resumes it). A worktree that is not one of this
 # repository's is refused too. An existing dispatch for the worktree is replaced,
-# and said. Exit 2 on bad usage.
+# and said. Exit 2 on bad usage or an invalid `branch` block in .autocoder.json.
 #
 # Environment: AUTOCODER_DISPATCH_TTL_S (fresh window, 7200), AUTOCODER_MANAGER /
 # USER (recorded as `by`), the issue backend's own (issue-fns.sh).
@@ -96,16 +96,26 @@ if [ "$FORCE" != 1 ]; then
   json=$(issue_get "$ISSUE" 2>/dev/null) || { echo "dispatch-issue: #$ISSUE cannot be read from the tracker; --force dispatches it unchecked" >&2; exit 1; }
   BRANCH=""
   [ -n "$WT_PATH" ] && BRANCH=$(git -C "$WT_PATH" branch --show-current 2>/dev/null || true)
+  # The issue the target's branch names, by the branch-naming policy (#623), read
+  # in the target worktree so its .autocoder.json applies. An invalid `branch`
+  # block is a configuration error: stop rather than guess whose claim it is.
+  # shellcheck source=branch-policy-fns.sh
+  source "$SCRIPT_DIR/branch-policy-fns.sh"
+  BRANCH_ISSUE="" rc=0
+  if [ -n "$BRANCH" ]; then
+    BRANCH_ISSUE=$(cd "$WT_PATH" && issue_from_branch "$BRANCH") || rc=$?
+    [ "$rc" -eq 2 ] && { echo "dispatch-issue: fix the \`branch\` block in .autocoder.json" >&2; exit 2; }
+  fi
   # Another host's issue (#611): `claims.foreignHostLabels` in the main worktree's
   # .autocoder.json. Refused by name, like a blocking label.
   FOREIGN=$("$SCRIPT_DIR/foreign-host-labels.sh" "$MAIN/.autocoder.json")
-  why=$(printf '%s' "$json" | ISSUE="$ISSUE" BRANCH="$BRANCH" FOREIGN="${FOREIGN:-[]}" python3 -c '
+  why=$(printf '%s' "$json" | ISSUE="$ISSUE" BRANCH="$BRANCH" BRANCH_ISSUE="$BRANCH_ISSUE" FOREIGN="${FOREIGN:-[]}" python3 -c '
 import json, os, sys
 d = json.load(sys.stdin)
 labels = {(l.get("name") if isinstance(l, dict) else l) for l in d.get("labels") or []}
 blocking = {"needs-approval", "needs-design", "needs-clarification", "too-complex", "blocked-external", "future", "decomposed", "blocked",
             "awaiting-integration", "merging", "proposal"}
-n, branch = os.environ["ISSUE"], os.environ["BRANCH"]
+n, branch, branch_issue = os.environ["ISSUE"], os.environ["BRANCH"], os.environ["BRANCH_ISSUE"]
 foreign = set(json.loads(os.environ["FOREIGN"]))
 if str(d.get("state", "")).lower() != "open":
     print("#" + n + " is " + str(d.get("state")) + ", not open")
@@ -113,7 +123,7 @@ elif labels & blocking:
     print(f"#{n} carries " + ", ".join(sorted(labels & blocking)) + ": blocked from autonomous work")
 elif labels & foreign:
     print(f"#{n} carries " + ", ".join(sorted(labels & foreign)) + ": a label for another host (claims.foreignHostLabels), not work for this one")
-elif "working" in labels and branch not in (f"feature/issue-{n}", f"enhancement/issue-{n}-auto"):
+elif "working" in labels and branch_issue != str(int(n)):
     print(f"#{n} is `working` and the target is on {branch or chr(45)}, not its branch: someone else holds it")
 ')
   if [ -n "$why" ]; then

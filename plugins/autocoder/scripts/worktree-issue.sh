@@ -8,7 +8,8 @@
 #
 #   <path>\t<branch>\t<issue|->\t<state>\t<command>
 #
-#   issue    N from the branch name feature/issue-N or enhancement/issue-N-auto
+#   issue    N from the branch name, by the branch-naming policy (issue_from_branch:
+#            feature/issue-N or enhancement/issue-N-auto unless `branch` says otherwise)
 #   state    claimed  issue open and holding a `working` claim
 #            open     issue open, no `working` claim (corroboration missing;
 #                     the worker still resumes it, /fix re-claims)
@@ -92,9 +93,14 @@ cd "$ROOT" || exit 1
 source "$SCRIPT_DIR/issue-fns.sh"
 case "${AUTOCODER_AGENT:-claude}" in claude) PFX="autocoder:" ;; *) PFX="" ;; esac
 
-# issue_of_branch <branch>: N, or nothing.
+# issue_of_branch <branch>: N, or nothing. The branch-naming policy decides
+# (`branch` in .autocoder.json, #623), checked once here: an invalid block stops
+# the script rather than reading every worktree as `none`.
+# shellcheck source=branch-policy-fns.sh
+source "$SCRIPT_DIR/branch-policy-fns.sh"
+branch_policy_check || { echo "worktree-issue: fix the \`branch\` block in .autocoder.json" >&2; exit 1; }
 issue_of_branch() {
-  printf '%s\n' "$1" | sed -nE 's#^feature/issue-([0-9]+)$#\1#p; s#^enhancement/issue-([0-9]+)-auto$#\1#p'
+  issue_from_branch "$1" || true
 }
 
 # "<path>\t<branch>" for every worktree, main first.

@@ -105,11 +105,25 @@ if [ "$MODE" = check ]; then
 fi
 
 # find: oldest first, so a worker clears its backlog in order. Only issues with a
-# local feature/issue-N branch can be ours: the merge was launched from this repo,
-# and its branches are shared by every worktree of it. That keeps the per-issue
-# issue_get calls to our own candidates, not every worker's live issue.
-LOCAL=$(git for-each-ref --format='%(refname:lstrip=2)' 'refs/heads/feature/issue-*' 2>/dev/null \
-  | sed -nE 's#^feature/issue-([0-9]+)$#\1#p' | tr '\n' ' ')
+# local issue branch can be ours: the merge was launched from this repo, and its
+# branches are shared by every worktree of it. That keeps the per-issue issue_get
+# calls to our own candidates, not every worker's live issue. The branch-naming
+# policy (#623) says which local branches are issue branches and whose.
+# shellcheck source=branch-policy-fns.sh
+source "${SCRIPT_DIR}/branch-policy-fns.sh"
+GLOBS=()
+for kind in fix enhance; do
+  g=$(issue_branch_glob "$kind") || exit 2
+  GLOBS+=("refs/heads/$g")
+done
+LOCAL=""
+while IFS= read -r b; do
+  [ -n "$b" ] || continue
+  rc=0
+  n=$(issue_from_branch "$b") || rc=$?
+  [ "$rc" -eq 2 ] && exit 2
+  [ "$rc" -eq 0 ] && LOCAL="$LOCAL $n"
+done < <(git for-each-ref --format='%(refname:lstrip=2)' "${GLOBS[@]}" 2>/dev/null | sort -u)
 [ -n "$LOCAL" ] || exit 1
 nums=$(issue_list --state working --limit 200 2>/dev/null | LOCAL="$LOCAL" python3 -c '
 import json, os, sys

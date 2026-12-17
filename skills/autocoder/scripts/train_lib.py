@@ -32,6 +32,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+import branch_policy   # the one branch-naming resolver (#620, #612); this directory is on sys.path for every importer
+
 
 SCRIPTS = Path(__file__).resolve().parent
 ISSUE_FNS = SCRIPTS / "issue-fns.sh"
@@ -124,6 +126,7 @@ class Config:
     preflight_pattern: str = DEFAULT_PREFLIGHT_RE   # a READY matching this was preflighted, not pre-checked (enqueue.sh)
     ready_tip: str = "named"        # `named`: a tip is held to the sha the READY names (same patches pass); `current`: any tip
     branch_ownership: str = "issue"  # `issue`: a READY's branch must belong to the issue (name or `stack:` line); `any`: as named
+    branch_policy: object = None    # branch_policy.Policy from the config's `branch` block (#623); None: the defaults
     swarm: str = "merge-train"      # the train's own comments start with `<swarm>: `; the queue never reads them as READYs
     size: int = 4
     stale_days: int = 0             # 0 = a READY never goes stale
@@ -348,6 +351,15 @@ def partial_slice(cfg: Config, issue):
     return newest_ready_marks_partial(cfg, ready_comments(data))
 
 
+def _branch_policy(top, path):
+    """The `branch` block of the same config file as a branch_policy.Policy (#623). An invalid block refuses to
+    load, naming the key, as the resolver's own callers do: never a silent fall back to the default names."""
+    try:
+        return branch_policy.Policy(top.get("branch") if isinstance(top, dict) else None)
+    except branch_policy.PolicyError as e:
+        raise SystemExit(f"merge-train: {e} in {path}")
+
+
 def load_config(repo, config_file=None, env=None) -> Config:
     """`.autocoder.json` of the main worktree, key `train`; environment overrides win.
 
@@ -403,6 +415,7 @@ def load_config(repo, config_file=None, env=None) -> Config:
         preflight_pattern=raw.get("preflightPattern") or DEFAULT_PREFLIGHT_RE,
         ready_tip=_ready_tip(raw.get("readyTip"), path),
         branch_ownership=_branch_ownership(raw.get("branchOwnership"), path),
+        branch_policy=_branch_policy(top, path),
         swarm=str(raw.get("swarm") or "merge-train"),
         size=int(env.get("AUTOCODER_TRAIN_SIZE") or raw.get("size") or 4),
         stale_days=int(raw.get("staleDays") or 0),
@@ -1128,9 +1141,14 @@ def mentions_ready(cfg: Config, comments: list) -> bool:
     return any(ready_re.search(c["body"]) and not c["body"].lstrip().startswith(f"{cfg.swarm}:") for c in comments)
 
 
-def branch_names_issue(branch: str, issue) -> bool:
-    """The branch's name carries the issue number: `issue-<n>` (not followed by a digit) or a path segment
-    starting `<n>-` (`feature/issue-12`, `enhancement/issue-12-auto`, `fix/12-login`); `issue-120` is not 12."""
+def branch_names_issue(branch: str, issue, policy=None) -> bool:
+    """The branch's name carries the issue number. The branch-naming policy decides first (#623): the issue
+    `policy.issue_of(branch)` reads back (the `branch` block of .autocoder.json, or its defaults when `policy` is
+    None), so a branch cut by a custom `pattern` or matched by `accept` belongs to its issue. Failing that, the
+    looser READY forms still count: `issue-<n>` (not followed by a digit) or a path segment starting `<n>-`
+    (`hotfix/x/issue-12-y`, `12-login`); `issue-120` is not 12."""
+    if (policy or branch_policy.Policy()).issue_of(branch) == str(issue):
+        return True
     n = re.escape(str(issue))
     return bool(re.search(rf"(^|[^0-9A-Za-z])issue-{n}(?![0-9])", branch) or re.search(rf"(^|/){n}-", branch))
 
@@ -1146,7 +1164,8 @@ def stack_declares(body: str, branch: str, issue) -> bool:
 def branch_owned(cfg: Config, body: str, branch: str, issue) -> bool:
     """Whether a READY on <issue> may plan <branch>: `branchOwnership: any`, a name carrying the number, or a
     `stack:` line declaring it (see branch_names_issue, stack_declares)."""
-    return cfg.branch_ownership == "any" or branch_names_issue(branch, issue) or stack_declares(body, branch, issue)
+    return (cfg.branch_ownership == "any" or branch_names_issue(branch, issue, cfg.branch_policy)
+            or stack_declares(body, branch, issue))
 
 
 def foreign_branch_note(branch: str, issue) -> str:

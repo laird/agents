@@ -91,13 +91,19 @@ quota_manager_prompt_lines() {
   printf '/%smonitor-loop\n' "$p"
 }
 
-# Issue number from a worktree branch, or nothing. feature/issue-N and
-# enhancement/issue-N-auto, the same two shapes worktree-issue.sh reads.
+# shellcheck source=branch-policy-fns.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/branch-policy-fns.sh"
+
+# Issue number from a worktree branch, or nothing. The branch-naming policy
+# (issue_from_branch, #623) decides, read in that worktree so its own
+# .autocoder.json applies: the same rule worktree-issue.sh uses. An invalid
+# `branch` block prints the resolver's error and returns 2 with no number.
 quota_issue_of_worktree() {
-  local branch
+  local branch rc=0
   branch=$(git -C "$1" rev-parse --abbrev-ref HEAD 2>/dev/null) || return 0
-  printf '%s\n' "$branch" | sed -nE \
-    's#^feature/issue-([0-9]+)$#\1#p; s#^enhancement/issue-([0-9]+)-auto$#\1#p'
+  (cd "$1" && issue_from_branch "$branch") || rc=$?
+  [ "$rc" -eq 2 ] && return 2
+  return 0
 }
 
 # quota_py <exhausted|reset> <agent> <text>
