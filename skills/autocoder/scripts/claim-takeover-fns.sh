@@ -35,14 +35,18 @@
 #     exit:   0 when the issue has at least one claim and all are abandoned;
 #             1 otherwise (live claim, branch evidence, or no claim markers)
 
+# shellcheck source=git-net-fns.sh
+source "$(dirname "${BASH_SOURCE[0]}")/git-net-fns.sh"   # bounded: a stalled origin must not hang the gate (#625)
+
 # _ct_branch_exists <issue-num> → exit 0 when feature/issue-N exists locally (the
 # branch namespace every worktree on this host shares) or on origin, AND when
 # origin cannot be asked: only a definite "no such branch" (ls-remote exit 2)
-# counts as no evidence.
+# counts as no evidence. The origin call is bounded by git_net (#220): a stall
+# times out (exit 124/137), which is not 2, so the claim stands.
 _ct_branch_exists() {
   local n="$1" rc=0
   git show-ref --verify -q "refs/heads/feature/issue-${n}" && return 0
-  git ls-remote --exit-code --heads origin "feature/issue-${n}" >/dev/null 2>&1 || rc=$?
+  git_net ls-remote --exit-code --heads origin "feature/issue-${n}" >/dev/null 2>&1 || rc=$?
   [ "$rc" -ne 2 ]
 }
 

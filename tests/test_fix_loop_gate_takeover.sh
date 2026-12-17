@@ -42,7 +42,7 @@ WORK_JSON="$TMP/work.json"
 # shared `working` label.
 GH_DIR="$TMP/gh-scripts"
 mkdir -p "$GH_DIR"
-cp "$SCRIPT_DIR"/{fix-loop-gate.sh,work-plan.sh,claim_tiers.py,claim-owner.sh,claim-takeover-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
+cp "$SCRIPT_DIR"/{fix-loop-gate.sh,work-plan.sh,claim_tiers.py,claim-owner.sh,claim-takeover-fns.sh,git-net-fns.sh,issue-fns.sh,issue-deps.sh,issue-config.sh} "$GH_DIR/"
 cat > "$GH_DIR/issues-gh.sh" <<'EOF'
 #!/bin/bash
 verb="$1"; shift
@@ -214,6 +214,22 @@ working_issue 19 P1 "🔒 claim otherhost-4242 $(ms_ago 8000) start=1 wt=/x"
 git -C "$REPO" remote set-url origin "$TMP/no-such-origin.git"
 assert_eq "origin unreachable: respected (no evidence is not proof of none)" "1" "$(run_gate)"
 git -C "$REPO" remote set-url origin "$TMP/origin.git"
+# A stalled origin (#625): the takeover check's ls-remote is bounded by git_net, so
+# the tick ends at AUTOCODER_GIT_TIMEOUT and the claim stands, instead of hanging.
+STALL_BIN="$TMP/stall-bin"; mkdir -p "$STALL_BIN"
+REAL_GIT=$(command -v git)
+cat > "$STALL_BIN/git" <<STUB
+#!/bin/bash
+for a in "\$@"; do [ "\$a" = ls-remote ] && exec sleep 30; done
+exec "$REAL_GIT" "\$@"
+STUB
+chmod +x "$STALL_BIN/git"
+T0=$(date +%s)
+RC=$(PATH="$STALL_BIN:$PATH" AUTOCODER_GIT_TIMEOUT=2 run_gate)
+T1=$(date +%s)
+assert_eq "origin stalls: respected (a timeout is not a definite no)" "1" "$RC"
+[ $((T1 - T0)) -lt 25 ] && ok "origin stalls: the tick is bounded ($((T1 - T0))s)" \
+  || bad "origin stalls: the tick took $((T1 - T0))s (ls-remote not bounded)"
 # ...and a branch on origin is evidence too.
 git -C "$REPO" push -q origin HEAD:refs/heads/feature/issue-19
 assert_eq "feature/issue-19 on origin: respected" "1" "$(run_gate)"
