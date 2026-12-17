@@ -2614,31 +2614,44 @@ def read_item(cfg: Config, issue):
     return (ready_comments(data) if data is not None else None), rc, err
 
 
-def _human_hold(cfg: Config, fn: str, data=None):
+def _human_hold(cfg: Config, fn: str, data=None, env=None):
     """Run one function of human-hold.sh in the repo (so it reads the repo's `.autocoder.json`): (exit, stdout).
     `data`, when given, is the issue object, sent on stdin. The shell helper is the one place the rules live, so the
     planner and the claim, pick and sweep paths cannot drift apart."""
     r = subprocess.run(["bash", "-c", 'source "$1" || exit 99; shift; "$@"', "_", str(HUMAN_HOLD), fn, *(["-"] if data is not None else [])],
-                       capture_output=True, text=True, cwd=str(cfg.repo), input=json.dumps(data) if data is not None else None)
+                       capture_output=True, text=True, cwd=str(cfg.repo), input=json.dumps(data) if data is not None else None,
+                       env={**os.environ, **env} if env else None)
     return r.returncode, r.stdout.strip()
 
 
-def human_hold_policy(cfg: Config):
-    """The hand-off label when an `assignment` block is configured ("" when it names none), else None: no block, no
-    check, and the plan is what it was before #613."""
+def human_hold_policy(cfg: Config, log=None):
+    """(hand-off label, env) when an `assignment` block is configured (the label "" when it names none), else None: no
+    block, no check, and the plan is what it was before #613. `env` carries the swarm's own login, asked of `gh` once
+    per listing (each helper call is a fresh shell, so its own cache would ask once per item). A helper that cannot
+    read the config (exit 2) or cannot be found is no policy, and `log` says so."""
     rc, _ = _human_hold(cfg, "human_hold_configured")
     if rc != 0:
+        if rc != 1 and log:
+            log(f"human-hold policy check failed (exit {rc}): human-held items are not reported this cycle")
         return None
-    return _human_hold(cfg, "human_hold_handoff_label")[1]
+    env = {}
+    if "AUTOCODER_BOT_LOGIN" not in os.environ:
+        try:
+            r = subprocess.run(["gh", "api", "user", "--jq", ".login"], capture_output=True, text=True, timeout=30)
+            if r.returncode == 0 and r.stdout.strip():
+                env["AUTOCODER_BOT_LOGIN"] = r.stdout.strip()
+        except (OSError, subprocess.TimeoutExpired):
+            pass   # the helper asks again itself
+    return _human_hold(cfg, "human_hold_handoff_label", env=env)[1], env
 
 
-def human_holder(cfg: Config, data, log=None):
+def human_holder(cfg: Config, data, env=None, log=None):
     """(holder, signal) when a person holds the issue under the `assignment` policy, else None. An issue or config
     the helper could not read (exit 2) is not held: the READY decides, as it did before the policy, and `log` says so."""
-    rc, out = _human_hold(cfg, "issue_held_by_human", data)
+    rc, out = _human_hold(cfg, "issue_held_by_human", data, env=env)
     if rc == 0 and out:
-        who, _, signal = out.partition(" ")
-        return who, signal or "-"
+        who, _, signal = out.partition(" ")   # a login has no space; a `comment:/…/` signal may
+        return " ".join(who.split()) or "-", " ".join(signal.split()) or "-"
     if rc not in (0, 1) and log:
         log(f"#{data.get('number', '?')}: human-hold check failed (exit {rc}); planned on its READY")
     return None
@@ -2692,7 +2705,8 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     # #460: a reader outside the train (`queue`) marks a launchable item as waiting for the next train while one is live.
     # A cycle plans under its own lease, so it never asks.
     live = mark_next_train and train_live(cfg)
-    handoff = human_hold_policy(cfg)   # once per listing: None when no `assignment` block is configured (#616)
+    policy = human_hold_policy(cfg, log=say)   # once per listing: None when no `assignment` block is configured (#616)
+    handoff, hold_env = policy if policy else (None, None)
 
     def key(it):
         lane = 0 if any(lb in cfg.lane_labels for lb in it["labels"]) else 1
@@ -2707,8 +2721,8 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     for n, it in enumerate(sorted(items, key=key), 1):
         issue = it["number"]
         data, rc, err = read_issue(cfg, issue)
-        held = human_holder(cfg, data, log=say) if data is not None and handoff is not None else None
-        if held:   # a person holds it (#616): not an item, whatever its READY says
+        held = human_holder(cfg, data, env=hold_env, log=say) if data is not None and policy else None
+        if held:   # a person holds it (#616): not an item, whatever its READY says or which train or gate carries it
             rows.append(skip_row(n, issue, it["labels"], it["createdAt"], "human-held", human_held_note(*held, handoff)))
             say(f"#{issue}: human-held: {held[0]} ({held[1]})")
             continue
