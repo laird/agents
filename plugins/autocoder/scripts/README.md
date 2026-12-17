@@ -497,6 +497,59 @@ satisfies a hermetic gate, and changing `path` or `env` re-runs the gate. Off by
 default: projects without `gate.hermetic: true` keep the same behaviour and
 cache keys.
 
+## Branch names: the `branch` block (`branch_policy.py`, #612)
+
+The branch a worker cuts for an issue, and the way every script reads the issue
+number back out of a branch, come from one resolver: `branch_policy.py` (module
+and CLI), wrapped for shell by `branch-policy-fns.sh`. A consumer sets its
+convention in `.autocoder.json`, so a plugin update never overwrites it:
+
+```json
+"branch": {
+  "pattern": "feature/issue-{issue}",
+  "enhancementPattern": "enhancement/issue-{issue}-auto",
+  "accept": ["^(?:feature|fix|enhancement)/issue-(?<issue>[0-9]+)", "^[^/]+/(?<issue>[0-9]+)-"]
+}
+```
+
+- `pattern` is the name for a fix and `enhancementPattern` the name for an
+  enhancement. Placeholders: `{issue}` (required), `{slug}` (the issue title
+  lowercased, each run of characters other than `a-z0-9` turned into one `-`,
+  cut to 40 characters) and `{kind}` (`bug` or `enhancement`). A pattern with
+  `{slug}` needs the title, and a branch is refused when the title has no
+  letters or digits.
+- `accept` lists the regexes that recover an issue from an existing branch. Each
+  needs a named group `issue`, written `(?<issue>…)` or `(?P<issue>…)`; the
+  first match wins, after a `refs/heads/` or `origin/` prefix is removed.
+  Setting `accept` replaces the default list.
+- The writer's own patterns are always accepted. Each is compiled to an anchored
+  regex and tried before `accept`, so a consumer cannot configure a name its own
+  readers reject.
+- Defaults (no `branch` block, or a key left out): `feature/issue-{issue}`,
+  `enhancement/issue-{issue}-auto`, and an `accept` list of
+  `^(?:feature|fix|enhancement)/issue-(?P<issue>[0-9]+)(?:-auto)?$` and
+  `^[^/]+/(?P<issue>[0-9]+)-`. These are the names the plugin has always used.
+
+**An invalid block is refused, never replaced by the defaults.** A pattern with
+no `{issue}`, an unknown placeholder, an unbalanced brace, an `accept` entry that
+does not compile or has no `issue` group, an unknown key, or a `.autocoder.json`
+that does not parse: every call exits 2 and names the key on stderr, e.g.
+`branch_policy: branch.accept[1]: no named group "issue"`. A caller treats exit
+2 as a configuration error and stops.
+
+The config file is `AUTOCODER_CONFIG` when set (tests use this), else the
+checkout's own `.autocoder.json`, else the main worktree's.
+
+| Shell (`source branch-policy-fns.sh`) | CLI (`branch_policy.py …`) | Python (`import branch_policy as bp`) | Result |
+|---|---|---|---|
+| `issue_branch_name <n> [fix\|enhance] [title]` | `name <n> [kind] [title]` | `bp.load().name(n, kind, title)` | the branch to cut |
+| `issue_from_branch <branch>` | `issue-of <branch>` | `.issue_of(branch)` | the issue, or exit 1 / `None` |
+| `issue_branch_glob [fix\|enhance]` | `glob [kind]` | `.glob(kind)` | the pattern with each placeholder as `*` |
+| `branch_policy_check` | `check` | `bp.load()` | exit 0 valid, 2 invalid (`bp.PolicyError.key`) |
+
+Use the glob to list candidate refs (`git for-each-ref`, `git ls-remote`), then
+pass each name through `issue_from_branch`. Tests: `tests/test_branch_policy.sh`.
+
 ## Merge history: per-attempt logs and `merge-events.jsonl` (#184)
 
 Every merge attempt keeps its own log. `merge-launch.sh` archives the previous attempt's
