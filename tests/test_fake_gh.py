@@ -53,7 +53,7 @@ def test_create_and_get_have_githubs_shape(gh):
     assert json.loads(gh('issue_create --title "Add a greeting" --body "Print hello." --label P2 --label bug').stdout) \
         == {"number": 1}
     assert get(gh, 1) == {"number": 1, "title": "Add a greeting", "body": "Print hello.", "state": "OPEN",
-                          "labels": [{"name": "P2"}, {"name": "bug"}], "comments": []}
+                          "labels": [{"name": "P2"}, {"name": "bug"}], "comments": [], "assignees": []}
     # The store file is the document issue_get prints, so trace-build.py --comments-dir reads it as is.
     assert json.loads((gh.store / "1.json").read_text())["comments"] == []
 
