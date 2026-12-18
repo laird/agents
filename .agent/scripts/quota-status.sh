@@ -72,7 +72,7 @@ probe_rows() {
         if quota_agent_usable "$agent" >/dev/null 2>&1; then logged=true; else logged=false; fi
         if [ "$agent" = grok ] && [ "$logged" = false ]; then
           # The probe's own words say why: a spent balance is quota, not a login.
-          rc=0; out=$(timeout 15 grok auth status 2>&1) || rc=$?
+          rc=0; out=$(timeout 15 grok auth status </dev/null 2>&1) || rc=$?
           case "$out" in
             *"402"*|*"balance exhausted"*|*"purchase more credits"*) note="balance exhausted" ;;
           esac

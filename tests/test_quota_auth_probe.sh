@@ -134,6 +134,51 @@ for msg in 'Error: Unknown auth command "status".' 'error: unknown subcommand: s
 done
 PROBE_MSG='Error: not logged in' not_usable "no fallback on: not logged in" grok
 
+# ── run from a terminal (#630) ───────────────────────────────────────────────
+# timeout(1) puts the probe in a background process group, where a CLI that
+# touches the terminal is stopped: GNU timeout then reports 124 and uutils'
+# hangs. The stub reads stdin, so on a real pty it answers only when the probe
+# gives it something other than the terminal.
+cat > "$T/bin/claude" <<'STUB'
+#!/bin/bash
+read -r _
+echo '{"loggedIn": true}'
+STUB
+chmod +x "$T/bin/claude"
+cat > "$T/on-pty.py" <<'PY'
+"""on-pty.py <seconds> <cmd...>: run cmd with a pty as its controlling terminal.
+Exits with cmd's status, or 99 after killing its whole session at the limit."""
+import os, pty, select, signal, subprocess, sys, time
+limit, cmd = float(sys.argv[1]), sys.argv[2:]
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(cmd[0], cmd)
+deadline = time.monotonic() + limit
+while time.monotonic() < deadline:
+    if select.select([fd], [], [], 0.1)[0]:
+        try:
+            os.read(fd, 4096)
+        except OSError:
+            pass  # the child closed its side; waitpid below reaps it
+    done, status = os.waitpid(pid, os.WNOHANG)
+    if done:
+        sys.exit(os.waitstatus_to_exitcode(status))
+subprocess.run(["pkill", "-KILL", "-s", str(pid)])
+os.waitpid(pid, 0)
+sys.exit(99)
+PY
+on_pty() {  # on_pty <name> <PATH for the probe>
+  local rc=0
+  python3 "$T/on-pty.py" 25 /bin/bash -c 'source "$1"; PATH="$2"; quota_default_auth_probe claude' _ "$LIB" "$2" || rc=$?
+  if [ "$rc" -eq 0 ]; then ok "$1"; else bad "$1 — rc=$rc (99 = hung)"; fi
+}
+on_pty "terminal: the probe under timeout(1) does not touch the tty" "$PATH"
+# A host without timeout(1) (stock macOS): only the tools the probe needs.
+mkdir -p "$T/notimeout"
+cp "$T/bin/claude" "$T/notimeout/claude"
+for tool in bash grep; do ln -s "$(command -v "$tool")" "$T/notimeout/$tool"; done
+on_pty "terminal: the probe without timeout(1) does not wait on the tty" "$T/notimeout"
+
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

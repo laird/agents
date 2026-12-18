@@ -488,10 +488,12 @@ quota_default_auth_probe() {
       ;;
     *) cmd=("$agent" auth status) ;;
   esac
+  # Keep the probe off the terminal (#630): timeout(1) runs it in a background
+  # process group, where touching the tty stops it (and uutils' timeout with it).
   if command -v timeout >/dev/null 2>&1; then
-    out=$(timeout 15 "${cmd[@]}" 2>&1) || rc=$?
+    out=$(timeout 15 "${cmd[@]}" </dev/null 2>&1) || rc=$?
   else
-    out=$("${cmd[@]}" 2>&1) || rc=$?
+    out=$("${cmd[@]}" </dev/null 2>&1) || rc=$?
   fi
   if [ "$rc" -eq 0 ]; then
     printf '%s' "$out" | grep -qiE 'not logged in|logged out|login required|"loggedIn"[[:space:]]*:[[:space:]]*false' \

@@ -86,6 +86,14 @@ J=$(run AUTOCODER_AGENT_PREFERENCE=codex,claude)
 check "agentPreference decides best" "$(field "$J" .best)" codex
 J=$(run AUTOCODER_QUOTA_AUTH_CLAUDE='exit 1' AUTOCODER_QUOTA_AUTH_CODEX='exit 1')
 check "nothing usable: best is null" "$(field "$J" .best)" null
+# #630: the probe loop reads the provider list on stdin, so a grok that reads
+# stdin must be given none, or it swallows every provider after it.
+cp "$BIN/grok" "$TMP/grok.orig"
+printf '#!/bin/sh\ncat >/dev/null\necho "Error: usage balance exhausted"\nexit 1\n' > "$BIN/grok"
+J=$(run AUTOCODER_AGENT_PREFERENCE=grok,codex)
+check "a grok that reads stdin does not swallow the next provider" "$(field "$J" '[.providers[]|select(.agent=="codex")|.logged_in|tostring]|join(",")')" true
+check "and its balance note is still read" "$(field "$J" '.providers[]|select(.agent=="grok")|.note')" "balance exhausted"
+cp "$TMP/grok.orig" "$BIN/grok"
 J=$(env -i HOME="$TMP/home" PATH="$BIN:/usr/bin:/bin" QUOTA_NOW_EPOCH="$NOW" CODEX_HOME="$CODEX" AUTOCODER_QUOTA_STATE_DIR="$QDIR" QUOTA_FAILOVER_STATE_DIR="$FDIR" \
   bash "$SCRIPTS/quota-status.sh" --json --no-probe --repo "$REPO")
 check "--no-probe leaves logged_in null" "$(field "$J" '.providers[]|select(.agent=="codex")|.logged_in')" null
