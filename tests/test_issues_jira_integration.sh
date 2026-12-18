@@ -141,6 +141,29 @@ eq "issue_unmet_dependencies names the native blocker" "#2" "$UNMET"
 UNMET=$(cd "$TMP" && _ifns_BACKEND_BIN="$BACKEND" bash -c 'source "$1"; issue_unmet_dependencies 1' _ "$REPO_ROOT/plugins/autocoder/scripts/issue-deps.sh"; echo "rc=$?")
 eq "closing the blocker frees the issue" "rc=0" "$UNMET"
 
+# ── assignee and human holds (#619) ─────────────────────────────────────────
+# get reports the assignee as {login}; whoami names the backend's own user the
+# same way. human-hold.sh counts any other assignee as a person holding the
+# issue, and the worker's own assignment as its claim.
+eq "whoami names the backend's own Jira user" "fake" "$("$BACKEND" whoami)"
+eq "an unassigned issue reports assignee null" "None" "$("$BACKEND" get 2 | field '["assignee"]')"
+"$BACKEND" update 2 --assignee alice >/dev/null
+eq "get reports the assignee's login" "alice" "$("$BACKEND" get 2 | field '["assignee"]["login"]')"
+"$BACKEND" comment 2 --body "on it" >/dev/null
+eq "get reports a comment's author" "fake" "$("$BACKEND" get 2 | field '["comments"][-1]["author"]["login"]')"
+printf '{"assignment": {"onHumanHold": "skip"}}\n' > "$TMP/autocoder.json"
+hh() {   # hh <number>: human_hold_issue through the Jira backend, bot login from whoami
+  ( cd "$TMP" && unset AUTOCODER_BOT_LOGIN
+    _ifns_BACKEND_BIN="$BACKEND" AUTOCODER_CONFIG="$TMP/autocoder.json" bash -c '
+      issue_get() { "$_ifns_BACKEND_BIN" get "$@"; }
+      source "$1"; human_hold_issue "$2"; echo "rc=$?"' _ "$REPO_ROOT/plugins/autocoder/scripts/human-hold.sh" "$1" )
+}
+eq "a Jira issue assigned to another user reads as human-held" \
+  "human-held #2: alice (assignee)
+rc=0" "$(hh 2 2>/dev/null)"
+"$BACKEND" update 2 --assignee fake >/dev/null
+eq "a Jira issue assigned to the worker's own user is not a human hold" "rc=1" "$(hh 2 2>/dev/null)"
+
 # ── not-found is a clean negative (exit 1), not a backend error (exit 3) ─────
 "$BACKEND" get 999 >/dev/null 2>&1; eq "get on a missing issue exits 1" "1" "$?"
 

@@ -230,11 +230,65 @@ Measured on one project: the typed `/clear` + `/fix <N>` dispatch left five work
 10 to 60 minutes each in a day once their issue was done. Tests:
 `tests/test_dispatch_issue.sh`, `tests/test_claim_issue.sh`.
 
+### Human holds: the `assignment` block (#613)
+
+A person can be half-way through an issue that the labels alone call free. The
+`assignment` block of `.autocoder.json` says what counts as a person holding an
+issue, and what the swarm does then. `human-hold.sh` is the one place that reads
+it; the gate's pick (`fix-loop-gate.sh`), `claim-issue.sh` and the stale-claim
+sweep (`sweep-abandoned-claims.sh`) call it. **With no `assignment` block, the
+claim and pick paths read nothing and treat no issue as held.**
+
+```json
+"assignment": {
+  "humanHolds": ["assignee", "working-label-without-claim-comment", "open-pr-by-human"],
+  "humanAssigneeAllowlist": [],
+  "botLogins": ["my-swarm-bot"],
+  "onHumanHold": "skip",
+  "handoffLabel": "swarm",
+  "sweepReleasesHumanClaims": false
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `humanHolds` | `["assignee", "working-label-without-claim-comment", "open-pr-by-human"]` | The signals checked, in order; the first that matches is reported. `assignee`: a non-bot assignee. `working-label-without-claim-comment`: a `working` label that no `🔒 claim` marker, `[autocoder-claim]` comment or work-started comment backs. `open-pr-by-human`: an open PR or linked branch by a non-bot author, when the issue JSON carries one. `comment:/<regex>/<flags>`: a non-bot comment matching the regex (flags `i`, `m`, `s`), e.g. `comment:/^(taking\|on it)/i`. An unknown signal or a bad regex warns and is skipped. |
+| `humanAssigneeAllowlist` | `[]` | When non-empty, only an assignee on this list counts as a person. Empty: every non-bot assignee counts. |
+| `botLogins` | `[]` | Logins that are never a person. Always added: the swarm's own login (`AUTOCODER_BOT_LOGIN`; unset, the backend is asked once: `issues-jira.sh whoami` on Jira, `gh api user` otherwise) and any login ending in `[bot]`. Logins compare case-insensitively. |
+| `onHumanHold` | `skip` | What the claim and pick paths do with a held issue (below). An unknown value warns and reads as `skip`. |
+| `handoffLabel` | none | A label a person adds to give the issue to the swarm. On the issue, it overrides every signal: nothing is held. |
+| `sweepReleasesHumanClaims` | `false` | The sweep always keeps a `working` label with no claim record as a person's hold, block or no block (#617). `true` releases it instead, with a comment naming this setting. |
+
+**`onHumanHold`:**
+
+- `skip` (default): leave the issue alone. The gate picks the next one; `/fix <N>` on a held issue stops before any write, printing `human-held #<N>: <holder> (<signal>)`.
+- `ask`: leave it, and the first time post one comment asking the holder to add `handoffLabel` or unassign themselves. The comment carries `<!-- autocoder-human-hold-ask -->`, so it is never posted twice.
+- `claim-if-stale <n>[smhdw]` (e.g. `claim-if-stale 7d`): claim it when the holder's latest dated touch (a comment, an assignment or other event of theirs, a PR or branch) is older than the limit, posting one comment per idle spell saying so. Newer than the limit, or no dated touch at all: leave it.
+
+**Handing an issue to the swarm.** A person who holds an issue gives it to the
+swarm by adding `handoffLabel` (when one is set) or by dropping the hold:
+unassign themselves, or remove a hand-added `working` label. The next gate tick
+can then claim it.
+
+**Per backend.** GitHub and the file backend report `assignees`; Jira reports
+the single `assignee` (#619). Linked PRs are not in any backend's `get`, so
+`open-pr-by-human` matches only when a caller adds them. On **Jira** the claim is
+the `working` label, not the assignee: `claim` adds `working`, and `update
+--assignee` is the only verb that sets an assignee. An issue assigned to a Jira
+user other than the backend's own user (and not in `botLogins`) is a person's
+hold; one assigned to the backend's own user is the swarm's. `get` names a Jira
+user by `name` (Server/DC), else `accountId` (Cloud), and `whoami` names the
+backend's own user the same way, so put Jira logins in `botLogins` in that form.
+Tests: `tests/test_human_hold.sh`, `tests/test_human_hold_policy.sh`,
+`tests/test_claim_human_hold.sh`, `tests/test_issues_jira_integration.sh`.
+
 ## C. Walkthrough: adding Jira
 
 1. **Decide the mapping.** Map Jira concepts onto the contract:
    - Jira issue status (Open / In Progress / Done) ↔ open / working / closed.
-   - Jira assignee ↔ used as the claim mechanism (set on claim, clear on release).
+   - Jira `working` label ↔ the claim (added on claim, removed on release).
+     The assignee is not the claim: an assignee other than the backend's own
+     user is a person's hold (see "Human holds" above, #619).
    - Jira labels ↔ labels (one-to-one).
    - Jira issue key (e.g., `PROJ-42`) ↔ issue number. The contract uses
      integer numbers today; for Jira either strip the project prefix or

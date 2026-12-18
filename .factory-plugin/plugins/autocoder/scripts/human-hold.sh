@@ -40,15 +40,18 @@
 #                                         matches (Python re.search; flags i, m, s).
 #                                         The latest match is reported.
 # Bot logins, never a person: botLogins, AUTOCODER_BOT_LOGIN (the swarm's own
-# login; when it is unset, `gh api user` is asked once), and any login ending
-# in `[bot]`. Logins compare case-insensitively.
+# login; when it is unset, the backend is asked once: `issues-jira.sh whoami`
+# on Jira, else `gh api user`), and any login ending in `[bot]`. Logins compare
+# case-insensitively. On Jira the worker's own assignment is therefore its
+# claim, and any other assignee is a person holding the issue (#619).
 # The handoffLabel on the issue overrides every signal: the person gave it to
 # the swarm. An unknown signal or a bad regex warns on stderr and is skipped.
 #
 # Issue JSON: the shape issue_get prints (labels as {name} objects or strings,
 # comments with author {login} or a string). Assignees and linked PRs are read
 # when present; issue_get returns assignees on GitHub and the file backend (#616)
-# but no linked PRs, so a caller that wants that signal adds the field.
+# and a singular `assignee` on Jira (#619), but no linked PRs, so a caller that
+# wants that signal adds the field.
 #
 # Config file: AUTOCODER_CONFIG when set, else the main worktree's
 # .autocoder.json, else ./.autocoder.json.
@@ -371,13 +374,17 @@ _hh_config_path() {
 }
 
 # The swarm's own login into _HH_SELF: AUTOCODER_BOT_LOGIN when set (even
-# empty), else `gh api user`, asked once per shell. Not run in a subshell, so
+# empty), else the backend's own user (Jira: `issues-jira.sh whoami`, #619;
+# otherwise `gh api user`), asked once per shell. Not run in a subshell, so
 # the cache survives between calls.
 _hh_self_login() {
   if [ -n "${AUTOCODER_BOT_LOGIN+x}" ]; then _HH_SELF="$AUTOCODER_BOT_LOGIN"; return; fi
   # Only a non-empty answer is cached: a failed lookup is asked again next call.
   if [ -z "${_HH_SELF_CACHED:-}" ]; then
-    _HH_SELF_CACHED=$(command -v gh >/dev/null 2>&1 && gh api user --jq .login 2>/dev/null || true)
+    case "${_ifns_BACKEND_BIN:-}" in
+      *issues-jira.sh) _HH_SELF_CACHED=$("$_ifns_BACKEND_BIN" whoami 2>/dev/null || true) ;;
+      *) _HH_SELF_CACHED=$(command -v gh >/dev/null 2>&1 && gh api user --jq .login 2>/dev/null || true) ;;
+    esac
   fi
   _HH_SELF="$_HH_SELF_CACHED"
 }

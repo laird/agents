@@ -110,6 +110,7 @@ create --title "..." --body "..." [--label L ...]
 claim <number>
 release <number>
 any-claimable
+whoami
 ```
 
 State mapping: `open` = not-Done and not carrying a blocking label (claimable);
@@ -117,3 +118,20 @@ State mapping: `open` = not-Done and not carrying a blocking label (claimable);
 (`needs-design`, `needs-approval`, …); `closed` = statusCategory Done. The
 claimable query explicitly includes label-less issues (`labels is EMPTY OR
 labels not in (...)`) so unlabeled work is never silently dropped.
+
+## Assignees and human holds
+
+The claim is the `working` label; the assignee is not part of it. `get`
+reports the issue's `assignee` as `{"login": ...}` (or `null`), and each
+comment's `author` the same way. A login is the Jira user's `name` on
+Server/DC, else its `accountId` on Cloud. `whoami` prints the backend's own
+user (the one `JIRA_EMAIL`/`JIRA_API_TOKEN` or `JIRA_AUTH_HEADER` signs in as)
+in that form.
+
+With an `assignment` block in `.autocoder.json`, an issue assigned to a Jira
+user other than the backend's own user (and not listed in `botLogins`) reads
+as held by that person, and the swarm leaves it alone under `onHumanHold`. An
+issue assigned to the backend's own user is the swarm's. To give an issue to
+the swarm, unassign it or add the `handoffLabel`. List other bot accounts in
+`botLogins` by `name` (Server/DC) or `accountId` (Cloud). The block's keys:
+[`docs/issue-backends.md`](issue-backends.md#human-holds).

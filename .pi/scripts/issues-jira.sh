@@ -13,6 +13,7 @@
 #   <backend> release <number>
 #   <backend> any-claimable
 #   <backend> link <number> --blocked-by <number>   (a "Blocks" issue link, #343)
+#   <backend> whoami          (Jira only: the backend's own user, as get names users, #619)
 #
 # Exit codes:
 #   0 — success / work exists
@@ -24,6 +25,10 @@
 # shape (number, title, body, state OPEN|CLOSED, labels[{name}], comments[]),
 # plus blockedBy[]: the numbers of same-project issues linked to this one as
 # "is blocked by" (link type "Blocks"), which issue-deps.sh gates on (#343).
+# get also gives `assignee` ({login}, or null) and each comment's author
+# ({login}), which human-hold.sh reads (#619). A Jira user's login is its
+# `name` (Server/DC), else its `accountId` (Cloud); `whoami` prints the
+# backend's own user the same way, so the two compare equal.
 #
 # Identifier mapping:
 #   Jira issues are keyed PROJ-123. The 9-verb contract, and the swarm manifest
@@ -355,7 +360,7 @@ cmd_get() {
   local key
   key=$(_jira_key "$1")
   # 404 on a get is "not found" → exit 1, distinct from a real backend error.
-  if ! _jira_request GET "/rest/api/2/issue/${key}?fields=summary,description,labels,status,comment,issuelinks"; then
+  if ! _jira_request GET "/rest/api/2/issue/${key}?fields=summary,description,labels,status,comment,issuelinks,assignee"; then
     echo "issues-jira.sh: request to Jira failed (network/curl error)" >&2
     exit 3
   fi
@@ -394,18 +399,48 @@ try:
     num = int(num)
 except ValueError:
     pass
+def user(u):
+    # A Jira user as {login}: name (Server/DC), else accountId (Cloud). Same rule as whoami.
+    if not isinstance(u, dict):
+        return None
+    login = u.get("name") or u.get("accountId") or ""
+    return {"login": login} if login else None
 cat = (((f.get("status") or {}).get("statusCategory") or {}).get("key") or "").lower()
 comments = ((f.get("comment") or {}).get("comments")) or []
+def comment(c):
+    out = {"body": c.get("body") or ""}
+    who = user(c.get("author"))
+    if who:
+        out["author"] = who
+    if c.get("created"):
+        out["createdAt"] = c["created"]
+    return out
 print(json.dumps({
     "number": num,
     "title": f.get("summary") or "",
     "body": f.get("description") or "",
     "labels": [{"name": l} for l in (f.get("labels") or [])],
     "state": "CLOSED" if cat == "done" else "OPEN",
-    "comments": [{"body": c.get("body") or ""} for c in comments],
+    "assignee": user(f.get("assignee")),
+    "comments": [comment(c) for c in comments],
     "blockedBy": blocked_by(f, os.environ.get("PROJ", "")),
 }))
 PY
+}
+
+# ── whoami (#619) ────────────────────────────────────────────────────────────
+# The backend's own Jira user, named as get names an assignee: name, else
+# accountId. human-hold.sh counts it as a bot, so the worker's own assignment
+# is its claim and never a human hold.
+cmd_whoami() {
+  _jira_request_ok GET "/rest/api/2/myself"
+  printf '%s' "$_JIRA_BODY" | python3 -c '
+import json, sys
+u = json.load(sys.stdin)
+login = u.get("name") or u.get("accountId") or ""
+if not login:
+    raise SystemExit(1)
+print(login)' 2>/dev/null || { echo "issues-jira.sh: /myself named no user" >&2; exit 3; }
 }
 
 # ── link (#343) ──────────────────────────────────────────────────────────────
@@ -690,7 +725,7 @@ PY
 verb="${1:-}"
 case "$verb" in
   "")            echo "Usage: issues-jira.sh <verb> [args...]" >&2; exit 2 ;;
-  list|get|update|comment|close|create|claim|release|handoff|park|escalate|requeue|link|any-claimable) ;;
+  list|get|update|comment|close|create|claim|release|handoff|park|escalate|requeue|link|whoami|any-claimable) ;;
   *)             echo "Unknown verb: $verb" >&2; exit 2 ;;
 esac
 
@@ -710,5 +745,6 @@ case "$verb" in
   escalate)      shift; cmd_escalate "$@" ;;
   requeue)       shift; cmd_requeue "$@" ;;
   link)          shift; cmd_link "$@" ;;
+  whoami)        cmd_whoami ;;
   any-claimable) cmd_any_claimable ;;
 esac

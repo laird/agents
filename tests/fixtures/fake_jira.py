@@ -16,7 +16,9 @@ Not a general Jira emulator — it covers:
   POST /rest/api/2/issue/{key}/comment
   GET  /rest/api/2/issue/{key}/transitions
   POST /rest/api/2/issue/{key}/transitions   {transition:{id}}
-  PUT  /rest/api/2/issue/{key}/assignee
+  PUT  /rest/api/2/issue/{key}/assignee   {accountId|name}; null unassigns.
+                                         GET shows it as fields.assignee, Cloud
+                                         style ({accountId, displayName}).
   POST /rest/api/2/issueLink             {type:{name},inwardIssue:{key},outwardIssue:{key}}
                                          (outwardIssue <outward> inwardIssue, e.g.
                                          "ENG-2 blocks ENG-1"; GET shows it on the
@@ -35,11 +37,12 @@ PROJECT = "ENG"
 ISSUES = {}   # number -> dict(summary, description, labels[list], cat, comments[list])
 NEXT = [1]
 LINKS = []    # (type name, inward number, outward number) as POSTed
+ME = {"accountId": "fake", "emailAddress": "fake@local", "displayName": "Fake Bot"}
 
 def seed(summary, labels, cat):
     n = NEXT[0]; NEXT[0] += 1
     ISSUES[n] = {"summary": summary, "description": f"seed {summary}",
-                 "labels": list(labels), "cat": cat, "comments": []}
+                 "labels": list(labels), "cat": cat, "comments": [], "assignee": None}
     return n
 
 # A representative starting set — note the label-less one and the blocked one.
@@ -71,7 +74,9 @@ def to_view(n):
             "description": it["description"],
             "labels": it["labels"],
             "status": status_obj(it["cat"]),
-            "comment": {"comments": [{"body": b} for b in it["comments"]]},
+            "comment": {"comments": [{"body": b, "author": dict(ME)} for b in it["comments"]]},
+            "assignee": ({"accountId": it["assignee"], "displayName": it["assignee"]}
+                         if it.get("assignee") else None),
             "issuelinks": links_of(n),
         },
     }
@@ -147,7 +152,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?", 1)[0]
         if path == "/rest/api/2/myself":
-            return self._send(200, {"accountId": "fake", "emailAddress": "fake@local"})
+            return self._send(200, dict(ME))
         m = re.match(r'/rest/api/2/issue/([^/]+)/transitions$', path)
         if m:
             return self._send(200, {"transitions": [
@@ -246,6 +251,10 @@ class H(BaseHTTPRequestHandler):
         body = self._body()
         m = re.match(r'/rest/api/2/issue/([^/]+)/assignee$', path)
         if m:
+            n = self._key_num(m.group(1))
+            if n not in ISSUES:
+                return self._send(404, {"errorMessages": ["no issue"]})
+            ISSUES[n]["assignee"] = body.get("accountId") or body.get("name") or None
             return self._send(204)
         m = re.match(r'/rest/api/2/issue/([^/]+)$', path)
         if m:

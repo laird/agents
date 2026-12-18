@@ -86,8 +86,11 @@ numeric suffix as `number`; **labels ↔ Jira labels**; state via `statusCategor
 so **unlabeled issues are not silently dropped** (the Jira analogue of #57).
 Non-secret `baseUrl`/`project` live in the `jira` object of `.autocoder.json`;
 credentials are env-only (`JIRA_EMAIL` + `JIRA_API_TOKEN`, or `JIRA_AUTH_HEADER`
-for a Server/DC PAT). Backend: `issues-jira.sh`. Full guide:
-[`docs/jira-setup.md`](jira-setup.md).
+for a Server/DC PAT). The claim is the `working` label, as on the other
+backends; `get` also reports the `assignee`, and `whoami` names the backend's
+own Jira user. An issue assigned to anyone else is a person's hold under the
+`assignment` block (see [Human holds](#human-holds), #619). Backend:
+`issues-jira.sh`. Full guide: [`docs/jira-setup.md`](jira-setup.md).
 
 ### Azure DevOps (`ado`)
 
@@ -115,6 +118,37 @@ written to the repo:**
 
 If a token is ever exposed (pasted into chat, committed by accident), revoke and
 rotate it at the provider.
+
+## Human holds
+
+A claim is the swarm's lock. A person working an issue by hand holds it another
+way: they are assigned to it, they added `working` themselves, or they opened a
+PR. The optional `assignment` block of `.autocoder.json` tells the swarm to see
+those holds and leave the issue alone:
+
+```json
+"assignment": {
+  "humanHolds": ["assignee", "working-label-without-claim-comment", "open-pr-by-human"],
+  "botLogins": ["my-swarm-bot"],
+  "onHumanHold": "skip",
+  "handoffLabel": "swarm"
+}
+```
+
+With the block, the gate skips a held issue and `/fix <N>` refuses it.
+`onHumanHold` is `skip` (the default), `ask` (also comment once asking the
+holder to hand it over) or `claim-if-stale <n>[smhdw]` (claim it once the
+holder has been idle that long). A person hands an issue to the swarm by adding
+`handoffLabel` or by unassigning themselves. Without the block, no issue is
+read as held, but the stale-claim sweep still keeps a `working` label that no
+worker's claim comment backs (`sweepReleasesHumanClaims: true` releases it).
+
+Who counts as a person: any assignee, PR author or commenter except the logins
+in `botLogins`, the swarm's own login (`AUTOCODER_BOT_LOGIN`, else the
+backend's own user: `gh api user`, or `issues-jira.sh whoami` on Jira) and
+`[bot]` accounts. On Jira, then, the worker's own assignment is the swarm's and
+any other assignee is a person's hold. Every key, its default and each policy:
+[`plugins/autocoder/scripts/README.md`](../plugins/autocoder/scripts/README.md#human-holds-the-assignment-block-613).
 
 ## Restricting the swarm to approved issues
 
