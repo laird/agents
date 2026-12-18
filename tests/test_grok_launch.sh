@@ -12,6 +12,8 @@ bad() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
+# Every launcher run, --help included, installs the statusline into the Claude config.
+export CLAUDE_CONFIG_DIR="$TMP/home/.claude"
 BASH_BIN=$(command -v bash)
 printf '#!/bin/bash\nexit 0\n' > "$TMP/bin/tmux"
 chmod +x "$TMP/bin/tmux"
@@ -73,7 +75,7 @@ done
 # The launcher runs below expect no grok. PATH is the stub dir plus links to only the
 # tools the launchers call, because a system directory may hold a real grok (#634).
 # They run in a private repo with a private HOME: a launcher that gets past the check
-# creates worktrees beside the repo it runs in, and every launch writes ~/.claude.
+# creates worktrees beside the repo it runs in.
 mkdir -p "$TMP/tools" "$TMP/home"
 for tool in bash basename cat chmod cp cut dirname git grep jq mkdir mktemp python3 rm sed sha1sum shasum tail tr; do
   src=$(PATH="/usr/bin:/bin:$PATH" command -v "$tool") && ln -s "$src" "$TMP/tools/$tool"
