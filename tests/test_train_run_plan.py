@@ -217,7 +217,8 @@ def test_the_tail_gate_skips_a_member_whose_owner_posted_a_newer_ready_and_the_n
     assert len(fx.gates()) == 3                                   # the train, m0 alone, m1 alone: no tail gate
     assert fx.on_master(0) and fx.on_master(1) and not fx.on_master(2)
     assert any(f"#{issues[2]} feature/m2: superseded by a newer READY" in ln for ln in logs)
-    assert fx.state_of(issues[2]) == "OPEN" and "reproduces" not in fx.comments(issues[2])
+    assert fx.state_of(issues[2]) == "OPEN"
+    assert fx.comments(issues[2]).splitlines()[-1] == "READY on `feature/m2`"   # the owner's READY is the last word
     assert all(d[0] != str(issues[2]) for d in fx.dropped())
     code, _ = fx.run()
     assert code == 0 and fx.on_master(2) and len(fx.gates()) == 4
