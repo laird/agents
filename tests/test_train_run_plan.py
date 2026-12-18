@@ -141,6 +141,88 @@ def test_refresh_members_drops_held_and_withdrawn_members_and_puts_a_new_first_r
     assert members[0]["status"] == "held" and members[1]["status"] == "withdrawn"
 
 
+def _rebank(fx, n, files, ready=True):
+    """The owner of feature/m<n> pushes a fix (writes `files`, a None value deletes the path) and, with `ready`,
+    posts a newer READY; returns the new tip."""
+    name = f"feature/m{n}"
+    sh("git", "checkout", "-q", name, cwd=fx.work)
+    sh("git", "reset", "-q", "--hard", f"origin/{name}", cwd=fx.work)
+    for path, text in files.items():
+        if text is None:
+            sh("git", "rm", "-q", path, cwd=fx.work)
+        else:
+            (fx.work / path).parent.mkdir(parents=True, exist_ok=True)
+            (fx.work / path).write_text(text)
+            sh("git", "add", path, cwd=fx.work)
+    sh("git", "commit", "-q", "-m", f"fix {n}", cwd=fx.work)
+    sh("git", "push", "-q", "origin", name, cwd=fx.work)
+    tip = sh("git", "rev-parse", "HEAD", cwd=fx.work).stdout.strip()
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    return tip
+
+
+def _ready(fx, issue, n):
+    sh(sys.executable, str(ISSUES_FILE), "comment", str(issue), "--body", f"READY on `feature/m{n}`", cwd=fx.work)
+
+
+OLD_READY = "2000-01-01T00:00:00Z"   # the file backend stamps comments to the minute: the plan's READY is made older
+
+
+def test_a_re_planned_gate_leaves_out_a_member_superseded_by_a_newer_ready_at_another_tip(fx):
+    # #628: before a re-planned gate, each member's newest READY is read again. m0's owner pushed a fix and posted
+    # READY: superseded, left out, no launched marker. m1 was pushed to with no new READY, and m2 was re-banked at
+    # the train's own tip: both are gated as planned. Without `superseded` (the first set) nothing is re-read.
+    issues = fx.members(3)
+    old = tips(fx, 3)
+    members = [{"issue": str(i), "branch": f"feature/m{k}", "tip": old[k], "status": "planned", "readyAt": OLD_READY}
+               for k, i in enumerate(issues)]
+    cfg = fx.rc().cfg                                             # m1's plan took the READY it still has
+    members[1]["readyAt"] = T.ledger_ts(T.pick_ready(cfg, T.read_item(cfg, issues[1])[0], issues[1])["createdAt"])
+    logs = []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    cyc.record = {"members": members}
+    new = _rebank(fx, 0, {"files/m0.txt": "fixed\n"})
+    _ready(fx, issues[0], 0)
+    _rebank(fx, 1, {"files/m1.txt": "wip\n"}, ready=False)
+    _ready(fx, issues[2], 2)
+    assert [m["issue"] for m in cyc.refresh_members(list(members))] == [str(i) for i in issues]
+    kept = cyc.refresh_members(list(members), superseded=True)
+    assert [m["issue"] for m in kept] == [str(issues[1]), str(issues[2])]
+    assert members[0]["status"] == "superseded" and R.Cycle.still_in(members) == members[1:]
+    assert any(f"#{issues[0]} feature/m0: superseded by a newer READY" in ln and new[:10] in ln and old[0][:10] in ln for ln in logs)
+    assert str(issues[0]) not in _launched_issues(fx) and all(d[0] != str(issues[0]) for d in fx.dropped())
+
+
+def test_the_tail_gate_skips_a_member_whose_owner_posted_a_newer_ready_and_the_next_plan_lands_it(fx, monkeypatch):
+    # #628: m2's defect fails a contract test that prints the registry (m0 and m1), so m0 and m1 are suspects; each
+    # is green alone and lands. Meanwhile m2's owner fixed it and posted a newer READY: the tail gate ("the
+    # member(s) nobody named") does not re-gate the known-red train tip, and the next cycle lands the new one.
+    issues = [fx.member(0), fx.member(1), fx.member(2, bad=True)]
+    (fx.state / "combo").write_text("files/m2.txt bad/m2.txt\n")
+    (fx.state / "registry").write_text("files/m0.txt files/m1.txt\n")
+    real_queue, real_gate = T.plan_queue, R.Cycle.run_gate
+    monkeypatch.setattr(T, "plan_queue", lambda *a, **kw: [{**r, "readyAt": OLD_READY} for r in real_queue(*a, **kw)])
+
+    def gate_then_rebank(self, *a, **kw):
+        out = real_gate(self, *a, **kw)
+        if self.gates == 2:   # after m0's gate alone: m2's owner fixes the defect and re-banks
+            _rebank(fx, 2, {"bad/m2.txt": None})
+            _ready(fx, issues[2], 2)
+        return out
+
+    monkeypatch.setattr(R.Cycle, "run_gate", gate_then_rebank)
+    logs = []
+    code, _ = R.Cycle(fx.rc(), log=logs.append).run()
+    assert code == 0
+    assert len(fx.gates()) == 3                                   # the train, m0 alone, m1 alone: no tail gate
+    assert fx.on_master(0) and fx.on_master(1) and not fx.on_master(2)
+    assert any(f"#{issues[2]} feature/m2: superseded by a newer READY" in ln for ln in logs)
+    assert fx.state_of(issues[2]) == "OPEN" and "reproduces" not in fx.comments(issues[2])
+    assert all(d[0] != str(issues[2]) for d in fx.dropped())
+    code, _ = fx.run()
+    assert code == 0 and fx.on_master(2) and len(fx.gates()) == 4
+
+
 def test_a_member_returned_for_a_conflict_at_the_first_assembly_is_not_bisected_or_returned_again(fx, monkeypatch):
     """#521: a member the first assembly returned (a conflict the plan's merge check did not see) is out of the cycle:
     a red first gate's bisection never re-assembles it, so it is returned once, not once per half that held it."""

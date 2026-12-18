@@ -275,7 +275,7 @@ class GateRun:
                 # return, a suspect gated alone) reuses the plan's members; before each assembly, including an infra
                 # or flaky re-gate, the overrides and each member's labels are read again. A bisection's sets are
                 # not re-read: a member leaving one would break the red-by-inference step.
-                members = self.refresh_members(members)
+                members = self.refresh_members(members, superseded=replan)   # #628: a newer READY wins
                 if not members:
                     return "withdrawn"
             t_asm = time.time()

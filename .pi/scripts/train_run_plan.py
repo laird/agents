@@ -245,10 +245,13 @@ class PlanSteps:
             self.log(f"planner fault, nobody is blamed: {fault}")
             return 2, []
         members = []
+        # #628: when the READY the plan took was posted, so a later gate can tell a newer READY from it
+        ready_at = {str(r["issue"]): r.get("readyAt") or "" for r in rows}
         for ln in out:
             if ln.startswith("train\t"):
                 _, issue, branch, tip, note = (ln.split("\t", 4) + [""])[:5]
-                members.append({"issue": issue, "branch": branch, "tip": self._full(tip, branch), "status": "planned", "note": note})
+                members.append({"issue": issue, "branch": branch, "tip": self._full(tip, branch), "status": "planned", "note": note,
+                                "readyAt": ready_at.get(issue, "")})
         self.tell_train_conflicts(rows, skips, members)
         if not members:
             self.log(f"no clean READY branch to train (planning took {plan_s}s)")
@@ -556,13 +559,14 @@ class PlanSteps:
     def still_in(members):
         """The members a re-planned gate did not leave out (#524 review): one it held, found withdrawn or returned for
         a conflict at its assembly is not bisected or attributed afterwards, as the first set's are not."""
-        return [m for m in members if m["status"] not in ("withdrawn", "held", "returned")]
+        return [m for m in members if m["status"] not in ("withdrawn", "held", "returned", "superseded")]
 
-    def refresh_members(self, members):
+    def refresh_members(self, members, superseded=False):
         """#524: the members still to gate, read again right before an assembly: one `hold` row in the overrides file
         now names is left out (logged `held during the cycle`, marked `held`, its launched marker cleared, so it
         waits in the queue at its tip), one withdrawn is left out as drop_withdrawn says, and a `first` row added
-        since the plan moves its member to the front."""
+        since the plan moves its member to the front. With `superseded` (a re-planned set, #628), one whose owner
+        posted a newer READY at another tip is left out too, as drop_superseded says."""
         ov = T.Overrides.read(self.cfg.overrides)
         held = [m for m in members if m["issue"] in ov.hold]
         for m in held:
@@ -571,7 +575,51 @@ class PlanSteps:
             self._set_status(held, "held", "held during the cycle")
             self.state.unlaunch(held)
         kept = self.drop_withdrawn([m for m in members if m not in held])
+        if superseded:
+            kept = self.drop_superseded(kept)
         return sorted(kept, key=lambda m: ov.first_rank(m["issue"]))   # stable: plan order among equals
+
+    def drop_superseded(self, members):
+        """#628: the members whose train tip is still their owner's word. A re-planned gate (a suspect alone, the
+        members nobody named, the rest after a return) can start hours after the plan, and by then an owner may
+        have fixed the defect and posted a newer READY. Gating the train's tip then spends a gate slot on a
+        verdict the owner already superseded. A member whose newest READY (pick_ready, the plan's own rule) was
+        posted after the one the plan took, and names a different branch or tip, is logged, marked `superseded`
+        and left with no `launched` marker; the next plan takes the newer READY. It is neither dropped nor told
+        anything: its owner posted the newer READY. A READY that cannot be read, or carries no time, keeps the
+        member as planned."""
+        kept, gone = [], []
+        for m in members:
+            why = self._superseded_by(m)
+            if why:
+                gone.append(m)
+                self.log(f"#{m['issue']} {m['branch']}: superseded by a newer READY ({why}); the train's tip "
+                         f"`{m['tip'][:10]}` is not gated, the next plan takes the newer one")
+            else:
+                kept.append(m)
+        if gone:
+            self._set_status(gone, "superseded", "superseded by a newer READY during the cycle")
+            self.state.unlaunch(gone)
+        return kept
+
+    def _superseded_by(self, m):
+        """Why `m` is superseded ("" when it is not): its newest READY's branch and tip, and when it was posted."""
+        since = m.get("readyAt") or self.record.get("started") or ""
+        if not since:
+            return ""
+        comments, _, _ = T.read_item(self.cfg, m["issue"])
+        picked = T.pick_ready(self.cfg, comments, m["issue"]) if comments else None
+        if not picked or not picked.get("branch") or picked.get("foreign"):
+            return ""   # no READY naming a branch of the item: drop_withdrawn and the next plan say what it is
+        at = T.ledger_ts(picked.get("createdAt"))
+        if not at or at <= since:
+            return ""   # the READY the plan took, or one no newer
+        branch = picked["branch"]
+        T.git(self.cfg.repo, "fetch", "-q", self.cfg.remote, branch)
+        tip = picked.get("named") or remote_tip(self.cfg, branch)
+        if branch == m["branch"] and tip and m["tip"].startswith(tip):
+            return ""   # re-banked at the train's tip: nothing newer to gate
+        return f"posted {at}, `{branch}` @ `{(tip or '?')[:10]}`"
 
     def drop_withdrawn(self, members):
         """The members still READY, each re-read on its own (#519). A withdrawn one is logged, marked `withdrawn`
