@@ -137,18 +137,23 @@ PROBE_MSG='Error: not logged in' not_usable "no fallback on: not logged in" grok
 # ── run from a terminal (#630) ───────────────────────────────────────────────
 # timeout(1) puts the probe in a background process group, where a CLI that
 # touches the terminal is stopped: GNU timeout then reports 124 and uutils'
-# hangs. The stub reads stdin, so on a real pty it answers only when the probe
-# gives it something other than the terminal.
+# hangs. claude reads stdin; grok opens /dev/tty itself, so an empty stdin alone
+# does not help it. Each stub answers only when it cannot reach the terminal.
 cat > "$T/bin/claude" <<'STUB'
 #!/bin/bash
 read -r _
 echo '{"loggedIn": true}'
 STUB
-chmod +x "$T/bin/claude"
+cat > "$T/bin/grok" <<'STUB'
+#!/bin/bash
+{ read -r _ < /dev/tty; } 2>/dev/null
+echo 'Logged in'
+STUB
+chmod +x "$T/bin/claude" "$T/bin/grok"
 cat > "$T/on-pty.py" <<'PY'
 """on-pty.py <seconds> <cmd...>: run cmd with a pty as its controlling terminal.
-Exits with cmd's status, or 99 after killing its whole session at the limit."""
-import os, pty, select, signal, subprocess, sys, time
+Exits with cmd's status, or 99 after killing it at the limit."""
+import os, pty, select, signal, sys, time
 limit, cmd = float(sys.argv[1]), sys.argv[2:]
 pid, fd = pty.fork()
 if pid == 0:
@@ -162,22 +167,28 @@ while time.monotonic() < deadline:
             pass  # the child closed its side; waitpid below reaps it
     done, status = os.waitpid(pid, os.WNOHANG)
     if done:
-        sys.exit(os.waitstatus_to_exitcode(status))
-subprocess.run(["pkill", "-KILL", "-s", str(pid)])
+        sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 98)
+os.kill(pid, signal.SIGKILL)  # the session leader; closing the pty hangs up the rest
+os.close(fd)
 os.waitpid(pid, 0)
 sys.exit(99)
 PY
-on_pty() {  # on_pty <name> <PATH for the probe>
-  local rc=0
-  python3 "$T/on-pty.py" 25 /bin/bash -c 'source "$1"; PATH="$2"; quota_default_auth_probe claude' _ "$LIB" "$2" || rc=$?
-  if [ "$rc" -eq 0 ]; then ok "$1"; else bad "$1 — rc=$rc (99 = hung)"; fi
-}
-on_pty "terminal: the probe under timeout(1) does not touch the tty" "$PATH"
-# A host without timeout(1) (stock macOS): only the tools the probe needs.
-mkdir -p "$T/notimeout"
-cp "$T/bin/claude" "$T/notimeout/claude"
-for tool in bash grep; do ln -s "$(command -v "$tool")" "$T/notimeout/$tool"; done
-on_pty "terminal: the probe without timeout(1) does not wait on the tty" "$T/notimeout"
+for agent in claude grok; do
+  rc=0
+  python3 "$T/on-pty.py" 25 /bin/bash -c 'source "$1"; quota_default_auth_probe "$2"' _ "$LIB" "$agent" || rc=$?
+  if [ "$rc" -eq 0 ]; then ok "terminal: $agent's probe cannot reach the tty"
+  else bad "terminal: $agent's probe cannot reach the tty — rc=$rc (99 = hung)"; fi
+done
+
+# The limit holds without timeout(1), and takes the CLI's own children with it:
+# one left alive would keep the command substitution waiting.
+SECONDS=0; rc=0
+out=$(quota_probe_run 1 /bin/sh -c 'echo started; sleep 30 & wait') || rc=$?
+[ "$rc:$out" = "124:started" ] && [ "$SECONDS" -lt 20 ] \
+  && ok "the probe is cut off at its limit, children included" \
+  || bad "the probe is cut off at its limit, children included — rc=$rc out=$out after ${SECONDS}s"
+rc=0; out=$(quota_probe_run 5 /bin/sh -c 'echo to-stderr >&2; exit 3') || rc=$?
+[ "$rc:$out" = "3:to-stderr" ] && ok "the CLI's status and stderr come through" || bad "the CLI's status and stderr come through — rc=$rc out=$out"
 
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"

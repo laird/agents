@@ -473,6 +473,35 @@ print("\n".join(out))
 PY
 }
 
+# quota_probe_run <seconds> <cmd...>: run an agent CLI's login probe with no
+# terminal at all (#630). Under timeout(1) the CLI sits in a background process
+# group, where touching the tty stops it: GNU timeout then reports 124 and
+# uutils' hangs with it. An empty stdin is not enough, because grok opens
+# /dev/tty itself, so the CLI gets its own session. Prints stdout and stderr
+# together; exits with the CLI's status, or 124 after killing it at the limit.
+quota_probe_run() {
+  python3 - "$@" <<'PY'
+import os, signal, subprocess, sys
+try:
+    proc = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL,
+                            stderr=subprocess.STDOUT, start_new_session=True)
+except OSError as err:
+    print(err)
+    sys.exit(127)
+try:
+    rc = proc.wait(timeout=float(sys.argv[1]))
+except BaseException as err:
+    # The whole group: a surviving child would hold the caller's $(...) open.
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+    proc.wait()
+    sys.exit(124 if isinstance(err, subprocess.TimeoutExpired) else 130)
+sys.exit(rc if rc >= 0 else 128 - rc)
+PY
+}
+
 quota_default_auth_probe() {
   local agent="$1" out rc=0
   local -a cmd target
@@ -488,13 +517,7 @@ quota_default_auth_probe() {
       ;;
     *) cmd=("$agent" auth status) ;;
   esac
-  # Keep the probe off the terminal (#630): timeout(1) runs it in a background
-  # process group, where touching the tty stops it (and uutils' timeout with it).
-  if command -v timeout >/dev/null 2>&1; then
-    out=$(timeout 15 "${cmd[@]}" </dev/null 2>&1) || rc=$?
-  else
-    out=$("${cmd[@]}" </dev/null 2>&1) || rc=$?
-  fi
+  out=$(quota_probe_run 15 "${cmd[@]}") || rc=$?
   if [ "$rc" -eq 0 ]; then
     printf '%s' "$out" | grep -qiE 'not logged in|logged out|login required|"loggedIn"[[:space:]]*:[[:space:]]*false' \
       && return 1
