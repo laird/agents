@@ -72,9 +72,14 @@ candidate_publish() {
     # timeout(1) moves the judge to a background process group, where a read of the terminal stops
     # it until the limit. In a session of its own, opening /dev/tty fails instead (#632). The
     # session wraps timeout, not the judge, so the limit still ends the judge's whole group.
-    # python3, because macOS has no setsid(1).
-    command -v python3 >/dev/null 2>&1 && runner=(python3 -c \
-      'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "${runner[@]}")
+    # Not python3: it would hand the judge an ignored SIGPIPE and a changed LC_CTYPE. macOS has
+    # perl but no setsid(1). $(...) below never makes the command a group leader, so setsid(1)
+    # execs it in place and does not fork.
+    if command -v setsid >/dev/null 2>&1; then
+      runner=(setsid "${runner[@]}")
+    elif command -v perl >/dev/null 2>&1; then
+      runner=(perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127' "${runner[@]}")
+    fi
   fi
   interval=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_INTERVAL:-}" 30)
   timeout=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_TIMEOUT:-}" 3600)

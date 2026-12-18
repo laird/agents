@@ -152,6 +152,16 @@ SH
   }
   tty_case c16 "judge reading stdin" 'read -r _; echo "::autocoder::judge=PASS::"'
   tty_case c17 "judge reading /dev/tty" 'read -r _ </dev/tty; echo "::autocoder::judge=PASS::"'
+  # The wrapper must not change what the judge inherits: an ignored SIGPIPE hangs a judge that
+  # pipes into head, and a changed locale changes what its grep matches.
+  bash -c 'trap - PIPE; grep ^SigIgn: /proc/self/status; env | grep -E "^(LC_|LANG)" | sort' > "$TMP/env.want" 2>/dev/null
+  AUTOCODER_PUBLISH_JUDGE_CMD="{ grep ^SigIgn: /proc/self/status; env | grep -E '^(LC_|LANG)' | sort; } > '$TMP/env.got' 2>/dev/null; echo '::autocoder::judge=PASS::'" \
+    candidate_publish "$W" origin "$S2" master c18 2>/dev/null
+  eq "judge inherits the publisher's signals and locale" "$(cat "$TMP/env.want")" "$(cat "$TMP/env.got" 2>/dev/null || echo missing)"
+  (unset LANG LC_ALL LC_CTYPE
+    AUTOCODER_PUBLISH_JUDGE_CMD="echo \"lc=\${LC_CTYPE-unset}\" > '$TMP/lc'; echo '::autocoder::judge=PASS::'" \
+      candidate_publish "$W" origin "$S2" master c19 2>/dev/null)
+  eq "judge in the C locale gets no LC_CTYPE of ours" "lc=unset" "$(cat "$TMP/lc" 2>/dev/null)"
   git --git-dir "$ORIGIN" update-ref refs/heads/master "$S1"
 fi
 
