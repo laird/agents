@@ -19,6 +19,8 @@
 # no verdict is an error; AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS of them in a row, or no verdict
 # within AUTOCODER_PUBLISH_JUDGE_TIMEOUT seconds, means the judge could not rule. That is an
 # infrastructure refusal, never a pass.
+# It runs unattended: its stdin is empty, and under timeout(1) it has no terminal, so a judge that
+# asks a question fails at once instead of waiting for an answer (#632).
 #
 # Configuration (environment):
 #   AUTOCODER_PUBLISH_CANDIDATE_PREFIX  e.g. autocoder/candidate (no refs/heads/, no trailing /)
@@ -65,7 +67,15 @@ candidate_publish() {
   local interval timeout max_errors run_timeout
   local -a runner=()
   run_timeout=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT:-}" 600)
-  command -v timeout >/dev/null 2>&1 && runner=(timeout -k 5 "$run_timeout")
+  if command -v timeout >/dev/null 2>&1; then
+    runner=(timeout -k 5 "$run_timeout")
+    # timeout(1) moves the judge to a background process group, where a read of the terminal stops
+    # it until the limit. In a session of its own, opening /dev/tty fails instead (#632). The
+    # session wraps timeout, not the judge, so the limit still ends the judge's whole group.
+    # python3, because macOS has no setsid(1).
+    command -v python3 >/dev/null 2>&1 && runner=(python3 -c \
+      'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "${runner[@]}")
+  fi
   interval=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_INTERVAL:-}" 30)
   timeout=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_TIMEOUT:-}" 3600)
   max_errors=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS:-}" 5)
@@ -87,7 +97,7 @@ candidate_publish() {
   while :; do
     out=$(cd "$repo" && AUTOCODER_CANDIDATE_REF="$ref" AUTOCODER_CANDIDATE_SHA="$sha" \
       AUTOCODER_CANDIDATE_BRANCH="$branch" AUTOCODER_CANDIDATE_REMOTE="$remote" \
-      ${runner[@]+"${runner[@]}"} bash -c "$AUTOCODER_PUBLISH_JUDGE_CMD" 2>&1); rc=$?
+      ${runner[@]+"${runner[@]}"} bash -c "$AUTOCODER_PUBLISH_JUDGE_CMD" </dev/null 2>&1); rc=$?
     out=$(printf '%s\n' "$out" | tr -d '\r')
     verdict=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*::autocoder::judge=(PASS|FAIL|PENDING)::[[:space:]]*$/\1/p')
     if printf '%s\n' "$verdict" | grep -qx FAIL; then verdict=FAIL; else verdict=$(printf '%s\n' "$verdict" | tail -1); fi

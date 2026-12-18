@@ -116,6 +116,45 @@ if command -v timeout >/dev/null; then
   eq "hung judge: the candidate ref is deleted" "" "$(cands)"
 fi
 
+# ── library: a judge never waits on the terminal (#632) ──────────────────────
+# Run by hand, the publisher has a controlling terminal, and timeout(1) puts the judge in a
+# background process group: a read of that terminal stops it until the run limit. Needs a pty.
+if command -v timeout >/dev/null; then
+  cat > "$TMP/on-tty.py" <<'PY'
+import os, pty, select, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+end = time.time() + 60
+while time.time() < end:
+    if select.select([fd], [], [], 1)[0]:
+        try:
+            if not os.read(fd, 4096):
+                break
+        except OSError:   # EIO: the child closed the terminal
+            break
+else:
+    os.kill(pid, 9)
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) % 256)
+PY
+  cat > "$TMP/on-tty.sh" <<'SH'
+source "$1"
+[ -t 0 ] && (: </dev/tty) && : > "$5"   # proves the case really ran on a terminal
+candidate_publish "$2" origin "$3" master "$4"
+SH
+  tty_case() {  # <id> <what> <judge command>
+    local rc; rm -f "$TMP/had-tty"
+    git --git-dir "$ORIGIN" update-ref refs/heads/master "$S1"
+    AUTOCODER_PUBLISH_JUDGE_CMD="$3" AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT=5 AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=1 \
+      python3 "$TMP/on-tty.py" bash "$TMP/on-tty.sh" "$S/candidate-publish-fns.sh" "$W" "$S2" "$1" "$TMP/had-tty"; rc=$?
+    [ -e "$TMP/had-tty" ] && ok "$2: the publisher had a terminal" || bad "$2: no terminal, so the case proves nothing"
+    eq "$2: rules instead of stopping until the run limit" "0 $S2" "$rc $(tip)"
+  }
+  tty_case c16 "judge reading stdin" 'read -r _; echo "::autocoder::judge=PASS::"'
+  tty_case c17 "judge reading /dev/tty" 'read -r _ </dev/tty; echo "::autocoder::judge=PASS::"'
+  git --git-dir "$ORIGIN" update-ref refs/heads/master "$S1"
+fi
+
 # ── library: PASS, but the branch moved (never a force push) ─────────────────
 S3=$(mk f3 three.txt "$S1"); S4=$(mk f4 four.txt "$S1")
 git --git-dir "$ORIGIN" update-ref refs/heads/master "$S3"
