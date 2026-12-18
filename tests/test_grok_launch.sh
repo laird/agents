@@ -70,14 +70,25 @@ do
   grep -Fq -- "$needle" <<<"$h" && ok "$f help lists grok" || bad "$f help omits grok ($h)"
 done
 
-# PATH is only the stub dir, so a grok installed elsewhere cannot answer.
-UNK=$(PATH="$TMP/bin:/usr/bin:/bin" "$BASH_BIN" "$SCRIPTS/start-parallel-agents.sh" --mux tmux --agent nope 2>&1) || true
+# The launcher runs below expect no grok. PATH is the stub dir plus links to only the
+# tools the launchers call, because a system directory may hold a real grok (#634).
+# They run in a private repo with a private HOME: a launcher that gets past the check
+# creates worktrees beside the repo it runs in, and every launch writes ~/.claude.
+mkdir -p "$TMP/tools" "$TMP/home"
+for tool in bash basename cat chmod cp cut dirname git grep jq mkdir mktemp python3 rm sed sha1sum shasum tail tr; do
+  src=$(PATH="/usr/bin:/bin:$PATH" command -v "$tool") && ln -s "$src" "$TMP/tools/$tool"
+done
+REPO="$TMP/repo"
+git init -q "$REPO"
+run_without_grok() { (cd "$REPO" && HOME="$TMP/home" PATH="$TMP/bin:$TMP/tools" "$BASH_BIN" "$@"); }
+
+UNK=$(run_without_grok "$SCRIPTS/start-parallel-agents.sh" --mux tmux --agent nope 2>&1) || true
 grep -Fq "Unknown agent framework 'nope'" <<<"$UNK" \
   && ok "unknown agent is still rejected" || bad "unknown agent message: $UNK"
 grep -Fq "grok" <<<"$UNK" \
   && ok "unknown-agent message names grok" || bad "unknown-agent message omits grok: $UNK"
 
-MISS=$(PATH="$TMP/bin:/usr/bin:/bin" "$BASH_BIN" "$SCRIPTS/start-parallel-agents.sh" --mux tmux --agent grok 2>&1) || true
+MISS=$(run_without_grok "$SCRIPTS/start-parallel-agents.sh" --mux tmux --agent grok 2>&1) || true
 grep -Fq "grok command is not installed" <<<"$MISS" \
   && ok "missing grok binary is reported as not installed" || bad "missing grok: $MISS"
 grep -Fq "Unknown agent" <<<"$MISS" \
@@ -87,17 +98,14 @@ grep -Fq "Unknown agent" <<<"$MISS" \
 AHELP=$(bash "$ROOT/.agent/scripts/start-parallel-agents.sh" --help)
 grep -Fq -- "--agent claude|gemini|codex|droid|grok" <<<"$AHELP" \
   && ok "antigravity launcher help lists grok" || bad "antigravity help omits grok"
-AMISS=$(PATH="$TMP/bin:/usr/bin:/bin" "$BASH_BIN" "$ROOT/.agent/scripts/start-parallel-agents.sh" --mux tmux --agent grok 2>&1) || true
+AMISS=$(run_without_grok "$ROOT/.agent/scripts/start-parallel-agents.sh" --mux tmux --agent grok 2>&1) || true
 grep -Fq "grok command is not installed" <<<"$AMISS" \
   && ok "antigravity launcher accepts --agent grok" || bad "antigravity --agent grok: $AMISS"
 
 # ── ctl accepts grok (the allow-list, not a Claude plugin install) ───────────
-# The stub tmux is first on PATH, and /usr/bin:/bin supply dirname and git.
-# grok is not on this PATH (this environment has none; a copy under $TMP/bin
-# is not installed), so start-parallel exits before opening a session.
-REPO="$TMP/repo"
-git init -q "$REPO"
-CTL_OUT=$(PATH="$TMP/bin:/usr/bin:/bin" "$BASH_BIN" "$SCRIPTS/autocoder-ctl.sh" start "$REPO" --agent grok --no-plugin-install --mux tmux 2>"$TMP/ctl.err" || true)
+# Reaching the launcher's "Install the Grok CLI" hint proves ctl passed grok on;
+# start-parallel then exits before opening a session.
+CTL_OUT=$(run_without_grok "$SCRIPTS/autocoder-ctl.sh" start "$REPO" --agent grok --no-plugin-install --mux tmux 2>"$TMP/ctl.err" || true)
 if python3 - "$CTL_OUT" << 'PY'
 import json, sys
 raw = [ln for ln in sys.argv[1].splitlines() if ln.startswith("{")]
@@ -105,7 +113,7 @@ if not raw:
     sys.exit(1)
 detail = json.loads(raw[-1]).get("detail")
 text = detail if isinstance(detail, str) else json.dumps(detail)
-sys.exit(0 if "unknown agent" not in text else 1)
+sys.exit(0 if "Install the Grok CLI" in text else 1)
 PY
 then ok "ctl accepts --agent grok"
 else bad "ctl rejected grok: $CTL_OUT"
