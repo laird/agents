@@ -144,6 +144,17 @@ assert_eq "bad value: idle (skip)" 1 "$GATE_RC"
 assert_has "bad value: warns" "reading as skip" "$GATE_ERR"
 assert_eq "bad value: no comment" 0 "$(count 1 "$STALE")"
 
+for v in "claim-if-stale 0d" "claim-if-stale 7 days" "claim-if-stale xd"; do
+  reset; config "$v"
+  issue 1 P1 "bug, P1" alice "$(ago 30)"
+  run_gate
+  assert_eq "bad value '$v': idle (skip)" 1 "$GATE_RC"
+  assert_has "bad value '$v': warns" "reading as skip" "$GATE_ERR"
+done
+( source "$SCRIPT_DIR/human-hold.sh"
+  for v in 7d 2w 0d xd "7 day" 'a[$(echo pwned >&2)]d'; do printf '%s=%s ' "$v" "$(_hh_seconds "$v" || echo no)"; done ) > "$TMP/sec.out" 2>&1
+assert_eq "_hh_seconds: only <n>[smhdw], n > 0" "7d=604800 2w=1209600 0d=no xd=no 7 day=no a[\$(echo pwned >&2)]d=no " "$(cat "$TMP/sec.out")"
+
 # ── skip: no comment of either kind ───────────────────────────────────────
 reset; config skip
 issue 1 P1 "bug, P1" alice "$(ago 30)"

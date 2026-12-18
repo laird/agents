@@ -305,10 +305,10 @@ def main(mode):
         sys.exit(0 if block is not None else 1)
     if mode == "on-hold":
         v = str((block or {}).get("onHumanHold") or "skip").strip()
-        if v in ("skip", "ask") or re.fullmatch(r"claim-if-stale \d+[smhdw]", v):
+        if v in ("skip", "ask") or re.fullmatch(r"claim-if-stale [1-9]\d*[smhdw]", v):
             print(v)
         else:
-            warn("onHumanHold %r is not skip, ask or claim-if-stale <n>[smhdw]; reading as skip" % v)
+            warn("onHumanHold %r is not skip, ask or claim-if-stale <n>[smhdw] (n > 0); reading as skip" % v)
             print("skip")
         return
     if mode == "handoff":
@@ -430,6 +430,7 @@ human_hold_issue() {
 # _hh_seconds <n>[smhdw] → seconds
 _hh_seconds() {
   local v="$1" n unit
+  [[ "$v" =~ ^[1-9][0-9]*[smhdw]$ ]] || return 1   # never feed anything else to $(( ))
   n="${v%[smhdw]}"; unit="${v#"$n"}"
   case "$unit" in
     s) echo "$n" ;; m) echo $((n * 60)) ;; h) echo $((n * 3600)) ;;
@@ -511,7 +512,7 @@ This is asked once."
       echo "human-hold: ${line#human-held }: holder idle $((age / 86400))d, past ${policy#claim-if-stale }; claiming it" >&2
       if ! printf '%s' "$json" | HH_LAST="$last" _hh_run stale-noted -; then
         issue_comment "$n" --body "<!-- autocoder-human-hold-stale last=${last} -->
-⏰ This issue was held by $( [ "$who" = "-" ] && echo "a person" || echo "@${who}" ) (${hold#* }), with no touch since $(date -u -d "@${last}" +%Y-%m-%dT%H:%MZ 2>/dev/null || echo "epoch ${last}"), longer than the \`onHumanHold: ${policy}\` limit. The autocoder swarm is taking it over." >/dev/null 2>&1 \
+⏰ This issue was held by $( [ "$who" = "-" ] && echo "a person" || echo "@${who}" ) (${hold#* }), with no touch since $(date -u -d "@${last}" +%Y-%m-%dT%H:%MZ 2>/dev/null || echo "epoch ${last}"), longer than the \`onHumanHold: ${policy}\` limit. The autocoder swarm will claim it." >/dev/null 2>&1 \
           || echo "human-hold: could not post the take-over comment on #${n}" >&2
       fi
       return 1 ;;
