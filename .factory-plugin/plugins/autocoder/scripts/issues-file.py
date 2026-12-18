@@ -189,7 +189,7 @@ def _parse_frontmatter(text: str) -> dict:
 def _format_issue(data: dict) -> str:
     body = data.get("body", "")
     lines = []
-    for key in ("number", "title", "priority", "labels", "status", "assignee", "blocked_by"):
+    for key in ("number", "title", "priority", "labels", "status", "assignee", "assigned_at", "blocked_by"):
         if key not in data:
             continue
         val = data[key]
@@ -266,6 +266,9 @@ def to_gh_json(data: dict) -> dict:
     }
     if data.get("assignee"):   # gh's shape; human-hold.sh's `assignee` signal reads it (#616)
         out["assignees"] = [{"login": str(data["assignee"])}]
+        if data.get("assigned_at"):   # the assignment as a dated event, for claim-if-stale (#618)
+            out["events"] = [{"event": "assigned", "assignee": {"login": str(data["assignee"])},
+                              "createdAt": str(data["assigned_at"])}]
     return out
 
 
@@ -383,6 +386,8 @@ def cmd_update(args):
                     # As cmd_close: a closed issue is owned by nobody.
                     labels = [l for l in labels if l not in LOCK_LABELS]
             if args.assignee:
+                if data.get("assignee") != args.assignee:
+                    data["assigned_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                 data["assignee"] = args.assignee
             data["labels"] = labels
             write_issue_file_fd(f, data)

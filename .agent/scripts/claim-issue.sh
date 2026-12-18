@@ -75,7 +75,7 @@ source "${SCRIPT_DIR}/branch-policy-fns.sh"
 HH_ON=0
 if declare -F human_hold_configured >/dev/null && human_hold_configured 2>/dev/null; then
   HH_ON=1
-  # Ask for the swarm's own login once: human_hold_issue runs in a subshell, where its cache is lost.
+  # Ask for the swarm's own login once: human_hold_act runs in a subshell, where its cache is lost.
   if [ -z "${AUTOCODER_BOT_LOGIN+x}" ]; then
     _hh_self_login
     [ -n "$_HH_SELF" ] && export AUTOCODER_BOT_LOGIN="$_HH_SELF"
@@ -188,7 +188,7 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
   jq -e '[.labels[]?.name] | index("working") != null' "$WORK/top-issue.json" >/dev/null 2>&1 \
     && HH_SKIP="working-label-without-claim-comment"
   if [ "$RESUMING" != "true" ] && [ "$HH_ON" -eq 1 ] \
-     && HOLD_LINE=$(HH_SKIP="$HH_SKIP" human_hold_issue "$ISSUE_NUM" "$(cat "$WORK/top-issue.json")"); then
+     && HOLD_LINE=$(HH_SKIP="$HH_SKIP" human_hold_act "$ISSUE_NUM" "$(cat "$WORK/top-issue.json")"); then
     echo "🙋 ${HOLD_LINE}. Not starting it."
     echo "   The holder can add the hand-off label (assignment.handoffLabel) or unassign themselves to give it to the swarm."
     exit 1
@@ -346,7 +346,7 @@ else
     fi
 
     # A person holds it (#615): report it and try the next candidate.
-    if [ "$HH_ON" -eq 1 ] && HOLD_LINE=$(human_hold_issue "$ISSUE_NUM"); then
+    if [ "$HH_ON" -eq 1 ] && HOLD_LINE=$(human_hold_act "$ISSUE_NUM"); then
       echo "🙋 ${HOLD_LINE} — skipping"
       continue
     fi

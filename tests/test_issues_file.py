@@ -429,3 +429,31 @@ class TestLink:
     def test_link_rejects_a_self_link(self, idir):
         write_issue(idir, 1, "Dependent")
         assert run(["link", "1", "--blocked-by", "1"], {"ISSUE_DIR_PATH": str(idir)})[2] == 2
+
+
+class TestAssignedAt:
+    """--assignee stamps assigned_at, and get reports it as a dated event (#618)."""
+
+    def test_assign_stamps_and_get_reports_event(self, idir):
+        write_issue(idir, 1, "Held")
+        env = {"ISSUE_DIR_PATH": str(idir)}
+        _, _, rc = run(["update", "1", "--assignee", "alice"], env)
+        assert rc == 0
+        assert "assigned_at: " in (idir / "open" / "001.md").read_text()
+        out, _, _ = run(["get", "1"], env)
+        data = json.loads(out)
+        assert data["assignees"] == [{"login": "alice"}]
+        ev = data["events"][0]
+        assert ev["event"] == "assigned" and ev["assignee"] == {"login": "alice"}
+        assert ev["createdAt"].endswith("Z")
+
+    def test_same_assignee_keeps_the_stamp(self, idir):
+        path = write_issue(idir, 1, "Held", assignee="alice")
+        path.write_text(path.read_text().replace("assignee: alice\n", "assignee: alice\nassigned_at: 2026-01-01T00:00:00Z\n"))
+        run(["update", "1", "--assignee", "alice"], {"ISSUE_DIR_PATH": str(idir)})
+        assert "assigned_at: 2026-01-01T00:00:00Z" in path.read_text()
+
+    def test_no_stamp_no_event(self, idir):
+        write_issue(idir, 1, "Held", assignee="alice")
+        out, _, _ = run(["get", "1"], {"ISSUE_DIR_PATH": str(idir)})
+        assert "events" not in json.loads(out)
