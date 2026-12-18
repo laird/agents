@@ -47,8 +47,8 @@
 #
 # Issue JSON: the shape issue_get prints (labels as {name} objects or strings,
 # comments with author {login} or a string). Assignees and linked PRs are read
-# when present; issue_get on GitHub does not fetch them, so a caller that wants
-# those signals adds the fields.
+# when present; issue_get returns assignees on GitHub and the file backend (#616)
+# but no linked PRs, so a caller that wants that signal adds the field.
 #
 # Config file: AUTOCODER_CONFIG when set, else the main worktree's
 # .autocoder.json, else ./.autocoder.json.
@@ -75,8 +75,7 @@
 #   human_hold_issue <number> [issue-json]   (HH_SKIP=<signal,...> leaves signals out)
 #       The claim and pick paths' check (#615). With no `assignment` block, exit 1
 #       at once and read nothing. Otherwise read the issue (issue_get, or the JSON
-#       given), add its assignees on the GitHub backend (issue_get does not fetch
-#       them), and print "human-held #<n>: <holder> (<signal>)" and exit 0 when a
+#       given) and print "human-held #<n>: <holder> (<signal>)" and exit 0 when a
 #       person holds it. An issue that cannot be read is not held (exit 1, with a
 #       warning): the claim's own read fails then too.
 # Exit 2 from any of them: the issue JSON or config could not be read.
@@ -333,7 +332,7 @@ _hh_report() {   # _hh_report <n> "<holder> <signal>"
 }
 
 human_hold_issue() {
-  local n="$1" json="${2:-}" extra hold
+  local n="$1" json="${2:-}" hold
   human_hold_configured || return 1
   if [ -z "$json" ]; then
     json=$(issue_get "$n" 2>/dev/null) || json=""
@@ -341,16 +340,6 @@ human_hold_issue() {
   if [ -z "$json" ]; then
     echo "human-hold: cannot read #${n}; not treating it as held" >&2
     return 1
-  fi
-  if [ "${ISSUE_SOURCE:-}" = github ] && command -v gh >/dev/null 2>&1 \
-     && ! printf '%s' "$json" | jq -e 'has("assignees")' >/dev/null 2>&1; then
-    local merged
-    if extra=$(gh issue view "$n" --json assignees 2>/dev/null) && [ -n "$extra" ] \
-       && merged=$(jq -c --argjson x "$extra" '. + $x' <<<"$json" 2>/dev/null) && [ -n "$merged" ]; then
-      json="$merged"
-    else
-      echo "human-hold: cannot read #${n}'s assignees; checking the other signals only" >&2
-    fi
   fi
   hold=$(printf '%s' "$json" | issue_held_by_human -) || return 1
   _hh_report "$n" "$hold"
