@@ -265,14 +265,15 @@ newly opened PRs are picked up.
 
 | Event type (`com.github.pull_request.` + ...) | Signal kind | Detail |
 |---|---|---|
-| `check_suite.status.changed.v1` | `checks` | `success` once every check is done, `failure` at the first failed one |
+| `check_suite.status.changed.v1` | `checks` | `success` once every check is done, `failure` at the first failed one and again if it fails anew |
 | `head.changed.v1` | `head-changed` | the new commit |
 | `merge_conflict.v1` | `merge-conflict` | |
 | `state.changed.v1` | `state-changed` | `merged`, `closed`, `draft` or `ready for review` |
 
 A listener that exits or expires is restarted with a growing wait. One that ends within a
-minute four times in a row without delivering anything counts as refused (the account is not
-enabled, or is at its subscription limit): that is said once, and it is tried again only when
+minute six times in a row without delivering anything, while GitHub otherwise answers,
+counts as refused (the account is not enabled, or is at its subscription limit): that is
+said once, and it is tried again only when
 another PR closes. When every PR is refused, or this `gh` has no `gh event listen`, the
 script says so and exits 0; the inbox and the manager's tick are unaffected.
 

@@ -25,11 +25,16 @@ cat > "$TMP/bin/gh" <<'STUB'
 case "$1 $2" in
   "pr list") echo list >> "$CTL/log"; [ ! -e "$CTL/offline" ] || { echo "no route" >&2; exit 1; }; exec cat "$CTL/prs.json" ;;
   "pr view") cat "$CTL/state.$3" 2>/dev/null || echo OPEN; exit ;;
+  "pr checks") echo "checks $3" >> "$CTL/log"     # an explicit checks.<n>, else what the list says
+    [ ! -e "$CTL/checks.$3" ] || exec cat "$CTL/checks.$3"
+    exec jq -c --argjson n "$3" '[.[] | select(.number == $n) | .statusCheckRollup[] | {name: (.name // .context), workflow: "w", event: "", completedAt: (.completedAt // ""),
+      bucket: ({SUCCESS: "pass", FAILURE: "fail", CANCELLED: "cancel", SKIPPED: "skipping"}[.conclusion // ""] // "pending")}]' "$CTL/prs.json" ;;
   "event listen") ;;
   *) echo "unexpected: $*" >> "$CTL/log"; exit 9 ;;
 esac
 [ "$3" != "--help" ] || { [ ! -e "$CTL/no-event" ]; exit; }
 n="${4##*/}"
+[ ! -e "$CTL/offline" ] || { echo "offline $n" >> "$CTL/log"; echo "no route" >&2; exit 1; }
 [ ! -e "$CTL/refuse.$n" ] || { echo "refused $n" >> "$CTL/log"; echo "the subscription limit may have been reached" >&2; exit 1; }
 echo "listen $n $$ $7" >> "$CTL/log"
 echo "attached" >&2
@@ -62,7 +67,7 @@ lists() { grep -c '^list$' "$CTL/log"; }
 lists_ge() { [ "$(lists)" -ge "$1" ]; }
 pid_of() { awk -v n="$1" '$1 == "listen" && $2 == n { p = $3 } END { print p }' "$CTL/log"; }
 dead() { ! kill -0 "$1" 2>/dev/null; }
-fresh() { stop_src; rm -f "$INBOX"* "$CTL"/refuse.* "$CTL"/state.*; }
+fresh() { stop_src; rm -f "$INBOX"* "$CTL"/refuse.* "$CTL"/state.* "$CTL"/checks.*; }
 
 echo "── nothing to do"
 prs "$(pr 12 feature/issue-7)"
@@ -119,12 +124,33 @@ check "a PR closed while nothing ran is signalled" has "github|pr-12|state-chang
 echo "── refused"
 fresh; touch "$CTL/refuse.12"; prs "$(pr 12 feature/issue-7)"
 : > "$CTL/log"; eq "every PR refused: exit 0" "$(once --poll 0.2)" 0
-eq "after a few tries, said once, with gh's reason" "$(grep -c '^refused' "$CTL/log"):$(grep -c 'is refused for pr-12 (the subscription limit may have been reached)' "$ERR")" "4:1"
+eq "after a few tries, said once, with gh's reason" "$(grep -c '^refused' "$CTL/log"):$(grep -c 'is refused for pr-12 (the subscription limit may have been reached)' "$ERR")" "6:1"
 prs "$(pr 12 feature/issue-7)" "$(pr 16 feature/issue-10)"; start --poll 0.2
 until_ grep -q 'is refused for pr-12' "$ERR"; N=$(lists); until_ lists_ge $((N + 5))
-eq "one refused: not retried while the other is followed" "$(grep -c '^refused' "$CTL/log"):$(starts 16)" "4:1"
+eq "one refused: not retried while the other is followed" "$(grep -c '^refused' "$CTL/log"):$(starts 16)" "6:1"
 rm "$CTL/refuse.12"; echo CLOSED > "$CTL/state.16"; prs "$(pr 12 feature/issue-7)"
 check "tried again when another PR closes" listening 12
+
+fresh; prs "$(pr 12 feature/issue-7)"; start --poll 0.2 --backoff 0.01; until_ listening 12
+touch "$CTL/offline" "$CTL/die.12"; until_ eval '[ "$(grep -c "^offline 12" "$CTL/log")" -ge 12 ]'; rm "$CTL/offline"
+check "an outage is not a refusal: the listener comes back" starts_ge 12 2
+eq "and nothing was said about a refusal" "$(grep -c 'is refused' "$ERR")" 0
+
+echo "── which checks count"
+one() { jq -nc --arg n "$1" --arg b "$2" --arg t "$3" '{name: $n, workflow: "w", event: "push", bucket: $b, completedAt: $t}'; }
+# Sets what `gh pr checks` says, then changes the list so that it is asked again.
+T=0; say() { T=$((T + 1)); printf '%s\n' "$@" | jq -sc . > "$CTL/checks.tmp"; mv "$CTL/checks.tmp" "$CTL/checks.12"; prs "$(pr 12 feature/issue-7 "$(checks FAILURE "$T")")"; }
+asked() { [ "$(grep -c '^checks 12' "$CTL/log")" -ge "$1" ]; }
+said() { signals | awk -F'|' '$3 == "checks" { print $4 }' | sed 's/ .*//' | paste -sd' ' -; }
+fresh; say "$(one a pass 1)"; start --poll 0.2; until_ asked 1; until_ eval '[ -n "$(said)" ]'
+eq "gh pr checks decides, not a superseded run in the list" "$(said)" success
+say "$(one a fail 2)" "$(one b pending "")"; check "the first failure is signalled" eval '[ "$(said)" = "success failure" ]'
+say "$(one a fail 2)" "$(one b fail 3)"; until_ asked 3; say "$(one a fail 2)" "$(one b fail 3)" "$(one c cancel 4)"; until_ asked 4; N=$(lists); until_ lists_ge $((N + 2))
+eq "more failures in the same run are not" "$(said)" "success failure"
+say "$(one a pending "")" "$(one b fail 3)"; until_ asked 5; say "$(one a fail 5)" "$(one b fail 3)"
+check "a check that fails again is" eval '[ "$(said)" = "success failure failure" ]'
+prs "$(pr 12 feature/issue-7 '.statusCheckRollup = [range(100) | {name: "t\(.)", status: "COMPLETED", conclusion: "SUCCESS"}]')"
+until_ asked 7; until_ asked 9 && ok "a list that may be cut is never trusted to be unchanged" || bad "a list that may be cut is never trusted"
 
 echo "── settings"
 fresh; config '{"issueSource": "github", "manager": {"eventWatch": true, "events": ["com.github.pull_request.head.changed.v1", "nope", 3]}}'

@@ -35,7 +35,8 @@ GH_TIMEOUT = 30
 READ_GAP = 5.0          # shortest time between two reads that listeners ask for
 SETTLE = 15.0           # a second read this long after, for state GitHub computes late (mergeability, checks)
 HEALTHY = 60.0          # a listener that lived this long, or delivered an event, was not refused
-MAX_FAILS = 4           # this many short-lived listeners in a row and the PR counts as refused
+MAX_FAILS = 6           # this many short-lived listeners in a row and the PR counts as refused
+ROLLUP_MAX = 100        # `gh pr list` cuts a PR's checks here without saying so
 MAX_BACKOFF = 600.0
 SIGNAL = Path(__file__).resolve().parent / "manager-signal.sh"
 
@@ -45,14 +46,14 @@ def note(msg):
         print(f"manager-pr-events: {msg}", file=sys.stderr, flush=True)
 
 
-def gh(*args):
-    """(stdout, "") of a gh command, or (None, why it failed)."""
+def gh(*args, ok=(0,)):
+    """(stdout, "") of a gh command that exits with one of `ok`, or (None, why it failed)."""
     try:
         r = subprocess.run(["gh", *args], capture_output=True, text=True, errors="replace",
                            stdin=subprocess.DEVNULL, timeout=GH_TIMEOUT)
     except (OSError, subprocess.SubprocessError) as e:
         return None, one_line(e)
-    return (r.stdout, "") if r.returncode == 0 else (None, one_line(r.stderr) or f"exit {r.returncode}")
+    return (r.stdout, "") if r.returncode in ok else (None, one_line(r.stderr) or f"exit {r.returncode}")
 
 
 def selected_events(block):
@@ -70,28 +71,39 @@ def selected_events(block):
     return known
 
 
-def checks_of(rollup):
-    """(verdict, mark) of a head's checks. The mark changes when a settled verdict is reached anew, so a re-run
-    with the same result still counts. Any failure settles it; otherwise one unfinished check leaves it open."""
-    failed, done, pending = [], [], False
-    for c in rollup or []:
-        result = c.get("conclusion") if c.get("status") == "COMPLETED" else c.get("state")
-        when = str(c.get("completedAt") or c.get("startedAt") or "")
-        if result in ("SUCCESS", "NEUTRAL", "SKIPPED"):
-            done.append(when)
-        elif result in (None, "", "PENDING", "EXPECTED"):
-            pending = True
-        else:
-            failed.append(f"{c.get('name') or c.get('context')} {when}")
+def read_checks(n):
+    """{"verdict", "failed": {check: when}, "done": last completion} for a PR's head, or None when gh failed.
+    From `gh pr checks`, which drops superseded runs of a check and pages through all of them; the list does
+    neither. Any failure settles the verdict; otherwise one unfinished check leaves it open."""
+    out, _ = gh("pr", "checks", n, "--json", "name,workflow,event,bucket,completedAt", ok=(0, 1, 8))
+    try:
+        checks = [(c["bucket"], " / ".join((c["workflow"], c["name"], c["event"])), str(c["completedAt"]))
+                  for c in json.loads(out or "")]
+    except (ValueError, KeyError, TypeError):
+        return None
+    failed = {name: when for bucket, name, when in checks if bucket in ("fail", "cancel")}
     if failed:
-        return "failure", "failure " + ", ".join(sorted(failed))
-    return (None, None) if pending or not done else ("success", "success " + max(done))
+        return {"verdict": "failure", "failed": failed}
+    if not checks or any(bucket not in ("pass", "skipping") for bucket, _, _ in checks):
+        return {"verdict": None}
+    return {"verdict": "success", "done": max(when for _, _, when in checks)}
+
+
+def merge_checks(old, new):
+    """(state to keep, whether `new` is news). One broken run is one signal however many of its checks fail, so a
+    failure is news when it is the first, or when a check that had failed failed again."""
+    if new["verdict"] == "failure" and old.get("verdict") == "failure":
+        before = old.get("failed") or {}
+        return ({"verdict": "failure", "failed": {**before, **new["failed"]}},
+                any(before.get(name, when) != when for name, when in new["failed"].items()))
+    return new, new["verdict"] is not None and new != old
 
 
 class Listener:
     def __init__(self, url):
         self.url, self.proc, self.started = url, None, 0.0
-        self.fails, self.retry_at, self.refused = 0, 0.0, False
+        self.ended_at, self.retry_at, self.refused = 0.0, 0.0, False
+        self.fails = self.strikes = 0       # short lives in a row: all of them, and those not in an outage
         self.delivered, self.last_err = False, ""
 
     def start(self, now, events, pgid):
@@ -121,8 +133,11 @@ class Listener:
         """Account for a listener that exited by itself."""
         code = self.proc.returncode
         self.stop()
-        self.fails = 0 if self.delivered or now - self.started >= HEALTHY else self.fails + 1
-        self.refused = self.fails >= MAX_FAILS
+        if self.delivered or now - self.started >= HEALTHY:
+            self.fails = self.strikes = 0
+        else:
+            self.fails, self.strikes = self.fails + 1, self.strikes + 1
+        self.ended_at = now
         self.retry_at = now + min(backoff * 2 ** max(0, self.fails - 1), MAX_BACKOFF)
         self.last_err = self.last_err or f"exit {code}"
 
@@ -146,6 +161,8 @@ class Follower:
         self.events, self.kinds = events, {KINDS[e] for e in events}
         self.policy, self.state_path, self.backoff = policy, state_path, backoff
         self.listeners, self.list_failed, self.said_refused = {}, False, False
+        self.was_down = False
+        self.rollups = {}       # per PR, the list's checks when read_checks() last answered
         self.seen = self.load()
         # Listeners share this child's process group. It ends the group when our end of its stdin closes, which
         # the kernel does however we die, so no listener outlives this process.
@@ -210,10 +227,19 @@ class Follower:
 
     def compare(self, n, pr, issue):
         old = self.seen.get(n)
-        verdict, mark = checks_of(pr.get("statusCheckRollup"))
+        head, rollup = pr["headRefOid"], pr.get("statusCheckRollup") or []
+        checks = (old.get("checks") if old and old.get("head") == head else None) or {}
+        news, listed = False, (head, rollup)
+        if not rollup:
+            checks = {}
+        elif self.rollups.get(n) != listed or len(rollup) >= ROLLUP_MAX:
+            found = read_checks(n)
+            if found is not None:
+                checks, news = merge_checks(checks, found)
+                self.rollups[n] = listed
         conflict = {"CONFLICTING": True, "MERGEABLE": False}.get(pr.get("mergeable"), (old or {}).get("conflict"))
-        new = {"issue": issue, "head": pr["headRefOid"], "draft": bool(pr.get("isDraft")),
-               "conflict": conflict, "checks": mark}
+        new = {"issue": issue, "head": head, "draft": bool(pr.get("isDraft")),
+               "conflict": conflict, "checks": checks}
         changes = []
         if old and old.get("head") != new["head"]:
             changes.append(("head-changed", new["head"][:12]))
@@ -221,10 +247,12 @@ class Follower:
             changes.append(("state-changed", "draft" if new["draft"] else "ready for review"))
         if conflict and not (old or {}).get("conflict"):
             changes.append(("merge-conflict", "conflicts with its base"))
-        if mark and mark != (old or {}).get("checks"):
-            changes.append(("checks", verdict))
+        if news:
+            changes.append(("checks", checks["verdict"]))
         if self.signal(n, issue, changes):
             self.seen[n] = new
+        else:
+            self.rollups.pop(n, None)       # read and signal it again next time
 
     def closed(self, n):
         """Signal a PR that left the open list; False while it is open or unknown."""
@@ -234,28 +262,41 @@ class Follower:
             n, self.seen[n].get("issue"), [("state-changed", state.lower())])
 
     def tend(self, now, follow):
-        """Match the listeners to `follow`; returns True when one was started."""
+        """Match the listeners to `follow`; returns True when one was started or had ended."""
         gone = [n for n in self.listeners if n not in follow]
         for n in gone:
             self.listeners.pop(n).stop()
         if gone:                            # that may have freed a subscription: one more try each
             for x in self.listeners.values():
                 if x.refused:
-                    x.refused, x.fails, x.retry_at = False, MAX_FAILS - 1, now
+                    x.refused, x.strikes, x.retry_at = False, MAX_FAILS - 1, now
         for n in follow:
             self.listeners.setdefault(n, Listener(follow[n]))
-        started = False
+        changed = False
         for n, x in self.listeners.items():
             if x.proc is not None and x.proc.poll() is not None and not x.fds():
                 x.ended(now, self.backoff)
-                if x.refused and not self.said_refused:
+                changed = True
+            if x.proc is None and not x.refused and now >= x.retry_at:
+                x.start(now, self.events, self.guard.pid)
+                changed = True
+        return changed
+
+    def judge(self, asked_at, reachable):
+        """After a read: a listener that keeps ending is refused only while GitHub answers. In an outage every
+        listener ends, and none of that counts."""
+        for n, x in self.listeners.items():
+            if not reachable:
+                x.strikes = 0
+            elif self.was_down:
+                x.fails, x.retry_at = 0, asked_at
+            elif x.proc is None and x.strikes >= MAX_FAILS and x.ended_at < asked_at and not x.refused:
+                x.refused = True
+                if not self.said_refused:
                     self.said_refused = True
                     note(f"gh event listen is refused for pr-{n} ({x.last_err}); "
                          "a PR without a listener waits for the poll or the manager's tick")
-            if x.proc is None and not x.refused and now >= x.retry_at:
-                x.start(now, self.events, self.guard.pid)
-                started = True
-        return started
+        self.was_down = not reachable
 
     def all_refused(self):
         return bool(self.listeners) and all(x.refused for x in self.listeners.values())
@@ -268,6 +309,7 @@ class Follower:
                 asked = [t for t in asked if t > now]
                 next_poll, last_read = now + poll, now
                 fresh = self.read()
+                self.judge(now, fresh is not None)
                 follow = follow if fresh is None else fresh
                 now = time.monotonic()
             look = self.tend(now, follow)
