@@ -170,7 +170,7 @@ eq "an unknown one is noted" "$(grep -c 'manager.events: ignored nope, 3;' "$ERR
 prs "$(pr 12 feature/issue-7 "$(checks SUCCESS 2026-01-01T00:00:01Z) | .headRefOid = \"ccc\"")"
 check "a selected change is signalled" has "github|pr-12|head-changed|ccc (issue #7)"
 eq "and no other" "$(signals | wc -l | tr -d ' ')" 1
-for bad in '[[[' '{"12": {"head": "aaa", "checks": "failure x"}}' '{"12": {"head": "aaa", "checks": {"runs": {"a": 1}}}}'; do
+for bad in '[[[' '{"12": {"head": "ccc", "checks": "failure x"}}' '{"12": {"head": "ccc", "checks": {"runs": {"a": 1}}}}'; do
   stop_src; echo "$bad" > "$INBOX.prs"; start --poll 0.2; check "a bad state file does not stop it: $bad" listening 12
 done
 
