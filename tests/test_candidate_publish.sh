@@ -173,6 +173,81 @@ SH
   git --git-dir "$ORIGIN" update-ref refs/heads/master "$S1"
 fi
 
+# ── library: an interrupted publisher stops its judge and takes the ref back (#635) ─
+cat > "$TMP/send-signal.py" <<'PY'
+# <signal> <ready file> <command...>: start the command with default signals, signal that one
+# process once the ready file exists, print "<exit, 128+n for a signal> <prompt|slow>".
+import os, signal, subprocess, sys, time
+sig, ready = getattr(signal, "SIG" + sys.argv[1]), sys.argv[2]
+def defaults():
+    for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGPIPE):
+        signal.signal(s, signal.SIG_DFL)
+p = subprocess.Popen(sys.argv[3:], preexec_fn=defaults)
+end = time.time() + 30
+while not os.path.exists(ready) and time.time() < end and p.poll() is None:
+    time.sleep(0.05)
+time.sleep(0.3)
+t = time.time(); p.send_signal(sig)
+try:
+    rc = p.wait(40)
+except subprocess.TimeoutExpired:
+    p.kill(); rc = p.wait()
+print(rc if rc >= 0 else 128 - rc, "prompt" if time.time() - t < 15 else "slow")
+PY
+cat > "$TMP/publish.sh" <<'SH'
+source "$1"; eval "$5"
+candidate_publish "$2" origin "$3" master "$4" 2>/dev/null
+echo "returned $? $CANDIDATE_WHY" > "$6"
+SH
+# The judge and a child of its own record their pids, then outlast the test.
+LONG_JUDGE="sleep 60 & echo \"\$\$ \$!\" > '$TMP/pids.tmp'; mv '$TMP/pids.tmp' '$TMP/pids'; wait"
+judge_left() {  # prints the judge processes still alive (a zombie is not), and ends them
+  local p
+  [ -e "$TMP/pids" ] || { echo "judge never ran"; return; }
+  for p in $(cat "$TMP/pids"); do
+    case "$(ps -o stat= -p "$p" 2>/dev/null)" in ''|Z*) ;; *) echo "$p"; kill -9 "$p" ;; esac
+  done
+}
+interrupt() {  # <signal> <id> <caller setup> <ready file>: sets GOT
+  rm -f "$TMP/pids" "$TMP/returned"
+  GOT=$(python3 "$TMP/send-signal.py" "$1" "$4" bash "$TMP/publish.sh" "$S/candidate-publish-fns.sh" "$W" "$S2" "$2" "$3" "$TMP/returned" 2>/dev/null)
+}
+drop_cands() { local r; for r in $(cands); do git --git-dir "$ORIGIN" update-ref -d "$r"; done; }
+for c in INT:130 TERM:143 HUP:129; do
+  sig=${c%:*}
+  AUTOCODER_PUBLISH_JUDGE_CMD="$LONG_JUDGE" interrupt "$sig" "s$sig" "" "$TMP/pids"
+  eq "SIG$sig: the publisher still dies of it, promptly" "${c#*:} prompt" "$GOT"
+  eq "SIG$sig: the judge and its child are gone" "" "$(judge_left)"
+  eq "SIG$sig: the candidate ref is deleted" "" "$(cands)"; drop_cands
+done
+eq "signal: master untouched" "$S1" "$(tip)"
+AUTOCODER_PUBLISH_JUDGE_CMD="trap '' TERM; $LONG_JUDGE" interrupt TERM sdeaf "" "$TMP/pids"
+eq "signal: a judge that ignores SIGTERM is killed" "143 prompt " "$GOT $(judge_left)"
+eq "signal: its candidate ref is deleted" "" "$(cands)"; drop_cands
+rm -f "$TMP/polled"
+AUTOCODER_PUBLISH_JUDGE_INTERVAL=60 AUTOCODER_PUBLISH_JUDGE_CMD="echo '::autocoder::judge=PENDING::'; : > '$TMP/polled'" \
+  interrupt TERM spoll "" "$TMP/polled"
+eq "signal between polls: does not wait out the interval" "143 prompt" "$GOT"
+eq "signal between polls: the candidate ref is deleted" "" "$(cands)"; drop_cands
+# The caller's own handling still decides what the signal does.
+AUTOCODER_PUBLISH_JUDGE_CMD="$LONG_JUDGE" interrupt TERM strap "trap 'echo ran >> \"$TMP/caller\"' TERM" "$TMP/pids"
+eq "caller's trap: runs once, and the caller carries on" "0 prompt ran" "$GOT $(cat "$TMP/caller" 2>/dev/null)"
+grep -q '^returned 30 .*SIGTERM' "$TMP/returned" 2>/dev/null && ok "caller's trap: rc 30, and the reason names the signal" \
+  || bad "caller's trap: $(cat "$TMP/returned" 2>&1)"
+eq "caller's trap: judge gone, ref deleted" "" "$(judge_left)$(cands)"; drop_cands
+AUTOCODER_PUBLISH_JUDGE_CMD=": > '$TMP/pids'; sleep 2; echo '::autocoder::judge=FAIL::'" interrupt HUP signore "trap '' HUP" "$TMP/pids"
+grep -q '^returned 20 ' "$TMP/returned" 2>/dev/null && ok "a signal the caller ignores stays ignored" || bad "ignored HUP: $GOT $(cat "$TMP/returned" 2>&1)"
+drop_cands
+judge_plan 20 FAIL
+TRAPS=$(trap 'echo "it'\''s mine"' TERM; trap '' HUP; trap - INT
+  trap -p INT TERM HUP > "$TMP/t1"; candidate_publish "$W" origin "$S2" master c20 2>/dev/null
+  trap -p INT TERM HUP > "$TMP/t2"; cmp "$TMP/t1" "$TMP/t2" 2>&1 && echo same)
+eq "the caller's traps are as they were afterwards" same "$TRAPS"
+# A verdict from a process that outlives the judge's shell still counts (fail closed).
+AUTOCODER_PUBLISH_JUDGE_CMD="(sleep 1; echo '::autocoder::judge=FAIL::') & echo '::autocoder::judge=PASS::'" \
+  candidate_publish "$W" origin "$S2" master c21 2>/dev/null; RC=$?
+eq "a late FAIL line still wins" "20 $S1" "$RC $(tip)"
+
 # ── library: PASS, but the branch moved (never a force push) ─────────────────
 S3=$(mk f3 three.txt "$S1"); S4=$(mk f4 four.txt "$S1")
 git --git-dir "$ORIGIN" update-ref refs/heads/master "$S3"
@@ -219,6 +294,13 @@ S6=$(mk f6 six.txt "$S5")
 OUT=$(AUTOCODER_PUBLISH_JUDGE_CMD="" pub publish --sha "$S6" --issues 54); RC=$?
 eq "publisher off: lands directly with the judge unset" "0 $S6" "$RC $(tip)"
 grep -q 'basis=tested' <<<"$OUT" && ok "publisher off: today's basis" || bad "publisher off: $OUT"
+
+S7=$(mk f7 seven.txt "$S6"); rm -f "$TMP/pids"
+GOT=$(AUTOCODER_PUBLISH_JUDGE_CMD="$LONG_JUDGE" python3 "$TMP/send-signal.py" TERM "$TMP/pids" \
+  bash "$S/publisher.sh" publish --sha "$S7" --issues 56 --repo "$W" --branch master 2>/dev/null | tail -1)
+eq "publisher SIGTERM: dies of it with the judge gone and the ref deleted" "143 prompt " "$GOT $(judge_left)$(cands)"
+eq "publisher SIGTERM: its own cleanup still removes the scratch worktree" 1 "$(git -C "$W" worktree list | wc -l)"
+drop_cands
 
 # ── merge-to-integration.sh ──────────────────────────────────────────────────
 export ISSUE_SOURCE=file AUTOCODER_SPOT_CHECK_RATE=0 AUTOCODER_MERGE_QUEUE=0

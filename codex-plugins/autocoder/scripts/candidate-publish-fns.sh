@@ -19,8 +19,8 @@
 # no verdict is an error; AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS of them in a row, or no verdict
 # within AUTOCODER_PUBLISH_JUDGE_TIMEOUT seconds, means the judge could not rule. That is an
 # infrastructure refusal, never a pass.
-# It runs unattended: its stdin is empty, and under timeout(1) it has no terminal, so a judge that
-# asks a question fails at once instead of waiting for an answer (#632).
+# It runs unattended: its stdin is empty and, where setsid(1) or perl exists, it has no terminal, so
+# a judge that asks a question fails at once instead of waiting for an answer (#632).
 #
 # Configuration (environment):
 #   AUTOCODER_PUBLISH_CANDIDATE_PREFIX  e.g. autocoder/candidate (no refs/heads/, no trailing /)
@@ -38,6 +38,10 @@
 #   rc 20  FAIL: the branch is untouched; CANDIDATE_FAILED holds the judge's failing names
 #   rc 30  the judge could not rule (error cap or ceiling): infrastructure, never a pass
 #   rc 31  the candidate ref could not be pushed
+# INT, TERM or HUP ends the judge's process group and deletes the candidate ref, then reaches the
+# caller as if candidate_publish were not there: its trap runs, or it dies of the signal (#635). A
+# caller whose trap returns gets rc 30. A signal the caller ignores stays ignored. Call it from a
+# script: with job control on (an interactive shell) the judge's process group is not known.
 # Every outcome deletes the candidate ref. CANDIDATE_WHY says what happened. Git network calls
 # are bounded like the merge job's own (git_net_long); a judge run is bounded by
 # AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT.
@@ -61,32 +65,119 @@ _cand_delete_ref() {  # <repo> <remote> <ref> <sha>: never fatal
     || echo "candidate: could not delete $3 on $2 (delete it by hand)" >&2
 }
 
+# The functions below share candidate_publish's locals: _cand_sig (the signal that interrupted it,
+# or empty), _cand_pid (the background job being waited for, or empty) and _cand_tmp.
+
+_cand_kill() {  # <signal>: to the job's process group, or to the job alone when it has none
+  kill -s "$1" -- "-$_cand_pid" 2>/dev/null || kill -s "$1" "$_cand_pid" 2>/dev/null
+}
+
+_cand_on_signal() {  # <signal>: the trap; ending the job is what makes the wait return
+  _cand_sig="$1"
+  [ -z "$_cand_pid" ] || _cand_kill TERM
+}
+
+# Wait for <pid>; returns its status, or at once when a signal arrives. Bash runs a trap only after
+# a foreground command ends, so everything that can take long runs in the background under wait.
+_cand_wait() {
+  local rc=0
+  while [ -z "$_cand_sig" ]; do
+    rc=0; wait "$1" || rc=$?
+    # Over 128 may also mean that another of the caller's traps cut the wait short.
+    { [ "$rc" -gt 128 ] && kill -0 "$1" 2>/dev/null; } || break
+  done
+  return "$rc"
+}
+
+_cand_sleep() {
+  sleep "$1" & _cand_pid=$!
+  _cand_wait "$_cand_pid" || true
+  [ -z "$_cand_sig" ] || _cand_kill TERM
+  _cand_pid=""
+}
+
+# Run the judge once: its output goes to $_cand_tmp/out, its status is the return code.
+_cand_judge() {
+  local rc=0 reader
+  # A pipe, not a plain file: the output ends when the last writer exits, not when the judge's shell
+  # does, so a late FAIL line is never missed.
+  rm -f "$_cand_tmp/pipe"; mkfifo "$_cand_tmp/pipe" || return 1
+  cat "$_cand_tmp/pipe" > "$_cand_tmp/out" & reader=$!
+  (
+    # Bash starts a background command with INT and QUIT ignored; the judge must not inherit that.
+    for s in INT QUIT; do grep -q "^trap -- '' SIG$s" "$_cand_tmp/ignored" || trap - "$s"; done
+    cd "$repo" || exit 1
+    export AUTOCODER_CANDIDATE_REF="$ref" AUTOCODER_CANDIDATE_SHA="$sha" \
+      AUTOCODER_CANDIDATE_BRANCH="$branch" AUTOCODER_CANDIDATE_REMOTE="$remote"
+    exec ${runner[@]+"${runner[@]}"} bash -c "$AUTOCODER_PUBLISH_JUDGE_CMD"
+  ) </dev/null >"$_cand_tmp/pipe" 2>&1 & _cand_pid=$!
+  _cand_wait "$_cand_pid" || rc=$?
+  _cand_wait "$reader" || true
+  if [ -n "$_cand_sig" ]; then
+    _cand_kill TERM; kill "$reader" 2>/dev/null   # again: the signal may have come before _cand_pid was set
+  else
+    _cand_pid=""
+  fi
+  return "$rc"
+}
+
+# After a signal: delete the candidate ref while the judge winds down, then kill what is left of it.
+_cand_interrupted() {  # returns 30
+  local n=0
+  CANDIDATE_WHY="interrupted by SIG$_cand_sig before $ref was ruled on; $branch untouched"
+  AUTOCODER_GIT_TIMEOUT_LONG=30 _cand_delete_ref "$repo" "$remote" "$ref" "$sha"
+  if [ -n "$_cand_pid" ]; then
+    while [ "$n" -lt 5 ] && kill -0 -- "-$_cand_pid" 2>/dev/null; do sleep 1; n=$((n + 1)); done
+    _cand_kill KILL
+  fi
+  return 30
+}
+
 candidate_publish() {
+  local _cand_sig="" _cand_pid="" _cand_tmp s rc=0
+  CANDIDATE_FAILED="" CANDIDATE_WHY="" CANDIDATE_REF=""
+  _cand_tmp=$(mktemp -d) || { CANDIDATE_WHY="could not make a temporary directory"; return 31; }
+  # To a file, not $(trap -p): a subshell may not show its parent's traps.
+  trap -p INT TERM HUP > "$_cand_tmp/traps"
+  trap -p INT QUIT TERM HUP | grep "^trap -- '' " > "$_cand_tmp/ignored"
+  for s in INT TERM HUP; do
+    grep -q " SIG$s\$" "$_cand_tmp/ignored" || trap "_cand_on_signal $s" "$s"
+  done
+  _cand_publish "$@" || rc=$?
+  for s in INT TERM HUP; do
+    grep -q " SIG$s\$" "$_cand_tmp/ignored" || trap - "$s"
+  done
+  eval "$(cat "$_cand_tmp/traps")"
+  rm -rf "$_cand_tmp"
+  [ -z "$_cand_sig" ] || kill -s "$_cand_sig" "${BASHPID:-$$}"
+  return "$rc"
+}
+
+_cand_publish() {  # candidate_publish without its signal handling
   local repo="$1" remote="$2" sha="$3" branch="$4" id="$5"
   local prefix="${AUTOCODER_PUBLISH_CANDIDATE_PREFIX%/}" ref out rc verdict errors=0 deadline
   local interval timeout max_errors run_timeout
   local -a runner=()
   run_timeout=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT:-}" 600)
-  if command -v timeout >/dev/null 2>&1; then
-    runner=(timeout -k 5 "$run_timeout")
-    # timeout(1) moves the judge to a background process group, where a read of the terminal stops
-    # it until the limit. In a session of its own, opening /dev/tty fails instead (#632). The
-    # session wraps timeout, not the judge, so the limit still ends the judge's whole group.
-    # Not python3: it would hand the judge an ignored SIGPIPE and a changed LC_CTYPE. macOS has
-    # perl but no setsid(1). $(...) below never makes the command a group leader, so setsid(1)
-    # execs it in place and does not fork.
-    if command -v setsid >/dev/null 2>&1; then
-      runner=(setsid "${runner[@]}")
-    elif command -v perl >/dev/null 2>&1; then
-      runner=(perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127' "${runner[@]}")
-    fi
+  if command -v timeout >/dev/null 2>&1; then runner=(timeout -k 5 "$run_timeout"); fi
+  # timeout(1) moves the judge to a background process group, where a read of the terminal stops
+  # it until the limit. In a session of its own, opening /dev/tty fails instead (#632), and the
+  # judge's process group is the pid we started, which a signal can end (#635). The session wraps
+  # timeout, not the judge, so the limit still ends the judge's whole group.
+  # Not python3: it would hand the judge an ignored SIGPIPE and a changed LC_CTYPE. macOS has
+  # perl but no setsid(1). Without job control a background command is never a group leader, so
+  # setsid(1) execs it in place and does not fork.
+  if command -v setsid >/dev/null 2>&1; then
+    runner=(setsid ${runner[@]+"${runner[@]}"})
+  elif command -v perl >/dev/null 2>&1; then
+    runner=(perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127' ${runner[@]+"${runner[@]}"})
   fi
   interval=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_INTERVAL:-}" 30)
   timeout=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_TIMEOUT:-}" 3600)
   max_errors=$(_cand_posint "${AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS:-}" 5)
   prefix="${prefix#refs/heads/}"
   ref="refs/heads/${prefix}/${id}"
-  CANDIDATE_FAILED="" CANDIDATE_WHY="" CANDIDATE_REF="$ref"
+  CANDIDATE_REF="$ref"
 
   if ! git -C "$repo" check-ref-format "$ref"; then
     CANDIDATE_WHY="candidate ref '$ref' is not a valid ref name (check AUTOCODER_PUBLISH_CANDIDATE_PREFIX)"
@@ -100,10 +191,10 @@ candidate_publish() {
 
   deadline=$(( $(date +%s) + timeout ))
   while :; do
-    out=$(cd "$repo" && AUTOCODER_CANDIDATE_REF="$ref" AUTOCODER_CANDIDATE_SHA="$sha" \
-      AUTOCODER_CANDIDATE_BRANCH="$branch" AUTOCODER_CANDIDATE_REMOTE="$remote" \
-      ${runner[@]+"${runner[@]}"} bash -c "$AUTOCODER_PUBLISH_JUDGE_CMD" </dev/null 2>&1); rc=$?
-    out=$(printf '%s\n' "$out" | tr -d '\r')
+    [ -z "$_cand_sig" ] || { _cand_interrupted; return; }
+    rc=0; _cand_judge || rc=$?
+    [ -z "$_cand_sig" ] || { _cand_interrupted; return; }
+    out=$(tr -d '\r' < "$_cand_tmp/out")
     verdict=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*::autocoder::judge=(PASS|FAIL|PENDING)::[[:space:]]*$/\1/p')
     # Not `printf | grep -q`: grep stops at the first match, and under the caller's pipefail the
     # SIGPIPE that gives printf would make a FAIL look like no match (#642).
@@ -138,6 +229,6 @@ candidate_publish() {
       CANDIDATE_WHY="the judge did not rule on $ref within ${timeout}s (AUTOCODER_PUBLISH_JUDGE_TIMEOUT)"
       _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 30
     fi
-    sleep "$interval"
+    _cand_sleep "$interval"
   done
 }
