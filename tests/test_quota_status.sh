@@ -130,6 +130,14 @@ codex_log 16 100 "" 90000
 check "a stale codex window at 100% is still exhausted" "$(st "$(run)" codex)" exhausted
 codex_log 20 35 "" 600 b; touch -d "@$((NOW - 5))" "$CODEX/sessions/2026/11/28/rollout-b.jsonl"
 check "the newest reading wins over the last log touched" "$(cx "$(run)" '.windows[0]|"\(.used_percent|floor) \(.age_seconds)"')" "20 600"
+codex_log 100 35 "" 31
+printf '{"timestamp":"%s","payload":{"rate_limits":{"limit_id":"premium","primary":null,"secondary":null}}}\n{"timestamp":"2026","payload":{"rate_limits"\n' \
+  "$(iso $((NOW - 30)))" >> "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
+touch -d "@$NOW" "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
+check "a reading with null windows does not hide the one before it, or let an older log win" "$(cx "$(run)" '"\(.status) \(.windows[0].age_seconds)"')" "exhausted 31"
+printf '{"rate_limits":%s' "$(head -c 200000 /dev/zero | tr '\0' '[')" >> "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
+touch -d "@$NOW" "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
+check "nor does a half-written or absurdly nested line" "$(st "$(run)" codex)" exhausted
 rm -f "$CODEX/sessions/2026/11/28/rollout-b.jsonl"
 
 echo "── a file of the wrong shape costs only its own provider (#644) ──"

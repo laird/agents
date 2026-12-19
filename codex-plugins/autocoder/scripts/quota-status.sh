@@ -165,23 +165,28 @@ def claude_windows():
 
 def codex_reading(path):
     """The last usable reading in one session log: (timestamp, windows, credits), or None."""
-    last = None
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if '"rate_limits"' in line:
-                    last = line
-        ev = obj(json.loads(last)) if last else {}
-    except (OSError, ValueError):
+            lines = [line for line in fh if '"rate_limits"' in line]
+    except OSError:
         return None
-    rl, seen, out = obj(obj(ev.get("payload")).get("rate_limits")), ev.get("timestamp"), []
-    for key in ("primary", "secondary"):
-        r = obj(rl.get(key))
-        mins = number(r.get("window_minutes"))
-        label = {300: "5h", 10080: "7d"}.get(mins) or (f"{mins:.0f}m" if mins else key)
-        w = window(label, r.get("used_percent"), mins, r.get("resets_at"), seen, seen)
-        if w: out.append(w)
-    return (seen, out, obj(rl.get("credits")) or None) if out else None
+    # Backwards to the first with a window: as a limit runs out, Codex follows the
+    # real reading with "premium" ones whose windows are null.
+    for line in reversed(lines):
+        try:
+            ev = obj(json.loads(line))
+        except (ValueError, RecursionError):
+            continue
+        rl, seen, out = obj(obj(ev.get("payload")).get("rate_limits")), ev.get("timestamp"), []
+        for key in ("primary", "secondary"):
+            r = obj(rl.get(key))
+            mins = number(r.get("window_minutes"))
+            label = {300: "5h", 10080: "7d"}.get(mins) or (f"{mins:.0f}m" if mins else key)
+            w = window(label, r.get("used_percent"), mins, r.get("resets_at"), seen, seen)
+            if w: out.append(w)
+        if out:
+            return seen, out, obj(rl.get("credits")) or None
+    return None
 
 def codex_windows():
     logs = sorted(((os.path.getmtime(p), p) for p in
