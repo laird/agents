@@ -70,6 +70,7 @@ cat > "$TMP/ssh" <<STUB
 #!/bin/bash
 [ -z "\${SSH_STALL:-}" ] || { echo \$\$ > "$TMP/ssh.pid"; sleep 300; exit 1; }
 if read -r answer 2>/dev/null </dev/tty; then echo "read '\$answer'"; else echo "no terminal"; fi >> "$TMP/ssh.log"
+echo "\${SSH_ASKPASS_REQUIRE:-unset}" > "$TMP/askpass"
 exit 255
 STUB
 chmod +x "$TMP/ssh"
@@ -101,6 +102,14 @@ else
   eq "ssh prompt on a terminal: git_net fails with git's own status, not the limit" "128" "$(cat "$TMP/rc" 2>/dev/null)"
   eq "ssh finds no terminal to prompt on" "no terminal" "$(cat "$TMP/ssh.log" 2>/dev/null)"
   [ "$ELAPSED" -lt 6 ] && ok "and returns at once (${ELAPSED}s)" || bad "took ${ELAPSED}s: stopped until the limit"
+  # Without a terminal, a desktop's ssh would ask in a window and wait there until the limit.
+  eq "and is told not to ask in a window instead" "never" "$(cat "$TMP/askpass" 2>/dev/null)"
+  SSH_ASKPASS_REQUIRE=force on_pty +m "$PATH"
+  eq "a caller's own SSH_ASKPASS_REQUIRE is kept" "force" "$(cat "$TMP/askpass" 2>/dev/null)"
+  "$PY" -c 'import subprocess, sys; subprocess.run(sys.argv[1:], start_new_session=True)' \
+    env -u SSH_ASKPASS_REQUIRE GIT_SSH_COMMAND="$TMP/ssh" "$BASH" -c \
+    "source '$S/git-net-fns.sh'; git_net ls-remote ssh://host.invalid/r" >/dev/null 2>&1
+  eq "a caller with no terminal keeps its askpass helper" "unset" "$(cat "$TMP/askpass" 2>/dev/null)"
 
   # Under job control the command leads its process group, where a bare setsid(1) forks and
   # reports 0 at once: a failed fetch would look like a success.

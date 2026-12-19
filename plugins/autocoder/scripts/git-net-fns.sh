@@ -34,7 +34,16 @@ git_net() {
     fi
     # A subshell with a command after the call, so the call never leads a process group (it
     # would under `set -m`): there setsid(1) forks and reports 0 before git has run.
-    ( GIT_TERMINAL_PROMPT=0 "${cmd[@]}" "$@"; exit $? )
+    (
+      # With no terminal, ssh on a desktop asks in an askpass window instead, and waits there
+      # until the limit. Where the caller has a terminal, and so never got that window, turn it
+      # off; a caller without one, or who set the variable, keeps what they have.
+      if { : </dev/tty; } 2>/dev/null; then
+        export SSH_ASKPASS_REQUIRE="${SSH_ASKPASS_REQUIRE:-never}"
+      fi
+      GIT_TERMINAL_PROMPT=0 "${cmd[@]}" "$@"
+      exit $?
+    )
   else
     GIT_TERMINAL_PROMPT=0 "${cmd[@]}" "$@"
   fi
