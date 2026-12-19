@@ -40,8 +40,7 @@
 #   rc 31  the candidate ref could not be pushed
 # INT, TERM or HUP ends the judge's process group and deletes the candidate ref, then reaches the
 # caller as if candidate_publish were not there: its trap runs, or it dies of the signal (#635). A
-# caller whose trap returns gets rc 30. A signal the caller ignores stays ignored. Call it from a
-# script: with job control on (an interactive shell) the judge's process group is not known.
+# caller whose trap returns gets rc 30. A signal the caller ignores stays ignored.
 # Every outcome deletes the candidate ref. CANDIDATE_WHY says what happened. Git network calls
 # are bounded like the merge job's own (git_net_long); a judge run is bounded by
 # AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT.
@@ -60,27 +59,32 @@ _cand_posint() {  # <value> <default>: the value when it is a positive integer, 
   if [[ "$1" =~ ^[1-9][0-9]*$ ]]; then echo "$1"; else echo "$2"; fi
 }
 
-_cand_delete_ref() {  # <repo> <remote> <ref> <sha>: never fatal
+_cand_delete_ref() {  # <repo> <remote> <ref> <sha>
   git_net_long -C "$1" push -q "$2" ":$3" --force-with-lease="$3:$4" >/dev/null 2>&1 \
-    || echo "candidate: could not delete $3 on $2 (delete it by hand)" >&2
+    || { echo "candidate: could not delete $3 on $2 (delete it by hand)" >&2; return 1; }
 }
 
 # The functions below share candidate_publish's locals: _cand_sig (the signal that interrupted it,
-# or empty), _cand_pid (the background job being waited for, or empty) and _cand_tmp.
+# or empty), _cand_pid (the background job being waited for, or empty), _cand_tmp and _cand_traps.
 
-_cand_kill() {  # <signal>: to the job's process group, or to the job alone when it has none
-  kill -s "$1" -- "-$_cand_pid" 2>/dev/null || kill -s "$1" "$_cand_pid" 2>/dev/null
+_cand_ignored() {  # <signal>: rc 0 when the caller ignores it
+  case "$_cand_traps" in *"trap -- '' SIG$1"*) return 0 ;; esac
+  return 1
+}
+
+_cand_term() {  # TERM to the job's process group, or to the job alone when it has no group (yet)
+  kill -s TERM -- "-$_cand_pid" 2>/dev/null || kill -s TERM "$_cand_pid" 2>/dev/null || true
 }
 
 _cand_on_signal() {  # <signal>: the trap; ending the job is what makes the wait return
   _cand_sig="$1"
-  [ -z "$_cand_pid" ] || _cand_kill TERM
+  [ -z "$_cand_pid" ] || _cand_term
 }
 
-# Wait for <pid>; returns its status, or at once when a signal arrives. Bash runs a trap only after
-# a foreground command ends, so everything that can take long runs in the background under wait.
+# Wait for <pid>; returns its status, or over 128 at once when a signal arrives. Bash runs a trap
+# only after a foreground command ends, so what can take long runs in the background under wait.
 _cand_wait() {
-  local rc=0
+  local rc=130
   while [ -z "$_cand_sig" ]; do
     rc=0; wait "$1" || rc=$?
     # Over 128 may also mean that another of the caller's traps cut the wait short.
@@ -91,64 +95,105 @@ _cand_wait() {
 
 _cand_sleep() {
   sleep "$1" & _cand_pid=$!
+  [ -z "$_cand_sig" ] || _cand_term   # the signal came before _cand_pid was set
   _cand_wait "$_cand_pid" || true
-  [ -z "$_cand_sig" ] || _cand_kill TERM
   _cand_pid=""
 }
 
-# Run the judge once: its output goes to $_cand_tmp/out, its status is the return code.
+# Run the judge once: its output goes to $_cand_tmp/out, its status is the return code. Output that
+# could not be read in full is an error: a FAIL line may be in the part that is missing.
 _cand_judge() {
-  local rc=0 reader
+  local rc=0 read_rc=0 reader
   # A pipe, not a plain file: the output ends when the last writer exits, not when the judge's shell
   # does, so a late FAIL line is never missed.
-  rm -f "$_cand_tmp/pipe"; mkfifo "$_cand_tmp/pipe" || return 1
-  cat "$_cand_tmp/pipe" > "$_cand_tmp/out" & reader=$!
+  rm -f "$_cand_tmp/pipe"
+  : > "$_cand_tmp/out" && mkfifo "$_cand_tmp/pipe" || return 1
+  # The pipe is opened first: were the reader to fail before that, the judge would wait for it forever.
+  cat < "$_cand_tmp/pipe" > "$_cand_tmp/out" & reader=$!
   (
     # Bash starts a background command with INT and QUIT ignored; the judge must not inherit that.
-    for s in INT QUIT; do grep -q "^trap -- '' SIG$s" "$_cand_tmp/ignored" || trap - "$s"; done
+    for s in INT QUIT; do _cand_ignored "$s" || trap - "$s"; done
     cd "$repo" || exit 1
     export AUTOCODER_CANDIDATE_REF="$ref" AUTOCODER_CANDIDATE_SHA="$sha" \
       AUTOCODER_CANDIDATE_BRANCH="$branch" AUTOCODER_CANDIDATE_REMOTE="$remote"
     exec ${runner[@]+"${runner[@]}"} bash -c "$AUTOCODER_PUBLISH_JUDGE_CMD"
   ) </dev/null >"$_cand_tmp/pipe" 2>&1 & _cand_pid=$!
+  [ -z "$_cand_sig" ] || _cand_term   # the signal came before _cand_pid was set
   _cand_wait "$_cand_pid" || rc=$?
-  _cand_wait "$reader" || true
+  _cand_wait "$reader" || read_rc=$?
   if [ -n "$_cand_sig" ]; then
-    _cand_kill TERM; kill "$reader" 2>/dev/null   # again: the signal may have come before _cand_pid was set
-  else
-    _cand_pid=""
+    [ "$read_rc" -le 128 ] || kill "$reader" 2>/dev/null
+    return 130
   fi
+  _cand_pid=""
+  [ "$read_rc" -eq 0 ] || { echo "candidate: the judge's output could not be read in full" >&2; return 1; }
   return "$rc"
 }
 
-# After a signal: delete the candidate ref while the judge winds down, then kill what is left of it.
+# Push <refspec>; its output goes to $_cand_tmp/push. A signal ends the push and returns over 128.
+_cand_push() {
+  local rc=0
+  [ -z "$_cand_sig" ] || return 130   # never start a push after a request to stop
+  (
+    # Become the command git_net_long runs, so that _cand_pid is its process group.
+    if command -v timeout >/dev/null 2>&1; then timeout() { exec timeout "$@"; }; else git() { exec git "$@"; }; fi
+    git_net_long -C "$repo" push -q "$remote" "$1"
+  ) </dev/null >"$_cand_tmp/push" 2>&1 & _cand_pid=$!
+  [ -z "$_cand_sig" ] || _cand_term   # the signal came before _cand_pid was set
+  _cand_wait "$_cand_pid" || rc=$?
+  [ -n "$_cand_sig" ] || _cand_pid=""
+  return "$rc"
+}
+
+_cand_done() {  # <rc>: delete the candidate ref, then return <rc>; a signal does not stop the delete
+  _cand_pid=""
+  _cand_delete_ref "$repo" "$remote" "$ref" "$sha" &
+  _cand_wait $! || true
+  return "$1"
+}
+
+# After a signal: delete the candidate ref while the job winds down, then kill what is left of it.
+# Bounded to about 3 s, because whoever sent the signal may follow it with SIGKILL after 5 (the
+# sentinel) or 10 (the train), and the caller's own cleanup still has to run. A delete that needs
+# longer carries on in the background.
 _cand_interrupted() {  # returns 30
-  local n=0
-  CANDIDATE_WHY="interrupted by SIG$_cand_sig before $ref was ruled on; $branch untouched"
-  AUTOCODER_GIT_TIMEOUT_LONG=30 _cand_delete_ref "$repo" "$remote" "$ref" "$sha"
-  if [ -n "$_cand_pid" ]; then
-    while [ "$n" -lt 5 ] && kill -0 -- "-$_cand_pid" 2>/dev/null; do sleep 1; n=$((n + 1)); done
-    _cand_kill KILL
-  fi
+  local n=0 deleter left
+  CANDIDATE_WHY="interrupted by SIG$_cand_sig: ${1:-$ref was not ruled on; $branch untouched}"
+  AUTOCODER_GIT_TIMEOUT_LONG=30 _cand_delete_ref "$repo" "$remote" "$ref" "$sha" </dev/null >/dev/null 2>&1 & deleter=$!
+  while :; do
+    left=""
+    # Only the group: the job's own pid may have been reaped, and reused, by now.
+    if [ -n "$_cand_pid" ] && kill -0 -- "-$_cand_pid" 2>/dev/null; then left=1; fi
+    if [ "$n" -ge 3 ]; then
+      [ -z "$left" ] || kill -s KILL -- "-$_cand_pid" 2>/dev/null
+      break
+    fi
+    [ -n "$left" ] || kill -0 "$deleter" 2>/dev/null || break
+    sleep 1; n=$((n + 1))
+  done
   return 30
 }
 
 candidate_publish() {
-  local _cand_sig="" _cand_pid="" _cand_tmp s rc=0
+  local _cand_sig="" _cand_pid="" _cand_tmp _cand_traps s rc=0 monitor=""
   CANDIDATE_FAILED="" CANDIDATE_WHY="" CANDIDATE_REF=""
   _cand_tmp=$(mktemp -d) || { CANDIDATE_WHY="could not make a temporary directory"; return 31; }
-  # To a file, not $(trap -p): a subshell may not show its parent's traps.
-  trap -p INT TERM HUP > "$_cand_tmp/traps"
-  trap -p INT QUIT TERM HUP | grep "^trap -- '' " > "$_cand_tmp/ignored"
-  for s in INT TERM HUP; do
-    grep -q " SIG$s\$" "$_cand_tmp/ignored" || trap "_cand_on_signal $s" "$s"
-  done
+  # Through a file, not $(trap -p): a subshell may not show its parent's traps. The last line proves
+  # that all of it was written; without it, restoring would drop the caller's traps.
+  { trap -p INT QUIT TERM HUP; echo "# end"; } > "$_cand_tmp/traps" 2>/dev/null || true
+  _cand_traps=$(<"$_cand_tmp/traps")
+  case "$_cand_traps" in
+    *"# end") ;;
+    *) rm -rf "$_cand_tmp"; CANDIDATE_WHY="could not write to the temporary directory"; return 31 ;;
+  esac
+  # With job control on, setsid(1) would fork and the judge's exit status would be lost.
+  case $- in *m*) monitor=1; set +m ;; esac
+  for s in INT TERM HUP; do _cand_ignored "$s" || trap "_cand_on_signal $s" "$s"; done
   _cand_publish "$@" || rc=$?
-  for s in INT TERM HUP; do
-    grep -q " SIG$s\$" "$_cand_tmp/ignored" || trap - "$s"
-  done
-  eval "$(cat "$_cand_tmp/traps")"
   rm -rf "$_cand_tmp"
+  for s in INT TERM HUP; do _cand_ignored "$s" || trap - "$s"; done
+  eval "$_cand_traps"
+  [ -z "$monitor" ] || set -m
   [ -z "$_cand_sig" ] || kill -s "$_cand_sig" "${BASHPID:-$$}"
   return "$rc"
 }
@@ -183,8 +228,9 @@ _cand_publish() {  # candidate_publish without its signal handling
     CANDIDATE_WHY="candidate ref '$ref' is not a valid ref name (check AUTOCODER_PUBLISH_CANDIDATE_PREFIX)"
     return 31
   fi
-  if ! out=$(git_net_long -C "$repo" push -q "$remote" "$sha:$ref" 2>&1); then
-    CANDIDATE_WHY="could not push the candidate $ref: $(printf '%s' "$out" | tr '\n' ' ')"
+  if ! _cand_push "$sha:$ref"; then
+    [ -z "$_cand_sig" ] || { _cand_interrupted; return; }
+    CANDIDATE_WHY="could not push the candidate $ref: $(tr '\n' ' ' < "$_cand_tmp/push")"
     return 31
   fi
   echo "candidate: pushed ${sha:0:10} to $ref; judging before $branch moves" >&2
@@ -194,7 +240,7 @@ _cand_publish() {  # candidate_publish without its signal handling
     [ -z "$_cand_sig" ] || { _cand_interrupted; return; }
     rc=0; _cand_judge || rc=$?
     [ -z "$_cand_sig" ] || { _cand_interrupted; return; }
-    out=$(tr -d '\r' < "$_cand_tmp/out")
+    out=$(tr -d '\r' < "$_cand_tmp/out") || rc=1
     verdict=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*::autocoder::judge=(PASS|FAIL|PENDING)::[[:space:]]*$/\1/p')
     if printf '%s\n' "$verdict" | grep -qx FAIL; then verdict=FAIL; else verdict=$(printf '%s\n' "$verdict" | tail -1); fi
     if [ "$rc" -ne 0 ] || [ -z "$verdict" ]; then
@@ -202,27 +248,28 @@ _cand_publish() {  # candidate_publish without its signal handling
       echo "candidate: judge error $errors/$max_errors (exit $rc, verdict ${verdict:-none}): $(printf '%s' "$out" | tail -3 | tr '\n' ' ')" >&2
       if [ "$errors" -ge "$max_errors" ]; then
         CANDIDATE_WHY="the judge could not rule on $ref: $errors consecutive errors (last exit $rc)"
-        _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 30
+        _cand_done 30; return
       fi
     else
       errors=0
       case "$verdict" in
         PASS)
-          if out=$(git_net_long -C "$repo" push -q "$remote" "$sha:refs/heads/$branch" 2>&1); then
+          if _cand_push "$sha:refs/heads/$branch"; then
             CANDIDATE_WHY="judge PASS on ${sha:0:10}; $branch fast-forwarded"
-            _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 0
+            _cand_done 0; return
           fi
-          CANDIDATE_WHY="judge PASS on ${sha:0:10}, but $branch did not fast-forward: $(printf '%s' "$out" | tr '\n' ' ')"
-          _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 10 ;;
+          [ -z "$_cand_sig" ] || { _cand_interrupted "judge PASS on ${sha:0:10}; $branch may have moved to it"; return; }
+          CANDIDATE_WHY="judge PASS on ${sha:0:10}, but $branch did not fast-forward: $(tr '\n' ' ' < "$_cand_tmp/push")"
+          _cand_done 10; return ;;
         FAIL)
           CANDIDATE_FAILED=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*::autocoder::judge-failed=(.+)::[[:space:]]*$/\1/p' | tr ' ' '_' | paste -sd' ' -)
           CANDIDATE_WHY="judge FAIL on ${sha:0:10}${CANDIDATE_FAILED:+: $CANDIDATE_FAILED}; $branch untouched"
-          _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 20 ;;
+          _cand_done 20; return ;;
       esac
     fi
     if [ "$(date +%s)" -ge "$deadline" ]; then
       CANDIDATE_WHY="the judge did not rule on $ref within ${timeout}s (AUTOCODER_PUBLISH_JUDGE_TIMEOUT)"
-      _cand_delete_ref "$repo" "$remote" "$ref" "$sha"; return 30
+      _cand_done 30; return
     fi
     _cand_sleep "$interval"
   done

@@ -221,6 +221,34 @@ AUTOCODER_PUBLISH_JUDGE_INTERVAL=60 AUTOCODER_PUBLISH_JUDGE_CMD="echo '::autocod
   interrupt TERM spoll "" "$TMP/polled"
 eq "signal between polls: does not wait out the interval" "143 prompt" "$GOT"
 eq "signal between polls: the candidate ref is deleted" "" "$(cands)"; drop_cands
+# A remote that stalls must not hold the publisher: its caller may be SIGKILLed 5 s after the TERM.
+REAL_GIT=$(command -v git); mkdir -p "$TMP/slow"
+cat > "$TMP/slow/git" <<STUB
+#!/bin/bash
+case "\$* " in *push*"\$SLOW_PUSH"*) : > "$TMP/pushing"; sleep 20 ;; esac
+exec "$REAL_GIT" "\$@"
+STUB
+chmod +x "$TMP/slow/git"
+slow() {  # <push to stall> <id> <ready file>
+  rm -f "$TMP/pushing"; T0=$SECONDS
+  SLOW_PUSH="$1" PATH="$TMP/slow:$PATH" AUTOCODER_PUBLISH_JUDGE_CMD="$4" interrupt TERM "$2" "" "$3"
+  [ $((SECONDS - T0)) -lt 8 ] && GOT="$GOT soon" || GOT="$GOT after $((SECONDS - T0))s"
+}
+slow ":refs/heads/cand/" cslow "$TMP/pushing" true
+eq "signal during the candidate push: ends it at once" "143 prompt soon " "$GOT $(cands)"
+slow ":refs/heads/master" mslow "$TMP/pushing" "echo '::autocoder::judge=PASS::'"
+eq "signal during the integration push: ends it at once" "143 prompt soon $S1 " "$GOT $(tip) $(cands)"; drop_cands
+slow " :refs/heads/cand/" dslow "$TMP/pids" "$LONG_JUDGE"
+eq "signal while the delete stalls: the caller is not held up" "143 prompt soon " "$GOT $(judge_left)"; drop_cands
+# A stop request that arrives while the verdict is being read: nothing is pushed any more.
+cat > "$TMP/late.sh" <<'SH'
+source "$1"; trap 'echo stopped >/dev/null' TERM
+tr() { kill -TERM $$; command tr "$@"; }   # candidate_publish reads the judge's output with tr
+AUTOCODER_PUBLISH_JUDGE_CMD="echo '::autocoder::judge=PASS::'" candidate_publish "$2" origin "$3" master clate 2>/dev/null; echo "$?"
+SH
+eq "signal after the verdict, before the push: nothing lands" "30 $S1 " "$(bash "$TMP/late.sh" "$S/candidate-publish-fns.sh" "$W" "$S2") $(tip) $(cands)"; drop_cands
+git --git-dir "$ORIGIN" update-ref refs/heads/master "$S1"
+
 # The caller's own handling still decides what the signal does.
 AUTOCODER_PUBLISH_JUDGE_CMD="$LONG_JUDGE" interrupt TERM strap "trap 'echo ran >> \"$TMP/caller\"' TERM" "$TMP/pids"
 eq "caller's trap: runs once, and the caller carries on" "0 prompt ran" "$GOT $(cat "$TMP/caller" 2>/dev/null)"
@@ -239,6 +267,18 @@ eq "the caller's traps are as they were afterwards" same "$TRAPS"
 AUTOCODER_PUBLISH_JUDGE_CMD="(sleep 1; echo '::autocoder::judge=FAIL::') & echo '::autocoder::judge=PASS::'" \
   candidate_publish "$W" origin "$S2" master c21 2>/dev/null; RC=$?
 eq "a late FAIL line still wins" "20 $S1" "$RC $(tip)"
+
+# Output that was cut short (a full disk) may have lost a FAIL line: an error, never a pass.
+(cat() { head -1; return 1; }
+  AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=1 AUTOCODER_PUBLISH_JUDGE_CMD="printf '::autocoder::judge=PASS::\n::autocoder::judge=FAIL::\n'" \
+    candidate_publish "$W" origin "$S2" master c22 2>/dev/null); RC=$?
+eq "truncated judge output is an error, not a PASS" "30 $S1" "$RC $(tip)"
+(set -m; AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=1 AUTOCODER_PUBLISH_JUDGE_CMD="echo '::autocoder::judge=PASS::'; exit 1" \
+  candidate_publish "$W" origin "$S2" master c23 2>/dev/null; echo "$? $-" > "$TMP/monitor"); RC=$(cat "$TMP/monitor")
+case "$RC" in "30 "*m*) ok "job control on: a failing judge is still an error, and job control stays on" ;; *) bad "job control: $RC" ;; esac
+eq "job control on: master untouched" "$S1" "$(tip)"
+RC=$(set -eo pipefail; trap - INT QUIT TERM HUP; judge_plan 24 PASS; candidate_publish "$W" origin "$S1" master c24 2>/dev/null; echo "rc $?")
+eq "works under set -e and pipefail" "rc 0" "$RC"
 
 # ── library: PASS, but the branch moved (never a force push) ─────────────────
 S3=$(mk f3 three.txt "$S1"); S4=$(mk f4 four.txt "$S1")
