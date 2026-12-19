@@ -768,6 +768,17 @@ A run with no verdict and no live process is dead: re-run it, do not wait. The m
 `worker-verdict-watchdog.sh` re-prompts a pane that sat idle past a verdict, and its nudge is
 a defect report against this rule, not a service to rely on.
 
+When the step after a verdict belongs to the manager and not to you (it launches the
+train, or decides what a FAIL means), record the verdict on the issue first, then signal
+the manager's inbox (#640) so it need not wait for its next tick:
+
+```bash
+bash "${SCRIPT_DIR}/manager-signal.sh" "$ISSUE_NUM" verdict-ready "pre-check PASS" >/dev/null 2>&1 || true
+```
+
+This appends a line to a local file, and does nothing unless `manager.eventWatch` is on. It
+is not a message to another session. Don't signal for a verdict you act on yourself.
+
 After verification passes:
 
 ```bash
@@ -882,6 +893,8 @@ $(cat "$REVIEW_FILE")
   # again and the loop re-does the work every iteration until a human merges.
   issue_update "$LAND_NUM" --remove-label "working" 2>/dev/null || true
   issue_update "$LAND_NUM" --add-label "awaiting-integration" 2>/dev/null || true
+  # Wake a manager that watches its inbox (#640). Off by default; never changes this block's result.
+  bash "${SCRIPT_DIR}/manager-signal.sh" "$LAND_NUM" finished "PR open for review: ${LAND_BRANCH}" >/dev/null 2>&1 || true
   echo "✅ PR created for issue #$LAND_NUM — awaiting review"
   "${SCRIPT_DIR}/append-to-history.sh" --history-file "HISTORY.md" --backend auto \
     "PR #${LAND_NUM}: ${LAND_TITLE}" \

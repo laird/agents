@@ -100,4 +100,8 @@ issue_comment "$ISSUE_NUM" --body "$COMMENT_BODY"
 # Remove 'working' label to release the issue
 issue_update "$ISSUE_NUM" --remove-label "working" 2>/dev/null || true
 
+# Wake a manager that watches its inbox (#640). Last, so it finds the label, the reason and the
+# released claim. Off by default; a missing script or a failed write changes nothing here.
+bash "${SCRIPT_DIR}/manager-signal.sh" "$ISSUE_NUM" blocked "${BLOCKING_LABEL}: ${BLOCKING_REASON}" >/dev/null 2>&1 || true
+
 echo "🚫 Issue #${ISSUE_NUM} blocked with label: ${BLOCKING_LABEL}"
