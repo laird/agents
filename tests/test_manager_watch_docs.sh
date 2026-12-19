@@ -26,6 +26,13 @@ for d in plugins/autocoder/commands .agent/workflows; do
   has "a runtime with no Monitor is told the tick is the only trigger" "$(flat <<<"$LOOP")" "the tick is the only trigger"
   has "and so is a tick" "$(flat <<<"$STEP")" "the tick is the only trigger"
   has "an expired watch is armed again" "$(flat <<<"$STEP")" "**expired**, arm it again at once"
+  has "a watch that ended, never started or is in doubt is armed" "$(flat <<<"$STEP")" "or you cannot tell** (after a compaction, say): arm it."
+  has "with the longest timeout" "$STEP" "timeout_ms\` 1800000"
+  has "with its output left attached" "$(flat <<<"$STEP")" "no redirect, no pipe"
+  has "and not once the loop has stopped" "$(flat <<<"$STEP")" "After the loop has been stopped, don't arm it again"
+  has "stopping the loop stops the watch" "$(flat <<<"$LOOP")" "means stopping the watch too"
+  has "a worker still busy when its signal arrives is checked again" "$(flat <<<"$WAKE")" "check that worker once more"
+  has "green checks have their own rule, and it is not a merge" "$(grep -F '(`success`)' <<<"$WAKE")" "Never merge it"
   has "a wake runs no full tick" "$(flat <<<"$WAKE")" "A wake is not a tick."
   for k in finished blocked verdict-ready checks merge-conflict head-changed state-changed; do
     has "a wake of kind $k has a rule" "$(grep '^| `' <<<"$WAKE")" "\`$k\`"
@@ -51,6 +58,8 @@ bash -c "$CMD" > /dev/null 2>&1; eq "a second watch exits 3" "$?" 3
 bash "$ROOT/plugins/autocoder/scripts/manager-signal.sh" 7 blocked "needs-design: which?"
 for _ in $(seq 100); do [ -s "$TMP/wakes" ] && break; sleep 0.1; done
 eq "and the first still delivers" "$(cat "$TMP/wakes")" "MANAGER_WAKE issue-7 blocked needs-design: which?"
+
+has "a handoff stops the watch (Step 0, Claude copy only)" "$(section plugins/autocoder/commands/monitor-workers.md "### Step 0:")" "stop the event watch if one is armed"
 
 echo "── both copies"
 for s in "### Step 0c:" "### Between ticks:"; do

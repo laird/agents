@@ -195,7 +195,8 @@ change on a worker's pull request, reaches the manager before the next tick. Ste
 `/autocoder:monitor-workers` arms it: the first iteration below starts the one watch, and each later
 tick re-arms it if it has died. A manager woken by the idle sentinel does the same. With the
 setting unset, nothing is started. Where this session has no background Monitor, say so: the
-tick is the only trigger. The tick and its interval stay the same either way. See
+tick is the only trigger. The tick and its interval stay the same either way. Stopping this
+loop, however it is stopped, means stopping the watch too: TaskStop on its Monitor task. See
 `docs/manager-event-watch.md`.
 
 ### Detect /loop availability and choose mode
@@ -206,7 +207,7 @@ tick is the only trigger. The tick and its interval stay the same either way. Se
 
 ```bash
 echo "✅ Using /loop command (CronCreate available)"
-echo "To stop: use CronDelete to remove the scheduled job"
+echo "To stop: use CronDelete to remove the scheduled job, and TaskStop for the event watch if one runs"
 echo ""
 ```
 

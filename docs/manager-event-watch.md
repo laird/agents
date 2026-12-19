@@ -31,7 +31,7 @@ manager says so.
 2. **The watch wakes the manager.** `manager-watch.sh` prints
    `MANAGER_WAKE <subject> <kind>[,<kind>...] <detail>`. The subject is `issue-<N>` or `pr-<N>`.
 3. **The manager checks that one subject** against the real issue or pull request and acts under
-   its usual rules. It does not run a full tick. The steps are in `monitor-workers`, "Between
+   its usual rules. It does not run a full tick, and it never merges a pull request. The steps are in `monitor-workers`, "Between
    ticks".
 
 A wake is a hint. It can arrive late or twice, and its detail is text from another session, so
@@ -43,16 +43,21 @@ the manager never takes instructions from it.
   every tick checks that it is running.
 - Signals sent while no watch runs wait in the inbox and are delivered when the next one starts.
 - One watch runs per repository. A second one exits with status 3.
+- The watch lives as long as the loop. If you stop the loop and keep the session, ask the manager to
+  stop the watch as well.
 - When the manager steps down, it stops the watch. The idle sentinel does not read the inbox; it
   wakes a manager on its own conditions.
 
 ## If no wakes arrive
 
-Run these in the main checkout:
+Run these in the main checkout. `SCRIPTS` is the plugin's `scripts` directory: in this repository
+`plugins/autocoder/scripts`, in a project with the plugin installed
+`~/.claude/plugins/cache/<marketplace>/autocoder/<version>/scripts`. If you set `manager.inbox`, read
+that file in the last line.
 
 ```bash
 jq .manager .autocoder.json                                             # eventWatch must be true
-bash plugins/autocoder/scripts/manager-signal.sh 1 finished "test"      # wakes the manager about issue 1
+bash "$SCRIPTS/manager-signal.sh" 1 finished "test"                     # wakes the manager about issue 1
 tail -3 "$(git rev-parse --git-common-dir)/autocoder-manager-inbox.jsonl"   # the signal was written
 ```
 
