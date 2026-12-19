@@ -7,6 +7,8 @@ every manifest at once (Version Management in `docs/maintaining.md`).
 
 ## [Unreleased]
 
+## [4.75.0] - 2026-11-30
+
 ### Added
 
 - Crew/fleet handoff for decomposed issues (#148). Decomposition posts a
@@ -87,6 +89,46 @@ every manifest at once (Version Management in `docs/maintaining.md`).
   the repository's own closer still owns the issue). Once that verdict is
   recorded the status line says `CI green` instead of `CI verdict pending`,
   and a hold put back by a red run says it is waiting on CI on that tip.
+
+- `reconcile-issue-labels.sh` finds open issues still labelled
+  `awaiting-integration` that nothing is waiting on any more: no open pull
+  request, no merge job, nothing landed. A pull request closed without merging
+  leaves one, and the issue drops out of every worker's queue (#79). Dry run by
+  default; `--apply` comments and removes the label. Anything it cannot read
+  keeps the label.
+
+- `autocoder-ctl resume` starts a stopped swarm again from its manifest: the same
+  agent, multiplexer and worker slots, each in its existing worktree with its branch,
+  edits and claim. A claimed issue goes back to its worktree as a dispatch; an
+  unanswered tracker gets `/fix N` for that issue, never a fresh claim. What already
+  runs is left alone, so a repeat or a retry after a partial failure starts only what
+  is missing, and one resume runs per swarm at a time (#457).
+
+- A solo merge job that arrives while a merge train is live joins the next
+  train instead of landing alone (#460, #387 option 3). `merge-to-integration.sh`
+  asks the new `merge-train.py next-train` once its turn comes: while a train is
+  live and a daemon runs, an owned non-lane READY the next plan would take lands
+  nothing, goes back to the open queue for the next train and says why.
+  Lane-labelled items, a red's fix and documents-only diffs still land at once.
+  `queue --status-line` counts the READYs waiting for the next train.
+  `AUTOCODER_TRAIN_JOIN=0` turns it off.
+
+- `merge-train.py pick-ready <issue>` prints the READY the train would act on for an issue as JSON
+  (branch, named sha, tip, comment id, time, flags), or exits 1 with the reason it has none (`unread`,
+  `no-ready`, `no-branch`, `foreign-branch`); `--body -` classifies one comment body. A lane beside
+  the train calls it instead of copying the READY rule, whose drift left a P0 fix unlaunched (#464).
+
+### Changed
+
+- `autocoder-ctl stop-swarm` marks each stopped swarm's manifest `stopped` and keeps
+  its worker entries. The idle sentinel wakes no manager for a stopped swarm, and
+  reboot recovery skips it (#457).
+
+- Issue branches record their change as a fragment, `plugins/autocoder/changelog.d/<issue>.md`,
+  instead of editing `CHANGELOG.md` (#465). Parallel branches all appended to the same
+  `## [Unreleased]` section, which made it a merge hotspot. The release step runs
+  `scripts/fold-changelog.py --release <version>`, which files each fragment's entries under
+  their sections, closes Unreleased as the new version and deletes the fragments.
 
 ### Fixed
 
@@ -185,6 +227,20 @@ every manifest at once (Version Management in `docs/maintaining.md`).
   a merge-train gate (`AUTOCODER_LANDING_BATCH`) is left alone. Its comment carries an
   `autocoder-unowned-landing` marker, so `main-sentinel.sh` leaves the close to the
   repository's own closer instead of closing it on its gate's green.
+
+- The main sentinel no longer files a duplicate P0 when the tracker listing
+  fails (#468). `find_open_p0` returns 1 on a failed listing instead of
+  reading it as "none open"; the red tick files nothing, pushes no revert,
+  and leaves the tip untested so the next tick retries. A failed
+  `issue_create` is now retried the same way instead of being recorded as
+  tested.
+
+- `worktree-issue.sh --orphan-claims` finds orphaned claims on GitHub, Jira and Azure DevOps again. It listed claims as `--state open --label working`, but the open state is the claimable queue, which drops every `working` issue, so the list was always empty. It now asks for `--state working --label working`. The Antigravity `/monitor-workers` quiescence check had the same mistake and now matches the Claude copy (#474).
+
+- `/manager-handoff` and `/manager-resume` listed working claims with a raw
+  `gh issue list --state open --label working`, which lists nothing on the file,
+  Jira or Azure DevOps backends. They now source the issue layer and ask for
+  `issue_list --state working --label working` (#476).
 
 ## [4.72.0] - 2026-11-27
 
