@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPTS="$ROOT/plugins/autocoder/scripts"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/manager-watch.XXXXXX")
 WATCH_PID=""
+export ISSUE_SOURCE=file     # manager-pr-events.sh beside the real watch has nothing to do (#641)
 stop_watch() { [ -z "$WATCH_PID" ] || { kill "$WATCH_PID" 2>/dev/null; wait "$WATCH_PID" 2>/dev/null; WATCH_PID=""; }; }
 trap 'stop_watch; rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0

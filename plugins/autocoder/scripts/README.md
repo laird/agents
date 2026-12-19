@@ -253,8 +253,30 @@ Settings, read from the main checkout's `.autocoder.json` so that every worktree
 | `manager.eventWatch` | `false` | turn the inbox and the watch on |
 | `manager.inbox` | `<git common dir>/autocoder-manager-inbox.jsonl` | inbox path; a relative one starts at the main checkout |
 | `manager.wakeWindowSeconds` | `60` | shortest time between two wakes for one subject |
+| `manager.events` | the four types below | GitHub event types to follow; `[]` follows none |
 
-Test: `tests/test_manager_watch.sh`.
+**GitHub PR events for the inbox (`manager-pr-events.sh`, `manager_pr_events.py`, #641).**
+The watch runs it; on an issue backend other than GitHub it exits 0 at once. It keeps one
+`gh event listen --follow` per open PR whose branch names an issue (the branch policy and
+the claim rules decide; PRs from forks are left out). An event only prompts a read of the
+open PRs: each difference from the state last seen, kept in `<inbox>.prs`, becomes a
+signal. The PRs are also read whenever a listener attaches and every 120 s, which is when
+newly opened PRs are picked up.
+
+| Event type (`com.github.pull_request.` + ...) | Signal kind | Detail |
+|---|---|---|
+| `check_suite.status.changed.v1` | `checks` | `success` once every check is done, `failure` at the first failed one |
+| `head.changed.v1` | `head-changed` | the new commit |
+| `merge_conflict.v1` | `merge-conflict` | |
+| `state.changed.v1` | `state-changed` | `merged`, `closed`, `draft` or `ready for review` |
+
+A listener that exits or expires is restarted with a growing wait. One that ends within a
+minute four times in a row without delivering anything counts as refused (the account is not
+enabled, or is at its subscription limit): that is said once, and it is tried again only when
+another PR closes. When every PR is refused, or this `gh` has no `gh event listen`, the
+script says so and exits 0; the inbox and the manager's tick are unaffected.
+
+Tests: `tests/test_manager_watch.sh`, `tests/test_manager_pr_events.sh`.
 
 ### Human holds: the `assignment` block (#613)
 
