@@ -19,7 +19,10 @@
 #   codex   Every Codex session log (~/.codex/sessions/YYYY/MM/DD/*.jsonl) records
 #           `payload.rate_limits`: `primary` (5 h) and `secondary` (7 d), each with
 #           used_percent, window_minutes and resets_at, plus `credits`. The newest
-#           log that has one is read.
+#           reading is used. Usage does not move while nobody runs Codex, but this
+#           host cannot see the account's other users, so an old reading is stale by
+#           the same limit and rules as claude's (#644). That costs an idle Codex
+#           nothing: `best` ranks `unknown` with `ok`.
 #   grok    `grok usage --json` needs Grok's background service, which a headless
 #           host may not run; its login probe (`grok auth status`) answers
 #           "402 Payment Required: … usage balance exhausted" when it is out.
@@ -36,7 +39,7 @@
 #
 # Environment:
 #   AUTOCODER_QUOTA_LOW_PCT        a window this full or fuller is "low" (default 85)
-#   AUTOCODER_QUOTA_STALE_MINUTES  a claude snapshot unseen for longer is stale
+#   AUTOCODER_QUOTA_STALE_MINUTES  a claude or codex figure older than this is stale
 #                                  (default 60)
 #   AUTOCODER_QUOTA_STATE_DIR      where the claude snapshot lives
 #                                  (default ${XDG_STATE_HOME:-~/.local/state}/autocoder/quota)
@@ -97,14 +100,27 @@ python3 - "$JSON" "$(quota_now)" "${AUTOCODER_QUOTA_LOW_PCT:-85}" \
   "${CODEX_HOME:-$HOME/.codex}" \
   "${QUOTA_FAILOVER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota-failover}" \
   "$ROWS" "$EXHAUSTED" "${AUTOCODER_QUOTA_STALE_MINUTES:-60}" <<'PY'
-import calendar, glob, json, os, sys, time
+import calendar, glob, json, math, os, re, sys, time
 as_json, now, low_pct, qdir, codex_home, fdir, rows, exhausted, stale_min = sys.argv[1:10]
 as_json = as_json == "true"; now = int(now); low_pct = float(low_pct)
 stale_after = float(stale_min) * 60
 
+def obj(x):
+    """x if it is a JSON object, else an empty one: these files can hold anything."""
+    return x if isinstance(x, dict) else {}
+
+def number(x):
+    """x as a finite float, or None."""
+    try:
+        n = float(x)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return n if math.isfinite(n) else None
+
 def age_of(stamp):
     """Seconds since an ISO UTC stamp; None when it is missing, unreadable or in the future."""
     try:
+        stamp = re.sub(r"\.\d+Z$", "Z", stamp)   # Codex stamps carry milliseconds
         age = now - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
     except (TypeError, ValueError):
         return None
@@ -115,16 +131,15 @@ def span(secs):
     d, h = divmod(h, 24)
     return f"{d}d{h}h" if d else f"{h}h{m:02d}m" if h else f"{m}m"
 
-def window(name, used, minutes, resets_at, observed):
-    w = {"window": name, "used_percent": None, "resets_at": None, "observed_at": observed}
-    try:
-        w["used_percent"] = round(float(used), 1)
-    except (TypeError, ValueError):
+def window(name, used, minutes, resets_at, observed, seen):
+    used, minutes, resets_at = number(used), number(minutes), number(resets_at)
+    if used is None:
         return None
-    try:
+    age = age_of(seen)
+    w = {"window": name, "used_percent": round(used, 1), "resets_at": None, "observed_at": observed,
+         "last_seen_at": seen, "age_seconds": age, "stale": age is None or age > stale_after}
+    if resets_at is not None and resets_at < 1e11:   # past that it is no time in seconds
         w["resets_at"] = int(resets_at)
-    except (TypeError, ValueError):
-        pass
     if minutes:
         w["window_minutes"] = int(minutes)
     if w["resets_at"] and w["resets_at"] <= now:
@@ -135,52 +150,55 @@ def window(name, used, minutes, resets_at, observed):
 def claude_windows():
     path = os.path.join(qdir, "claude.json")
     try:
-        d = json.load(open(path, encoding="utf-8"))
+        d = obj(json.load(open(path, encoding="utf-8")))
     except Exception:
         return []
-    rl, changed = d.get("rate_limits") or {}, d.get("observed_at")
+    rl, changed = obj(d.get("rate_limits")), d.get("observed_at")
     # A snapshot from before last_seen_at existed has only the time it changed.
     seen = d.get("last_seen_at") or changed
-    age = age_of(seen)
     out = []
     for key, name, mins in (("five_hour", "5h", 300), ("seven_day", "7d", 10080)):
-        r = rl.get(key) or {}
-        w = window(name, r.get("used_percentage"), mins, r.get("resets_at"), changed)
-        if w:
-            w.update(last_seen_at=seen, age_seconds=age, stale=age is None or age > stale_after)
-            out.append(w)
+        r = obj(rl.get(key))
+        w = window(name, r.get("used_percentage"), mins, r.get("resets_at"), changed, seen)
+        if w: out.append(w)
     return out
 
+def codex_reading(path):
+    """The last usable reading in one session log: (timestamp, windows, credits), or None."""
+    last = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                if '"rate_limits"' in line:
+                    last = line
+        ev = obj(json.loads(last)) if last else {}
+    except (OSError, ValueError):
+        return None
+    rl, seen, out = obj(obj(ev.get("payload")).get("rate_limits")), ev.get("timestamp"), []
+    for key in ("primary", "secondary"):
+        r = obj(rl.get(key))
+        mins = number(r.get("window_minutes"))
+        label = {300: "5h", 10080: "7d"}.get(mins) or (f"{mins:.0f}m" if mins else key)
+        w = window(label, r.get("used_percent"), mins, r.get("resets_at"), seen, seen)
+        if w: out.append(w)
+    return (seen, out, obj(rl.get("credits")) or None) if out else None
+
 def codex_windows():
-    logs = sorted(glob.glob(os.path.join(codex_home, "sessions", "*", "*", "*", "*.jsonl")),
-                  key=lambda p: os.path.getmtime(p), reverse=True)
-    for path in logs[:20]:
-        last = None
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if '"rate_limits"' in line:
-                        last = line
-        except OSError:
+    logs = sorted(((os.path.getmtime(p), p) for p in
+                   glob.glob(os.path.join(codex_home, "sessions", "*", "*", "*", "*.jsonl"))), reverse=True)
+    best, best_age = None, None
+    for mtime, path in logs[:20]:
+        # The last log touched need not hold the newest reading, but a log last
+        # written before the best reading cannot hold a newer one.
+        if best_age is not None and now - mtime > best_age:
+            break
+        got = codex_reading(path)
+        if not got:
             continue
-        if not last:
-            continue
-        try:
-            ev = json.loads(last)
-        except ValueError:
-            continue
-        rl = (ev.get("payload") or {}).get("rate_limits") or {}
-        seen = ev.get("timestamp")
-        out = []
-        for key, name in (("primary", None), ("secondary", None)):
-            r = rl.get(key) or {}
-            mins = r.get("window_minutes")
-            label = name or ({300: "5h", 10080: "7d"}.get(mins) or (f"{mins}m" if mins else key))
-            w = window(label, r.get("used_percent"), mins, r.get("resets_at"), seen)
-            if w: out.append(w)
-        credits = rl.get("credits") or None
-        return out, credits
-    return [], None
+        age = age_of(got[0])
+        if best is None or (age is not None and (best_age is None or age < best_age)):
+            best, best_age = got, age
+    return (best[1], best[2]) if best else ([], None)
 
 ex = {}
 for line in exhausted.splitlines():
@@ -191,10 +209,10 @@ for line in exhausted.splitlines():
 in_use = {}
 for path in glob.glob(os.path.join(fdir, "*.json")):
     try:
-        cur = (json.load(open(path, encoding="utf-8")).get("current") or {})
+        cur = obj(obj(json.load(open(path, encoding="utf-8"))).get("current"))
     except Exception:
         continue
-    for _, agent in cur.items():
+    for agent in filter(lambda a: isinstance(a, str), cur.values()):
         in_use[agent] = in_use.get(agent, 0) + 1
 
 providers = []
@@ -208,16 +226,16 @@ for line in rows.splitlines():
         p["windows"] = claude_windows()
         if not p["windows"]:
             p["note"] = p["note"] or "no usage seen yet (the status line saves it; Pro/Max logins only)"
-        else:
-            w = p["windows"][0]
-            seen = "at an unknown time" if w["age_seconds"] is None else f"{span(w['age_seconds'])} ago"
-            p["note"] = f"STALE: usage last seen {seen}" if w["stale"] else f"usage seen {seen}"
     elif agent == "codex":
         p["windows"], p["credits"] = codex_windows()
         if not p["windows"]:
             p["note"] = p["note"] or "no Codex session has reported its limits yet"
     elif agent != "grok" and p["installed"]:
         p["note"] = p["note"] or "reports no usage: installed and logged in only"
+    if p["windows"]:   # one provider's windows come from one reading, so share its age
+        w = p["windows"][0]
+        seen = "at an unknown time" if w["age_seconds"] is None else f"{span(w['age_seconds'])} ago"
+        p["note"] = f"STALE: usage last seen {seen}" if w["stale"] else f"usage seen {seen}"
     # Status: the first that applies.
     full = [w for w in p["windows"] if w["used_percent"] is not None and w["used_percent"] >= 100]
     lowish = [w for w in p["windows"] if w["used_percent"] is not None and w["used_percent"] >= low_pct]
@@ -231,7 +249,7 @@ for line in rows.splitlines():
         st = "logged-out"
     elif lowish:
         st = "low"
-    elif p["windows"] and not any(w.get("stale") for w in p["windows"]):
+    elif p["windows"] and not any(w["stale"] for w in p["windows"]):
         st = "ok"
     else:
         st = "unknown"
