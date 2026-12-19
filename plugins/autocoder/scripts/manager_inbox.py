@@ -124,12 +124,13 @@ class Inbox:
             s = json.loads(self.state_path.read_text())
             offset, pending = int(s["offset"]), s["pending"]
             for subject, p in pending.items():
-                if not (SUBJECT_RE.match(subject) and p["kinds"] and all(KIND_RE.match(k) for k in p["kinds"])
+                if not (SUBJECT_RE.match(subject) and p["kinds"] and isinstance(p["kinds"], list)
+                        and all(KIND_RE.match(k) for k in p["kinds"])
                         and isinstance(p["detail"], str)):
                     raise ValueError(f"bad pending entry {one_line(subject)}")
         except FileNotFoundError:
             return 0, {}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError) as e:
             note(f"unreadable state ({one_line(e)}); reading the inbox from its start")
             return 0, {}
         size = self.path.stat().st_size if self.path.exists() else 0
@@ -259,6 +260,8 @@ def cmd_signal(argv):
     ap.add_argument("words", nargs=argparse.REMAINDER, metavar="arg")
     a = ap.parse_args(argv)
     words = list(a.words)
+    if "--" in words:     # REMAINDER keeps the usual separator
+        words.remove("--")
     if not words:
         ap.error("expected an issue and a kind")
     subject = a.subject if a.subject is not None else "issue-" + words.pop(0).lstrip("#")
@@ -320,7 +323,8 @@ def cmd_watch(argv):
 
 def main(argv):
     for stream in (sys.stdout, sys.stderr):      # an ASCII locale must not turn a detail into a crash
-        stream.reconfigure(errors="backslashreplace")
+        if stream is not None:                   # None when the caller closed it
+            stream.reconfigure(errors="backslashreplace")
     commands = {"signal": cmd_signal, "watch": cmd_watch}
     if not argv or argv[0] not in commands:
         print("usage: manager_inbox.py signal|watch ... (use manager-signal.sh, manager-watch.sh)", file=sys.stderr)
