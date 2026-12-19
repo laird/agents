@@ -78,6 +78,7 @@ class Settings:
         if not isinstance(block, dict):
             note("`manager` in .autocoder.json is not an object; the event watch is off")
             block = {}
+        self.block = block
         self.enabled = block.get("eventWatch") is True
         self.inbox = Path(common) / "autocoder-manager-inbox.jsonl"
         if isinstance(block.get("inbox"), str) and block["inbox"]:
