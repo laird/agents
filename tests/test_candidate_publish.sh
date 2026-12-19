@@ -240,6 +240,11 @@ slow ":refs/heads/master" mslow "$TMP/pushing" "echo '::autocoder::judge=PASS::'
 eq "signal during the integration push: ends it at once" "143 prompt soon $S1 " "$GOT $(tip) $(cands)"; drop_cands
 slow " :refs/heads/cand/" dslow "$TMP/pids" "$LONG_JUDGE"
 eq "signal while the delete stalls: the caller is not held up" "143 prompt soon " "$GOT $(judge_left)"; drop_cands
+# A judge that is still starting can lose the first TERM; left alone it would run on, or hang on the
+# output pipe, holding the publisher's lease. Here cd, which runs just before the judge, drops it.
+AUTOCODER_PUBLISH_JUDGE_CMD=true interrupt TERM sstart \
+  "cd() { trap 'trap - TERM' TERM; echo \$BASHPID > '$TMP/pids'; while :; do sleep 0.2; done; }" "$TMP/pids"
+eq "signal while the judge is starting: it is ended even if it dropped the first TERM" "143 prompt " "$GOT $(judge_left)"; drop_cands
 # A stop request that arrives while the verdict is being read: nothing is pushed any more.
 cat > "$TMP/late.sh" <<'SH'
 source "$1"; trap 'echo stopped >/dev/null' TERM

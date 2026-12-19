@@ -41,7 +41,8 @@
 # INT, TERM or HUP ends the judge's process group and deletes the candidate ref, then reaches the
 # caller as if candidate_publish were not there: its trap runs, or it dies of the signal (#635). A
 # caller whose trap returns gets rc 30. A signal the caller ignores stays ignored.
-# Every outcome deletes the candidate ref. CANDIDATE_WHY says what happened. Git network calls
+# Every outcome deletes the candidate ref (a signal during its push can make the remote create it
+# after the delete). CANDIDATE_WHY says what happened. Git network calls
 # are bounded like the merge job's own (git_net_long); a judge run is bounded by
 # AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT.
 
@@ -65,7 +66,8 @@ _cand_delete_ref() {  # <repo> <remote> <ref> <sha>
 }
 
 # The functions below share candidate_publish's locals: _cand_sig (the signal that interrupted it,
-# or empty), _cand_pid (the background job being waited for, or empty), _cand_tmp and _cand_traps.
+# or empty), _cand_pid (the background job being waited for, or empty), _cand_reader (the reader of
+# the judge's output, or empty), _cand_tmp and _cand_traps.
 
 _cand_ignored() {  # <signal>: rc 0 when the caller ignores it
   case "$_cand_traps" in *"trap -- '' SIG$1"*) return 0 ;; esac
@@ -74,6 +76,13 @@ _cand_ignored() {  # <signal>: rc 0 when the caller ignores it
 
 _cand_term() {  # TERM to the job's process group, or to the job alone when it has no group (yet)
   kill -s TERM -- "-$_cand_pid" 2>/dev/null || kill -s TERM "$_cand_pid" 2>/dev/null || true
+}
+
+# rc 0 while <pid> is a running job of this shell: not reaped, so the pid is still ours.
+_cand_running() {
+  [ -n "$1" ] || return 1
+  case $'\n'"$(jobs -pr)"$'\n' in *$'\n'"$1"$'\n'*) return 0 ;; esac
+  return 1
 }
 
 _cand_on_signal() {  # <signal>: the trap; ending the job is what makes the wait return
@@ -97,19 +106,19 @@ _cand_sleep() {
   sleep "$1" & _cand_pid=$!
   [ -z "$_cand_sig" ] || _cand_term   # the signal came before _cand_pid was set
   _cand_wait "$_cand_pid" || true
-  _cand_pid=""
+  [ -n "$_cand_sig" ] || _cand_pid=""
 }
 
 # Run the judge once: its output goes to $_cand_tmp/out, its status is the return code. Output that
 # could not be read in full is an error: a FAIL line may be in the part that is missing.
 _cand_judge() {
-  local rc=0 read_rc=0 reader
+  local rc=0 read_rc=0
   # A pipe, not a plain file: the output ends when the last writer exits, not when the judge's shell
   # does, so a late FAIL line is never missed.
   rm -f "$_cand_tmp/pipe"
   : > "$_cand_tmp/out" && mkfifo "$_cand_tmp/pipe" || return 1
   # The pipe is opened first: were the reader to fail before that, the judge would wait for it forever.
-  cat < "$_cand_tmp/pipe" > "$_cand_tmp/out" & reader=$!
+  cat < "$_cand_tmp/pipe" > "$_cand_tmp/out" & _cand_reader=$!
   (
     # Bash starts a background command with INT and QUIT ignored; the judge must not inherit that.
     for s in INT QUIT; do _cand_ignored "$s" || trap - "$s"; done
@@ -120,12 +129,9 @@ _cand_judge() {
   ) </dev/null >"$_cand_tmp/pipe" 2>&1 & _cand_pid=$!
   [ -z "$_cand_sig" ] || _cand_term   # the signal came before _cand_pid was set
   _cand_wait "$_cand_pid" || rc=$?
-  _cand_wait "$reader" || read_rc=$?
-  if [ -n "$_cand_sig" ]; then
-    [ "$read_rc" -le 128 ] || kill "$reader" 2>/dev/null
-    return 130
-  fi
-  _cand_pid=""
+  _cand_wait "$_cand_reader" || read_rc=$?
+  [ -z "$_cand_sig" ] || return 130   # _cand_interrupted ends what is left
+  _cand_pid="" _cand_reader=""
   [ "$read_rc" -eq 0 ] || { echo "candidate: the judge's output could not be read in full" >&2; return 1; }
   return "$rc"
 }
@@ -157,17 +163,24 @@ _cand_done() {  # <rc>: delete the candidate ref, then return <rc>; a signal doe
 # sentinel) or 10 (the train), and the caller's own cleanup still has to run. A delete that needs
 # longer carries on in the background.
 _cand_interrupted() {  # returns 30
-  local n=0 deleter left
+  local n=0 deleter left p
   CANDIDATE_WHY="interrupted by SIG$_cand_sig: ${1:-$ref was not ruled on; $branch untouched}"
   AUTOCODER_GIT_TIMEOUT_LONG=30 _cand_delete_ref "$repo" "$remote" "$ref" "$sha" </dev/null >/dev/null 2>&1 & deleter=$!
   while :; do
     left=""
-    # Only the group: the job's own pid may have been reaped, and reused, by now.
-    if [ -n "$_cand_pid" ] && kill -0 -- "-$_cand_pid" 2>/dev/null; then left=1; fi
-    if [ "$n" -ge 3 ]; then
-      [ -z "$left" ] || kill -s KILL -- "-$_cand_pid" 2>/dev/null
-      break
+    if [ -n "$_cand_pid" ] && kill -0 -- "-$_cand_pid" 2>/dev/null; then
+      left=1; [ "$n" -lt 3 ] || kill -s KILL -- "-$_cand_pid" 2>/dev/null
     fi
+    # A job that is still starting has no group yet, and may have dropped the first TERM: bash loses
+    # a signal that reaches a subshell before its traps are reset. Signal it again. Only while it
+    # runs: a pid that was reaped may belong to another program by now.
+    for p in "$_cand_pid" "$_cand_reader"; do
+      _cand_running "$p" || continue
+      if [ "$n" -ge 3 ]; then kill -s KILL "$p" 2>/dev/null
+      elif [ "$p" = "$_cand_reader" ] || [ -z "$left" ]; then kill -s TERM "$p" 2>/dev/null; fi
+      left=1
+    done
+    [ "$n" -lt 3 ] || break
     [ -n "$left" ] || kill -0 "$deleter" 2>/dev/null || break
     sleep 1; n=$((n + 1))
   done
@@ -175,7 +188,7 @@ _cand_interrupted() {  # returns 30
 }
 
 candidate_publish() {
-  local _cand_sig="" _cand_pid="" _cand_tmp _cand_traps s rc=0 monitor=""
+  local _cand_sig="" _cand_pid="" _cand_reader="" _cand_tmp _cand_traps s rc=0 monitor=""
   CANDIDATE_FAILED="" CANDIDATE_WHY="" CANDIDATE_REF=""
   _cand_tmp=$(mktemp -d) || { CANDIDATE_WHY="could not make a temporary directory"; return 31; }
   # Through a file, not $(trap -p): a subshell may not show its parent's traps. The last line proves
