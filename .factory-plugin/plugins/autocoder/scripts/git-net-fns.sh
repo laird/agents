@@ -14,14 +14,27 @@
 # connect stalls. A timed-out call exits 124 (or 137 if it had to be killed), which
 # callers treat like any other failure. git_net_timed_out <rc> says whether that
 # was the cause. Interactive prompts are off: a human running this by hand needs
-# credentials from a helper or agent, not a typed password.
+# credentials from a helper or agent, not a typed password. GIT_TERMINAL_PROMPT covers git's
+# own prompts; ssh opens /dev/tty itself, for a key passphrase or an unknown host key, and in
+# the background process group timeout(1) makes, that stops it until the limit. So the call
+# runs in a session of its own, where opening /dev/tty fails at once (#631). Not BatchMode=yes
+# in GIT_SSH_COMMAND: that would override core.sshCommand and break a non-OpenSSH client.
 git_net_timed_out() { [ "${1:-0}" -eq 124 ] || [ "${1:-0}" -eq 137 ]; }
 git_net() {
   local limit="${AUTOCODER_GIT_TIMEOUT:-60}"
   [[ "$limit" =~ ^[1-9][0-9]*$ ]] || limit=60
   local -a cmd=(git -c http.lowSpeedLimit=1000 -c "http.lowSpeedTime=${limit}")
   if command -v timeout >/dev/null 2>&1; then
-    GIT_TERMINAL_PROMPT=0 timeout -k 5 "$limit" "${cmd[@]}" "$@"
+    # The session wraps timeout, not git, so the limit still ends ssh along with git.
+    cmd=(timeout -k 5 "$limit" "${cmd[@]}")
+    if command -v setsid >/dev/null 2>&1; then
+      cmd=(setsid "${cmd[@]}")
+    elif command -v perl >/dev/null 2>&1; then   # macOS
+      cmd=(perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV; exit 127' "${cmd[@]}")
+    fi
+    # A subshell with a command after the call, so the call never leads a process group (it
+    # would under `set -m`): there setsid(1) forks and reports 0 before git has run.
+    ( GIT_TERMINAL_PROMPT=0 "${cmd[@]}" "$@"; exit $? )
   else
     GIT_TERMINAL_PROMPT=0 "${cmd[@]}" "$@"
   fi

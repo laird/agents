@@ -63,6 +63,66 @@ source "$S/git-net-fns.sh"
 eq "git_net passes through a normal command" "$(git rev-parse HEAD)" "$(git_net rev-parse HEAD)"
 AUTOCODER_GIT_TIMEOUT=bogus git_net rev-parse HEAD >/dev/null 2>&1 && ok "a bad AUTOCODER_GIT_TIMEOUT falls back to the default" || bad "bad timeout value broke git_net"
 
+# ── ssh's own prompts: no terminal under the limit (#631) ───────────────────
+# ssh opens /dev/tty for a passphrase or a host key. timeout(1) puts git in a background
+# process group, where that read stopped ssh until the limit. Run on a real pty.
+cat > "$TMP/ssh" <<STUB
+#!/bin/bash
+[ -z "\${SSH_STALL:-}" ] || { echo \$\$ > "$TMP/ssh.pid"; sleep 300; exit 1; }
+if read -r answer 2>/dev/null </dev/tty; then echo "read '\$answer'"; else echo "no terminal"; fi >> "$TMP/ssh.log"
+exit 255
+STUB
+chmod +x "$TMP/ssh"
+cat > "$TMP/on_pty.py" <<'PY'
+import os, pty, signal, sys
+pid, fd = pty.fork()          # the child leads a session whose terminal is the pty
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+signal.alarm(60)              # a hang must fail the test, not stall the suite
+try:
+    while os.read(fd, 4096):
+        pass
+except OSError:               # EIO: every holder of the pty has gone
+    pass
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+PY
+# on_pty <bash flag> <path>: git_net over the stub ssh, its status in $TMP/rc
+on_pty() {
+  rm -f "$TMP/rc" "$TMP/ssh.log"
+  PATH="$2" GIT_SSH_COMMAND="$TMP/ssh" AUTOCODER_GIT_TIMEOUT=8 "$PY" "$TMP/on_pty.py" "$BASH" "$1" -c \
+    "source '$S/git-net-fns.sh'; git_net ls-remote ssh://host.invalid/r; echo \$? > '$TMP/rc'" >/dev/null 2>&1
+}
+if ! PY=$(command -v python3); then
+  echo "SKIP: no python3, so no pty for the ssh prompt tests"
+else
+  START=$SECONDS
+  on_pty +m "$PATH"
+  ELAPSED=$((SECONDS - START))
+  eq "ssh prompt on a terminal: git_net fails with git's own status, not the limit" "128" "$(cat "$TMP/rc" 2>/dev/null)"
+  eq "ssh finds no terminal to prompt on" "no terminal" "$(cat "$TMP/ssh.log" 2>/dev/null)"
+  [ "$ELAPSED" -lt 6 ] && ok "and returns at once (${ELAPSED}s)" || bad "took ${ELAPSED}s: stopped until the limit"
+
+  # Under job control the command leads its process group, where a bare setsid(1) forks and
+  # reports 0 at once: a failed fetch would look like a success.
+  on_pty -m "$PATH"
+  eq "job control on: the failure is still reported" "128" "$(cat "$TMP/rc" 2>/dev/null)"
+
+  if command -v perl >/dev/null; then
+    # macOS: timeout from coreutils, no setsid(1).
+    mkdir -p "$TMP/nosetsid"
+    for t in git timeout perl bash sleep; do ln -sf "$(command -v "$t")" "$TMP/nosetsid/$t"; done
+    on_pty +m "$TMP/nosetsid"
+    eq "no setsid(1): perl gives git its own session" "128 no terminal" "$(cat "$TMP/rc" "$TMP/ssh.log" 2>/dev/null | paste -sd' ' -)"
+  fi
+fi
+
+# The limit still ends ssh too, not only git.
+SSH_STALL=1 GIT_SSH_COMMAND="$TMP/ssh" AUTOCODER_GIT_TIMEOUT=2 git_net ls-remote ssh://host.invalid/r >/dev/null 2>&1
+eq "a stalled ssh: times out" "124" "$?"
+SSH_PID=$(cat "$TMP/ssh.pid" 2>/dev/null)
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$SSH_PID" 2>/dev/null || break; sleep 0.2; done
+if [ -n "$SSH_PID" ] && ! kill -0 "$SSH_PID" 2>/dev/null; then ok "the limit ended ssh as well as git"; else bad "ssh (pid '$SSH_PID') outlived the limit"; fi
+
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]
