@@ -485,4 +485,5 @@ them mid-flight.
 - After resume, the manager's typical next step is `/monitor-workers`
 - If all issues are blocked, `/review-blocked` surfaces them for human decision
 - A sentinel-woken manager runs `/manager-resume --non-interactive` first, then
-  starts `/monitor-loop` (the sentinel sequences both in its spawn prompt)
+  starts `/monitor-loop` (the sentinel sequences both in its spawn prompt),
+  which arms the event watch when `manager.eventWatch` is `true`, as for any manager

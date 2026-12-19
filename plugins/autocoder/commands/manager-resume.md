@@ -485,4 +485,5 @@ them mid-flight.
 - After resume, the manager's typical next step is `/autocoder:monitor-workers`
 - If all issues are blocked, `/autocoder:review-blocked` surfaces them for human decision
 - A sentinel-woken manager runs `/autocoder:manager-resume --non-interactive` first, then
-  starts `/autocoder:monitor-loop` (the sentinel sequences both in its spawn prompt)
+  starts `/autocoder:monitor-loop` (the sentinel sequences both in its spawn prompt),
+  which arms the event watch when `manager.eventWatch` is `true`, as for any manager

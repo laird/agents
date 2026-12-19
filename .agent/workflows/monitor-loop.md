@@ -46,8 +46,8 @@ in `.autocoder.json`; Step 3c lists the keys and defaults.
 
 - **Step-down ends this loop.** When `/monitor-workers` detects sustained
   quiescence (its Step 6b), it hands off, schedules the idle sentinel
-  (`idle-sentinel.sh --ensure`), stops the sleep loop this command runs, and exits
-  the manager session. A loop that disappears this way is the normal end of a
+  (`idle-sentinel.sh --ensure`), stops the sleep loop this command runs and
+  the event watch, and exits the manager session. A loop that disappears this way is the normal end of a
   work wave, not a failure.
 - **Sentinel-woken managers run this loop unattended.** A manager spawned by the
   idle sentinel carries `AUTOCODER_UNATTENDED=1` in its environment (its spawn
@@ -118,6 +118,17 @@ if [ -n "$QUOTA_SH" ]; then
   bash "$QUOTA_SH" --ensure || echo "⚠️  quota-failover.sh --ensure failed; the sentinel tick still runs it" >&2
 fi
 ```
+
+### Arm the event watch
+
+With `manager.eventWatch: true` in `.autocoder.json`, this session also runs
+`manager-watch.sh` under a background Monitor, so a worker that finishes or blocks, or a
+change on a worker's pull request, reaches the manager before the next tick. Step 0c of
+`/monitor-workers` arms it: the first iteration below starts the one watch, and each later
+tick re-arms it if it has died. A manager woken by the idle sentinel does the same. With the
+setting unset, nothing is started. Where this session has no background Monitor, say so: the
+tick is the only trigger. The tick and its interval stay the same either way. See
+`docs/manager-event-watch.md`.
 
 **If `scheduler_create` is available (Grok):** do not sleep in this session. Run `/monitor-workers` once, then `scheduler_create` with `interval` `${INTERVAL_MINUTES}m` (minimum `1m`), `prompt` `/monitor-workers`, `fire_immediately` false, `recurring` true, `durable` true. Record the job the same way `plugins/autocoder/commands/monitor-loop.md` does (`kind` `monitor-loop`). `/stop-loop` deletes it. Skip the sleep loop.
 
