@@ -275,7 +275,7 @@ class GateRun:
                 # #519, #524: the first set is the plan's, listed minutes ago, and a re-planned set (the rest after a
                 # return, a suspect gated alone) reuses the plan's members; before each assembly, including an infra
                 # or flaky re-gate, the overrides and each member's labels are read again. Of a bisection's
-                # sets only the branch tips are re-read (`tips`, below).
+                # halves only the branch tips are re-read (`tips`, below); the members a moved one left behind get both.
                 members = self.refresh_members(members, superseded=replan)   # #628: a newer READY wins
             if tips:
                 # #636: a suspect of the red (a bisection's set, a suspect alone) whose owner pushed since the plan is

@@ -260,6 +260,16 @@ def test_a_second_half_gated_on_its_own_reads_its_tips_again(fx, monkeypatch):
     _requeued(fx, issues[3])
 
 
+def test_the_members_left_by_a_moved_one_read_their_tips_again_before_a_re_gate(fx, monkeypatch):
+    # m0 moved, so m1 m2 m3 are gated; that gate is an infrastructure red and m1 moves during it: not gated again
+    issues = fx.members(4, bad={0})
+    (fx.state / "infra.script").write_text("pass\ninfra\n")
+    _run_pushing(fx, monkeypatch, {1: {0: {"bad/m0.txt": None}}, 2: {1: {"files/m1.txt": "more\n"}}})
+    assert _gated(fx) == [[0, 1, 2, 3], [1, 2, 3], [2, 3]] and fx.dropped() == []
+    _requeued(fx, issues[0])
+    _requeued(fx, issues[1])
+
+
 def test_the_members_left_by_a_moved_one_are_a_re_planned_set(fx, monkeypatch):
     # m0's owner pushed the fix and m1 was held after the first red: m1 does not land with the rest
     issues = fx.members(4, bad={0})
