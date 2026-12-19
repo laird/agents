@@ -52,6 +52,13 @@ def _git(*args):
     return r.stdout if r.returncode == 0 else ""
 
 
+def write_private(path, data):
+    """Write a new 0600 file at `path`, never through something already there."""
+    path.unlink(missing_ok=True)
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(data)
+
+
 class Settings:
     """The `manager` block of the main checkout's .autocoder.json: one file, so every worktree agrees."""
 
@@ -66,7 +73,7 @@ class Settings:
             block = json.loads((main / ".autocoder.json").read_text()).get("manager") or {}
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, AttributeError) as e:
+        except (OSError, ValueError, AttributeError, RecursionError) as e:
             note(f"cannot read {main / '.autocoder.json'} ({e}); the event watch is off")
         if not isinstance(block, dict):
             note("`manager` in .autocoder.json is not an object; the event watch is off")
@@ -122,7 +129,7 @@ class Inbox:
                     raise ValueError(f"bad pending entry {one_line(subject)}")
         except FileNotFoundError:
             return 0, {}
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
             note(f"unreadable state ({one_line(e)}); reading the inbox from its start")
             return 0, {}
         size = self.path.stat().st_size if self.path.exists() else 0
@@ -130,7 +137,7 @@ class Inbox:
 
     def _save(self, offset, pending):
         tmp = self._beside(".state.tmp")
-        tmp.write_text(json.dumps({"offset": offset, "pending": pending}))
+        write_private(tmp, json.dumps({"offset": offset, "pending": pending}).encode())
         os.replace(tmp, self.state_path)
 
     def _compact(self):
@@ -143,8 +150,7 @@ class Inbox:
             note("the inbox was full with no watch reading it; the oldest signals were dropped")
         self._save(0, pending)     # first: a crash before the replace repeats signals, it does not skip any
         tmp = self._beside(".tmp")
-        tmp.write_bytes(data)
-        os.chmod(tmp, 0o600)
+        write_private(tmp, data)
         os.replace(tmp, self.path)
 
     # ── these take it ──
@@ -183,7 +189,7 @@ class Inbox:
                     subject, kind, detail = e["subject"], e["kind"], one_line(e.get("detail") or "")
                     if not (SUBJECT_RE.match(subject) and KIND_RE.match(kind)):
                         raise ValueError("bad subject or kind")
-                except (ValueError, KeyError, TypeError, AttributeError) as err:
+                except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as err:
                     note(f"skipped a malformed line ({one_line(err)})")
                     continue
                 p = pending.setdefault(subject, {"kinds": [], "detail": ""})
@@ -249,9 +255,12 @@ def cmd_signal(argv):
                                        "       manager-signal.sh --source github --subject pr-<N> <kind> [detail]")
     ap.add_argument("--source", choices=("worker", "github"), default="worker")
     ap.add_argument("--subject", help="issue-<N> or pr-<N>, in place of <issue>")
-    ap.add_argument("words", nargs="+", metavar="arg")
+    # REMAINDER: a detail that starts with a dash is text, not an option.
+    ap.add_argument("words", nargs=argparse.REMAINDER, metavar="arg")
     a = ap.parse_args(argv)
     words = list(a.words)
+    if not words:
+        ap.error("expected an issue and a kind")
     subject = a.subject if a.subject is not None else "issue-" + words.pop(0).lstrip("#")
     if not 1 <= len(words) <= 2:
         ap.error("expected a kind and at most one detail (quote it)")
@@ -310,6 +319,8 @@ def cmd_watch(argv):
 
 
 def main(argv):
+    for stream in (sys.stdout, sys.stderr):      # an ASCII locale must not turn a detail into a crash
+        stream.reconfigure(errors="backslashreplace")
     commands = {"signal": cmd_signal, "watch": cmd_watch}
     if not argv or argv[0] not in commands:
         print("usage: manager_inbox.py signal|watch ... (use manager-signal.sh, manager-watch.sh)", file=sys.stderr)

@@ -75,9 +75,19 @@ printf 'not json\n[1]\n{"subject":"issue-1","kind":"x y"}\n{"subject":"issue-11"
 wait_for "MANAGER_WAKE issue-11 finished a MANAGER_WAKE issue-3 finished f$" "$OUT" && ok "bad lines are skipped, a good one after them is delivered" || bad "bad lines are skipped" "$(cat "$OUT" "$ERR")"
 signal_ 12 finished
 wait_for "MANAGER_WAKE issue-12 finished$" "$OUT" && ok "a writer's torn line does not swallow the next signal" || bad "torn line" "$(cat "$OUT" "$ERR")"
-eq "each bad line is noted" "$(grep -c '^manager-inbox: skipped a malformed line' "$ERR")" 4
+python3 -c 'print("[" * 200000)' >> "$INBOX"
+signal_ 16 finished
+wait_for "MANAGER_WAKE issue-16 finished$" "$OUT" && ok "a deeply nested line does not stop the watch" || bad "a deeply nested line does not stop the watch" "$(tail -3 "$ERR")"
+eq "each bad line is noted" "$(grep -c '^manager-inbox: skipped a malformed line' "$ERR")" 5
 echo garbage > "$INBOX.state"; signal_ 13 finished
 wait_for "MANAGER_WAKE issue-13 finished$" "$OUT" && ok "an unreadable state file does not stop the watch" || bad "unreadable state" "$(cat "$ERR")"
+
+eq "the state file is private, like the inbox" "$(python3 -c 'import os,sys; print(*(oct(os.stat(p).st_mode & 0o777) for p in sys.argv[1:]))' "$INBOX" "$INBOX.state")" "0o600 0o600"
+for d in -h --force --source=github; do signal_ 14 blocked "$d"; done
+eq "a detail that looks like an option is text" "$(jq -rR 'fromjson? | select(.subject? == "issue-14") | .source + .detail' "$INBOX" | paste -sd' ' -)" "worker-h worker--force worker--source=github"
+stop_watch; signal_ 15 finished $'caf\xc3\xa9'
+PYTHONIOENCODING=ascii start_watch
+wait_for "MANAGER_WAKE issue-15 finished caf" "$OUT" && ok "an ASCII stdout does not stop the watch" || bad "an ASCII stdout does not stop the watch" "$(cat "$ERR")"
 
 echo "── concurrent writers"
 fresh
