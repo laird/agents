@@ -110,6 +110,9 @@ else
     env -u SSH_ASKPASS_REQUIRE GIT_SSH_COMMAND="$TMP/ssh" "$BASH" -c \
     "source '$S/git-net-fns.sh'; git_net ls-remote ssh://host.invalid/r" >/dev/null 2>&1
   eq "a caller with no terminal keeps its askpass helper" "unset" "$(cat "$TMP/askpass" 2>/dev/null)"
+  OUT=$("$PY" -c 'import subprocess, sys; subprocess.run(sys.argv[1:], start_new_session=True)' \
+    env POSIXLY_CORRECT=1 "$BASH" -c "source '$S/git-net-fns.sh'; git_net rev-parse HEAD" 2>&1)
+  eq "posix mode with no terminal still runs git" "$(git rev-parse HEAD)" "$OUT"
 
   # Under job control the command leads its process group, where a bare setsid(1) forks and
   # reports 0 at once: a failed fetch would look like a success.

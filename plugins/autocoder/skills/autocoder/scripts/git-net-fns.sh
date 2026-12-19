@@ -38,7 +38,8 @@ git_net() {
       # With no terminal, ssh on a desktop asks in an askpass window instead, and waits there
       # until the limit. Where the caller has a terminal, and so never got that window, turn it
       # off; a caller without one, or who set the variable, keeps what they have.
-      if { : </dev/tty; } 2>/dev/null; then
+      # true, not `:`, whose failed redirection would end the subshell in posix mode.
+      if { true </dev/tty; } 2>/dev/null; then
         export SSH_ASKPASS_REQUIRE="${SSH_ASKPASS_REQUIRE:-never}"
       fi
       GIT_TERMINAL_PROMPT=0 "${cmd[@]}" "$@"
