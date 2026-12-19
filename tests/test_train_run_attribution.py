@@ -200,7 +200,7 @@ def _gated(fx):
 
 def _requeued(fx, issue):
     """The member was neither returned nor dropped, and the queue offers it at its new tip."""
-    assert "returned" not in fx.comments(issue) and all(d[0] != str(issue) for d in fx.dropped())
+    assert re.fullmatch(r"READY on `feature/m\d+`", fx.comments(issue).strip()) and all(d[0] != str(issue) for d in fx.dropped())
     assert fx.state_of(issue) == "OPEN" and str(issue) not in _launched_issues(fx)
     sh("git", "fetch", "-q", "origin", cwd=fx.work)
     assert {r["issue"]: r["state"] for r in T.plan_queue(fx.rc().cfg)}[issue] == "queue"
@@ -247,6 +247,33 @@ def test_a_member_that_moves_during_the_first_halfs_gate_is_not_gated_in_the_sec
     assert [d[0] for d in fx.dropped()] == [str(issues[0])]
     assert [fx.on_master(i) for i in range(4)] == [False, True, True, False]
     _requeued(fx, issues[3])
+
+
+def test_a_second_half_gated_on_its_own_reads_its_tips_again(fx, monkeypatch):
+    # m0 moves while the first half is re-gated after an infrastructure red, and m3 while what is left of that half
+    # gates: the second half, gated on its own, is m2 alone
+    issues = fx.members(4, bad={0, 3})
+    (fx.state / "infra.script").write_text("pass\ninfra\n")
+    _run_pushing(fx, monkeypatch, {2: {0: {"bad/m0.txt": None}}, 3: {3: {"bad/m3.txt": None}}})
+    assert _gated(fx) == [[0, 1, 2, 3], [0, 1], [1], [2]] and fx.dropped() == []
+    _requeued(fx, issues[0])
+    _requeued(fx, issues[3])
+
+
+def test_the_members_left_by_a_moved_one_are_a_re_planned_set(fx, monkeypatch):
+    # m0's owner pushed the fix and m1 was held after the first red: m1 does not land with the rest
+    issues = fx.members(4, bad={0})
+    real = R.Cycle.drop_moved
+
+    def hold_then_drop(self, members):
+        with open(fx.rc().cfg.overrides, "a") as f:
+            f.write(f"hold {issues[1]} wait\n")
+        return real(self, members)
+
+    monkeypatch.setattr(R.Cycle, "drop_moved", hold_then_drop)
+    _run_pushing(fx, monkeypatch, {1: {0: {"bad/m0.txt": None}}})
+    assert _gated(fx) == [[0, 1, 2, 3], [2, 3]]
+    assert [fx.state_of(i) for i in issues] == ["OPEN", "OPEN", "CLOSED", "CLOSED"]
 
 
 @pytest.mark.parametrize("lost, verdict_a", [((1,), "green"), ((0, 1, 2), "withdrawn")])

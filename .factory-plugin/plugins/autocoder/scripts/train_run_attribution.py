@@ -358,10 +358,10 @@ class Attribution:
         still = self.drop_moved(members)
         if len(still) < len(members):
             # #636: the red may have been a moved member's, so the others are no longer known red: they are gated as
-            # one set (a green lands them all), and only a red of their own is attributed or bisected again.
+            # one re-planned set (holds and READYs re-read too; a green lands them all), and only a red of their own is attributed or bisected again.
             if still:
                 self.log(f"gating the remaining {len(still)} without the moved member(s): {' '.join('#' + m['issue'] for m in still)}")
-                if self.budget() and self.gate_set(still, tips=True) == "red":
+                if self.budget() and self.gate_set(still, replan=True, tips=True) == "red":
                     self.bisect_or_attribute(self.still_in(still))
             return
         if len(members) == 1:
