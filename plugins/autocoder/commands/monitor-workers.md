@@ -210,7 +210,8 @@ wake that still arrives.
 
 The watch prints `MANAGER_WAKE <subject> <kind>[,<kind>...] <detail>`. A wake is not a tick.
 Look at that one subject, act, and stop: no sweep of the other workers or issues, no Step 8
-report, no heartbeat (Step 9), and no change to the quiescence counter (Step 6b).
+report, no heartbeat (Step 9), and no change to the quiescence counter (Step 6b). If it arrives
+during a tick, finish the whole tick first, then handle it.
 
 1. **Read the real state first.** `issue-<N>`: `issue_get N` and its newest comments, and the
    worktree on its branch. `pr-<N>`: `gh pr view N --json
@@ -224,13 +225,16 @@ report, no heartbeat (Step 9), and no change to the quiescence counter (Step 6b)
    busy, start `sleep 60` in the background, end the turn, and check that worker once more when
    it finishes. Still busy then: leave it to the next tick.
 
+Several kinds can share a wake, with the detail of the newest only: choose rows by the kinds and
+the real state, not by the detail.
+
 | Kind | Check | Then |
 |---|---|---|
 | `finished` | its PR is open, or the issue is closed | the worker is free: Step 3 for that worker, and Step 5 if it is idle |
 | `blocked` | the blocking label is on and `working` is off | `needs-design`: Step 5c-2. Otherwise tell the person the question. Then treat the worker as for `finished` |
 | `verdict-ready` | the verdict recorded on the issue | take the manager's next step for it (launch the landing, or answer what a FAIL means) |
-| `checks` (`success`) | the PR's checks are all green | tell the person it is ready to review; unattended, do nothing. Never merge it: no step here merges a pull request |
-| `checks` (`failure`), `merge-conflict` | the PR is still red or conflicting | the issue is `working`: its worker has it; Step 3 for that worker, and Step 5 if it is idle. Otherwise tell the person; unattended, comment on the issue once |
+| `checks`, PR now green | every check has passed | tell the person it is ready to review; unattended, do nothing. Never merge it: no step here merges a pull request |
+| `checks`, PR now red; `merge-conflict` | a check has failed, or the PR conflicts | the issue is `working`: its worker has it; Step 3 for that worker, and Step 5 if it is idle. Otherwise tell the person; unattended, comment on the issue once |
 | `head-changed` | | nothing, unless you were waiting for that push |
 | `state-changed` | merged or closed | as for `finished` |
 

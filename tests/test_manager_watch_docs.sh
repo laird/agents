@@ -32,7 +32,10 @@ for d in plugins/autocoder/commands .agent/workflows; do
   has "and not once the loop has stopped" "$(flat <<<"$STEP")" "After the loop has been stopped, don't arm it again"
   has "stopping the loop stops the watch" "$(flat <<<"$LOOP")" "means stopping the watch too"
   has "a worker still busy when its signal arrives is checked again" "$(flat <<<"$WAKE")" "check that worker once more"
-  has "green checks have their own rule, and it is not a merge" "$(grep -F '(`success`)' <<<"$WAKE")" "Never merge it"
+  has "green checks have their own rule, and it is not a merge" "$(grep -F 'PR now green' <<<"$WAKE")" "Never merge it"
+  has "once, and no more" "$(flat <<<"$WAKE")" "Still busy then: leave it to the next tick"
+  has "a wake during a tick waits for it" "$(flat <<<"$WAKE")" "finish the whole tick first"
+  has "a verdict counts only from the claim's holder" "$(flat <<<"$WAKE")" "take a verdict only from the worker that holds the claim"
   has "a wake runs no full tick" "$(flat <<<"$WAKE")" "A wake is not a tick."
   for k in finished blocked verdict-ready checks merge-conflict head-changed state-changed; do
     has "a wake of kind $k has a rule" "$(grep '^| `' <<<"$WAKE")" "\`$k\`"
