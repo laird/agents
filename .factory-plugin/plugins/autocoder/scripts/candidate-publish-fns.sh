@@ -105,7 +105,12 @@ candidate_publish() {
       ${runner[@]+"${runner[@]}"} bash -c "$AUTOCODER_PUBLISH_JUDGE_CMD" </dev/null 2>&1); rc=$?
     out=$(printf '%s\n' "$out" | tr -d '\r')
     verdict=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*::autocoder::judge=(PASS|FAIL|PENDING)::[[:space:]]*$/\1/p')
-    if printf '%s\n' "$verdict" | grep -qx FAIL; then verdict=FAIL; else verdict=$(printf '%s\n' "$verdict" | tail -1); fi
+    # Not `printf | grep -q`: grep stops at the first match, and under the caller's pipefail the
+    # SIGPIPE that gives printf would make a FAIL look like no match (#642).
+    case $'\n'"$verdict"$'\n' in
+      *$'\nFAIL\n'*) verdict=FAIL ;;
+      *) verdict=${verdict##*$'\n'} ;;
+    esac
     if [ "$rc" -ne 0 ] || [ -z "$verdict" ]; then
       errors=$((errors + 1))
       echo "candidate: judge error $errors/$max_errors (exit $rc, verdict ${verdict:-none}): $(printf '%s' "$out" | tail -3 | tr '\n' ' ')" >&2

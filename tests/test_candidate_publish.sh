@@ -107,6 +107,14 @@ candidate_publish "$W" origin "$S2" master c13 2>/dev/null; RC=$?
 eq "fail closed: a FAIL line wins over a later PASS line" 20 "$RC"
 eq "fail closed: a name with a colon survives (spaces become _)" "ci/test:_unit" "$CANDIDATE_FAILED"
 eq "fail closed: master untouched" "$S1" "$(tip)"
+AUTOCODER_PUBLISH_JUDGE_CMD="echo '::autocoder::judge=FAIL::'; yes '::autocoder::judge=PASS::' | head -20000"
+for opts in +o -o; do   # without and with pipefail, which merge-to-integration.sh sets (#642)
+  RC=$(set $opts pipefail; export AUTOCODER_PUBLISH_JUDGE_CMD
+    candidate_publish "$W" origin "$S2" master "c20$opts" 2>/dev/null; echo $?)
+  eq "fail closed: a FAIL before 20,000 PASS lines still wins (set $opts pipefail)" "20 $S1" "$RC $(tip)"
+  git --git-dir "$ORIGIN" update-ref refs/heads/master "$S1"
+done
+export AUTOCODER_PUBLISH_JUDGE_CMD="$JUDGE"
 if command -v timeout >/dev/null; then
   judge_plan 14 HANG; T0=$SECONDS
   AUTOCODER_PUBLISH_JUDGE_RUN_TIMEOUT=1 AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS=2 \
