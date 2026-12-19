@@ -9,7 +9,7 @@ import time
 
 import pytest
 
-from train_run_fx import _branch, _five, _on_master, fx, R, RED_ONE_FILE, T, TEST_FILE  # noqa: F401 - `fx` is the fixture
+from train_run_fx import _branch, _five, _launched_issues, _on_master, fx, R, RED_ONE_FILE, sh, T, TEST_FILE  # noqa: F401 - `fx` is the fixture
 
 
 # ── the acceptance cases of the red-batch rules ─────────────────────────────────────────
@@ -118,7 +118,7 @@ def _bisect_with(fx, monkeypatch, tmp_path, verdict_of):
 
     monkeypatch.setattr(cyc, "_return_to_owner", ret)
 
-    def fake_gate(ms, first=False, replan=False):
+    def fake_gate(ms, first=False, replan=False, tips=False):
         ids = tuple(m["issue"] for m in ms)
         gated.append(ids)
         return verdict_of(ids, ms)
@@ -160,6 +160,150 @@ def test_a_fully_gated_green_half_still_convicts_the_other_half_by_inference(fx,
     gated, returned = _bisect_with(fx, monkeypatch, tmp_path, lambda ids, ms: "red" if "104" in ids else "green")
     assert gated[0] == ("100", "101", "102") and ("103", "104") not in gated   # b split without a gate of its own
     assert returned == ["104"]
+
+
+def _push(fx, branch, files):
+    """The owner pushes a fix to `branch` from a clone of their own: `files` written, a None value deleted. No READY."""
+    clone = fx.root / "owner"
+    if not clone.exists():
+        sh("git", "clone", "-q", str(fx.origin), str(clone))
+    sh("git", "fetch", "-q", "origin", cwd=clone)
+    sh("git", "checkout", "-q", "-B", branch, f"origin/{branch}", cwd=clone)
+    for path, text in files.items():
+        (clone / path).unlink() if text is None else (clone / path).write_text(text)
+    sh("git", "add", "-A", cwd=clone)
+    sh("git", "commit", "-q", "-m", "owner's fix", cwd=clone)
+    sh("git", "push", "-q", "origin", branch, cwd=clone)
+    return sh("git", "rev-parse", "HEAD", cwd=clone).stdout.strip()
+
+
+def _run_pushing(fx, monkeypatch, pushes):
+    """One cycle in which, right after gate number k, the owners in pushes[k] = {n: files} push. Returns its log."""
+    real, logs = R.Cycle.run_gate, []
+
+    def gate_then_push(self, *a, **kw):
+        out = real(self, *a, **kw)
+        for n, files in pushes.get(self.gates, {}).items():
+            _push(fx, f"feature/m{n}", files)
+        return out
+
+    monkeypatch.setattr(R.Cycle, "run_gate", gate_then_push)
+    assert R.Cycle(fx.rc(), log=logs.append).run()[0] == 0
+    monkeypatch.setattr(R.Cycle, "run_gate", real)
+    return logs
+
+
+def _gated(fx):
+    """Per gate, the member numbers it held."""
+    return [sorted(int(p[len("files/m"):-len(".txt")]) for p in g if p.startswith("files/m")) for g in fx.gates()]
+
+
+def _requeued(fx, issue):
+    """The member was neither returned nor dropped, and the queue offers it at its new tip."""
+    assert "returned" not in fx.comments(issue) and all(d[0] != str(issue) for d in fx.dropped())
+    assert fx.state_of(issue) == "OPEN" and str(issue) not in _launched_issues(fx)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    assert {r["issue"]: r["state"] for r in T.plan_queue(fx.rc().cfg)}[issue] == "queue"
+
+
+# ── a member whose branch moved leaves the bisection (#636) ─────────────────────────────
+def test_a_member_fixed_after_the_first_red_is_requeued_and_the_rest_land_in_one_gate(fx, monkeypatch):
+    # the issue's case: the owner pushes the fix before the first half is assembled; the other seven are gated as one
+    # set, nobody is bisected, and the next cycle lands the fixed tip
+    issues = fx.members(8, bad={2})
+    old = T.git(fx.work, "rev-parse", "origin/feature/m2").stdout.strip()
+    logs = _run_pushing(fx, monkeypatch, {1: {2: {"bad/m2.txt": None}}})
+    new = T.git(fx.work, "rev-parse", "origin/feature/m2").stdout.strip()
+    assert _gated(fx) == [list(range(8)), [0, 1, 3, 4, 5, 6, 7]]
+    assert f"#{issues[2]} tip moved {old[:10]} -> {new[:10]}: re-queued, not bisected" in logs
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 2 + ["OPEN"] + ["CLOSED"] * 5
+    _requeued(fx, issues[2])
+    assert fx.run()[0] == 0 and fx.on_master(2) and len(fx.gates()) == 3
+
+
+def test_a_moved_bystander_does_not_hide_the_real_culprit(fx, monkeypatch):
+    # m0 moved but m3 is the bad one: the rest are still red, so they are bisected and m3 alone is returned
+    issues = fx.members(4, bad={3})
+    _run_pushing(fx, monkeypatch, {1: {0: {"files/m0.txt": "more\n"}}})
+    assert _gated(fx)[:2] == [[0, 1, 2, 3], [1, 2, 3]]
+    assert [d[0] for d in fx.dropped()] == [str(issues[3])]
+    assert [fx.state_of(i) for i in issues] == ["OPEN", "CLOSED", "CLOSED", "OPEN"]
+    _requeued(fx, issues[0])
+
+
+def test_a_member_red_by_inference_that_moved_is_not_returned(fx, monkeypatch):
+    # m3 is pinned by elimination (m0 m1, then m2, are green), but its owner pushed during the last gate
+    issues = fx.members(4, bad={3})
+    _run_pushing(fx, monkeypatch, {3: {3: {"bad/m3.txt": None}}})
+    assert _gated(fx) == [[0, 1, 2, 3], [0, 1], [2]] and fx.dropped() == []
+    _requeued(fx, issues[3])
+
+
+def test_a_member_that_moves_during_the_first_halfs_gate_is_not_gated_in_the_second(fx, monkeypatch):
+    # both halves are red (m0, m3); m3 is fixed while the first half gates, so the second half is m2 alone
+    issues = fx.members(4, bad={0, 3})
+    _run_pushing(fx, monkeypatch, {2: {3: {"bad/m3.txt": None}}})
+    assert all(3 not in g for g in _gated(fx)[1:])
+    assert [d[0] for d in fx.dropped()] == [str(issues[0])]
+    assert [fx.on_master(i) for i in range(4)] == [False, True, True, False]
+    _requeued(fx, issues[3])
+
+
+@pytest.mark.parametrize("lost, verdict_a", [((1,), "green"), ((0, 1, 2), "withdrawn")])
+def test_a_half_that_lost_a_moved_member_does_not_convict_the_other_half(fx, monkeypatch, tmp_path, lost, verdict_a):
+    def verdict(ids, ms):
+        if ids == ("100", "101", "102"):
+            for i in lost:
+                ms[i]["status"] = "moved"
+            return verdict_a
+        return "green"
+
+    gated, returned = _bisect_with(fx, monkeypatch, tmp_path, verdict)
+    assert gated == [("100", "101", "102"), ("103", "104")] and returned == []
+
+
+def test_a_half_regated_after_an_infrastructure_red_reads_the_tips_again(fx, monkeypatch):
+    issues = fx.members(4, bad={0})
+    (fx.state / "infra.script").write_text("pass\ninfra\n")
+    _run_pushing(fx, monkeypatch, {2: {0: {"bad/m0.txt": None}}})
+    assert _gated(fx) == [[0, 1, 2, 3], [0, 1], [1], [2, 3]] and fx.dropped() == []
+    _requeued(fx, issues[0])
+
+
+def test_a_moved_suspect_is_not_gated_alone_and_the_members_nobody_named_are(fx, monkeypatch):
+    # the red names m0 and m1; both owners push: no lone gate, and m2 m3 are gated as green candidates
+    issues = fx.members(4)
+    (fx.state / "combo").write_text("files/m0.txt files/m1.txt\n")
+    (fx.state / "registry").write_text("files/m0.txt files/m1.txt\n")
+    _run_pushing(fx, monkeypatch, {1: {0: {"files/m0.txt": "fixed\n"}, 1: {"files/m1.txt": "fixed\n"}}})
+    assert _gated(fx) == [[0, 1, 2, 3], [2, 3]]
+    assert [fx.state_of(i) for i in issues] == ["OPEN", "OPEN", "CLOSED", "CLOSED"]
+    _requeued(fx, issues[0])
+    _requeued(fx, issues[1])
+
+
+def test_a_suspect_not_yet_gated_that_moved_is_left_out_of_the_remaining_set(fx, monkeypatch):
+    # m0 reproduces the red alone and is returned; m1, the other suspect, moved meanwhile: m2 is gated without it
+    issues = [fx.member(0, bad=True), fx.member(1), fx.member(2)]
+    (fx.state / "combo").write_text("files/m0.txt bad/m0.txt\n")
+    (fx.state / "registry").write_text("files/m0.txt files/m1.txt\n")
+    _run_pushing(fx, monkeypatch, {2: {1: {"files/m1.txt": "fixed\n"}}})
+    assert _gated(fx) == [[0, 1, 2], [0], [2]]
+    assert [d[0] for d in fx.dropped()] == [str(issues[0])]
+    _requeued(fx, issues[1])
+
+
+def test_tips_that_cannot_be_fetched_keep_every_member_as_planned(fx, monkeypatch):
+    members = [{**m, "status": "planned"} for m in _five(fx)]
+    _push(fx, members[0]["branch"], {"scripts/alpha.ts": "fixed\n"})
+    logs = []
+    cyc = R.Cycle(fx.rc(), log=logs.append)
+    cyc.record = {"members": members}
+    real = T.git
+    monkeypatch.setattr(T, "git", lambda repo, *a, **kw: real(repo, "fetch", "-q", "no-such-remote") if a[0] == "fetch" else real(repo, *a, **kw))
+    assert cyc.drop_moved(members) == members and any(ln.startswith("member tips not re-read") for ln in logs)
+    monkeypatch.setattr(T, "git", real)
+    assert cyc.drop_moved(members) == members[1:] and members[0]["status"] == "moved"
 
 
 # ── a hold-out re-gates the remaining members ───────────────────────────────────────────
@@ -301,7 +445,7 @@ def _red_cycle(fx, tmp_path, monkeypatch, text, hook):
     cyc.record = {"lastRed": {"train": "train/x", "line": "::error::snapshot", "log": str(red_log)}}
     monkeypatch.setattr(cyc.say, "report", reports.append)
     monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append(m["issue"]))
-    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False: gated.append(tuple(m["issue"] for m in ms)) or "green")
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False, tips=False: gated.append(tuple(m["issue"] for m in ms)) or "green")
     return cyc, logs, reports, returned, gated
 
 
@@ -388,7 +532,7 @@ def test_the_return_comment_and_log_name_the_failing_file_and_the_evidence(fx, m
     cyc.record = {"lastRed": {"train": "train/x", "line": "::error::vitest: 1 failed", "log": str(red_log)}}
     monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append((m["issue"], why)))
     regated = []
-    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False: regated.append([m["issue"] for m in ms]) or "green")
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False, tips=False: regated.append([m["issue"] for m in ms]) or "green")
     cyc.bisect_or_attribute(members)
     assert [r[0] for r in returned] == ["102"]
     assert "the one the failure names" in returned[0][1] and TEST_FILE in returned[0][1] and "direct hit" in returned[0][1]
@@ -426,7 +570,7 @@ def test_suspects_are_gated_alone_and_only_the_reproducing_one_is_returned(fx, m
     returned, gated = [], []
     monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append((m["issue"], drop)))
     verdicts = {("100",): "green", ("101",): "red", ("103", "102", "104"): "green"}
-    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False: gated.append(tuple(m["issue"] for m in ms)) or verdicts[gated[-1]])
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False, tips=False: gated.append(tuple(m["issue"] for m in ms)) or verdicts[gated[-1]])
     cyc.bisect_or_attribute(members)
     assert gated == [("100",), ("101",), ("103", "102", "104")]  # #103 (not yet gated) goes with the unnamed two
     assert returned == [("101", True)]
@@ -440,6 +584,6 @@ def test_suspects_left_when_a_lone_gate_is_infra_stay_in_the_queue_unreturned(fx
     cyc.record = {"lastRed": {"train": "train/x", "line": "::error::snapshot", "log": str(red_log)}}
     returned, gated = [], []
     monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: returned.append(m["issue"]))
-    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False: gated.append(tuple(m["issue"] for m in ms)) or "infra")
+    monkeypatch.setattr(cyc, "gate_set", lambda ms, first=False, replan=False, tips=False: gated.append(tuple(m["issue"] for m in ms)) or "infra")
     cyc.bisect_or_attribute(members)
     assert gated == [("100",)] and returned == []

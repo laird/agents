@@ -262,22 +262,27 @@ class GateRun:
             return "abandoned", f"the gate exited {rc_code} with no verdict line"
         return "red", first[:300]
 
-    def gate_set(self, members, first=False, replan=False):
+    def gate_set(self, members, first=False, replan=False, tips=False):
         """Assemble and gate one set. Lands it on green. Returns 'green', 'red', 'infra', 'flaky', 'red-base', 'regen',
         'empty' (nothing to land: the members are marked landed nothing and dropped at their tips), 'conflicted'
-        (every member conflicted at assembly and was returned; nothing gated, #522), 'withdrawn' (a first or re-planned
-        set only: every member was held or withdrawn before its gate, #519, #524) or 'abandoned' (#523: stopped from
+        (every member conflicted at assembly and was returned; nothing gated, #522), 'withdrawn' (every
+        member of a first or re-planned set was held or withdrawn before its gate, #519, #524, or every member of a
+        set gated with `tips` moved, #636) or 'abandoned' (#523: stopped from
         outside or no verdict of its own; the cycle ends with every member in the queue)."""
         regates = {"infra": self.rc.infra_regates, "flaky": self.rc.flaky_regates}
         while True:
             if first or replan:
                 # #519, #524: the first set is the plan's, listed minutes ago, and a re-planned set (the rest after a
                 # return, a suspect gated alone) reuses the plan's members; before each assembly, including an infra
-                # or flaky re-gate, the overrides and each member's labels are read again. A bisection's sets are
-                # not re-read: a member leaving one would break the red-by-inference step.
+                # or flaky re-gate, the overrides and each member's labels are read again. Of a bisection's
+                # sets only the branch tips are re-read (`tips`, below).
                 members = self.refresh_members(members, superseded=replan)   # #628: a newer READY wins
-                if not members:
-                    return "withdrawn"
+            if tips:
+                # #636: a suspect of the red (a bisection's set, a suspect alone) whose owner pushed since the plan is
+                # not gated at its stale tip. bisect() infers nothing from a half that lost a member this way.
+                members = self.drop_moved(members)
+            if not members:
+                return "withdrawn"
             t_asm = time.time()
             try:
                 train, sha, assembled, _ = self.assemble(members)

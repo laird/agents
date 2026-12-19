@@ -557,9 +557,9 @@ class PlanSteps:
 
     @staticmethod
     def still_in(members):
-        """The members a re-planned gate did not leave out (#524 review): one it held, found withdrawn or returned for
-        a conflict at its assembly is not bisected or attributed afterwards, as the first set's are not."""
-        return [m for m in members if m["status"] not in ("withdrawn", "held", "returned", "superseded")]
+        """The members a re-planned gate did not leave out (#524 review): one it held, found withdrawn, returned for
+        a conflict at its assembly or found moved (#636) is not bisected or attributed afterwards, as the first set's are not."""
+        return [m for m in members if m["status"] not in ("withdrawn", "held", "returned", "superseded", "moved")]
 
     def refresh_members(self, members, superseded=False):
         """#524: the members still to gate, read again right before an assembly: one `hold` row in the overrides file

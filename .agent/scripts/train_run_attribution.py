@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 import train_lib as T
-from train_run_core import ERROR_LINE_RE, _one_line, changed_files
+from train_run_core import ERROR_LINE_RE, _one_line, changed_files, remote_tip
 
 
 HOOK_NAMED = "named by the project's attribute hook"   # a hook's verdict is believed, never re-tested as a suspect
@@ -299,12 +299,12 @@ class Attribution:
         for i, m in enumerate(order):
             if not self.budget():
                 return
-            v = self.gate_set([m], replan=True)
+            v = self.gate_set([m], replan=True, tips=True)
             if v == "red":
                 before = f" It failed on `{self.cfg.ref}` after {', '.join('#' + x['issue'] for x in landed)} landed alone ahead of it, so the defect may be the combination with them; the fix belongs on this branch." if landed else ""
                 self._return_to_owner(m, f"the gate failed and the failure named this branch among {len(order)} suspects ({why[m['issue']]}); gated alone, this branch reproduces it: `{self.record['lastRed']['line'][:200]}`.{before}",
                                       cause="defect", log_path=self.record["lastRed"]["log"])
-                left = order[i + 1:] + rest
+                left = self.drop_moved(order[i + 1:]) + rest
                 self.log(f"#{m['issue']} reproduces the red alone and is returned; " + (f"re-gating the remaining {len(left)} as a new set" if left else "nothing left to gate"))
                 if left and self.budget() and self.gate_set(left, replan=True) == "red":
                     self.bisect_or_attribute(self.still_in(left))
@@ -313,7 +313,7 @@ class Attribution:
                 landed.append(m)
                 continue
             if v in ("conflicted", "withdrawn"):
-                continue   # returned for a conflict at its assembly (#522), or held or withdrawn since (#524)
+                continue   # returned for a conflict at its assembly (#522), held or withdrawn since (#524), or moved (#636)
             return         # infra / flaky / red-base / regen / abandoned: the cycle ends, the rest stay queued
         self.log(f"no suspect reproduces the red alone ({len(landed)} landed)" + (f"; gating the {len(rest)} member(s) nobody named" if rest else ""))
         if rest and self.budget() and self.gate_set(rest, replan=True) == "red":
@@ -327,8 +327,43 @@ class Attribution:
             return False
         return True
 
+    def drop_moved(self, members):
+        """#636: the suspects of a red whose branch still stands at the train's tip. The branches are fetched and
+        read again before each gate of a bisection and each suspect gated alone: an owner who diagnosed the red
+        pushes the fix while the daemon is still proving it, and every further gate at the planned tip repeats a red
+        that is already gone. A member whose tip moved is logged, marked `moved` and left with no `launched` marker;
+        it is not returned, dropped or told anything, and the next plan reads its branch by the queue's own rules.
+        When the fetch fails nobody is taken to have moved."""
+        if not members:
+            return []
+        f = T.git(self.cfg.repo, "fetch", "-q", self.cfg.remote)
+        if f.returncode != 0:
+            self.log(f"member tips not re-read ({(f.stderr.strip().splitlines() or ['git fetch failed'])[-1][:200]}); gating them as planned")
+            return list(members)
+        kept, gone = [], []
+        for m in members:
+            now = remote_tip(self.cfg, m["branch"])
+            if now and not now.startswith(m["tip"]):
+                gone.append(m)
+                self.log(f"#{m['issue']} tip moved {m['tip'][:10]} -> {now[:10]}: re-queued, not bisected")
+            else:
+                kept.append(m)
+        if gone:
+            self._set_status(gone, "moved", "its branch moved during the cycle")
+            self.state.unlaunch(gone)
+        return kept
+
     def bisect(self, members):
         """members is known red. Never lands untested work: a half is gated, or red by inference."""
+        still = self.drop_moved(members)
+        if len(still) < len(members):
+            # #636: the red may have been a moved member's, so the others are no longer known red: they are gated as
+            # one set (a green lands them all), and only a red of their own is attributed or bisected again.
+            if still:
+                self.log(f"gating the remaining {len(still)} without the moved member(s): {' '.join('#' + m['issue'] for m in still)}")
+                if self.budget() and self.gate_set(still, tips=True) == "red":
+                    self.bisect_or_attribute(self.still_in(still))
+            return
         if len(members) == 1:
             m = members[0]
             red = self.record["lastRed"]
@@ -338,20 +373,20 @@ class Attribution:
         a, b = members[:half], members[half:]
         if not self.budget():
             return
-        va = self.gate_set(a)
-        if va in ("green", "empty", "conflicted") and len(self.still_in(a)) < len(a):
-            # #528: a member of `a` conflicted at its assembly and was returned, so `a` was never gated as it stood
-            # in the red set: the red may have been that member's. `b` is gated on its own instead of being red by
+        va = self.gate_set(a, tips=True)
+        if va in ("green", "empty", "conflicted", "withdrawn") and len(self.still_in(a)) < len(a):
+            # #528: a member of `a` conflicted at its assembly and was returned, or its branch moved (#636), so `a` was
+            # never gated as it stood in the red set: the red may have been that member's. `b` is gated on its own instead of being red by
             # inference (a green `b` lands; a red one is bisected).
-            self.log(f"half {' '.join('#' + m['issue'] for m in a)} lost member(s) to a conflict at assembly: gating "
+            self.log(f"half {' '.join('#' + m['issue'] for m in a)} lost member(s) to a conflict at assembly or a moved tip: gating "
                      f"{' '.join('#' + m['issue'] for m in b)} on its own rather than inferring it red")
-            if self.budget() and self.gate_set(b) == "red":
+            if self.budget() and self.gate_set(b, tips=True) == "red":
                 self.bisect(self.still_in(b))
         elif va in ("green", "empty"):
             self.bisect(b)          # b is red by inference (an empty half carried none of the set's change)
         elif va == "red":
             self.bisect(self.still_in(a))
             if self.budget():
-                vb = self.gate_set(b)
+                vb = self.gate_set(b, tips=True)
                 if vb == "red":
                     self.bisect(self.still_in(b))

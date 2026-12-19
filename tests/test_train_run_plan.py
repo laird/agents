@@ -111,7 +111,7 @@ def test_a_member_held_during_a_red_retrain_is_not_bisected_or_returned(fx, monk
     returned, gated = [], []
     monkeypatch.setattr(cyc, "_return_to_owner", lambda m, why, cause, log_path, drop=True: (returned.append(m["issue"]), m.update(status="returned")))
 
-    def fake_gate(ms, first=False, replan=False):
+    def fake_gate(ms, first=False, replan=False, tips=False):
         if replan and members[0]["status"] != "held":
             members[0]["status"] = "held"                            # what refresh_members does to a held member
             ms = [m for m in ms if m is not members[0]]
