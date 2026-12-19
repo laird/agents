@@ -29,9 +29,10 @@ codex_log() {  # codex_log <5h used> <7d used> [5h resets_at]
   printf '{"timestamp":"2026-11-28T16:35:16Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":%s,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":%s,"window_minutes":10080,"resets_at":%s},"credits":{"has_credits":false,"unlimited":false,"balance":"0"}}}}\n' \
     "$1" "${3:-$((NOW + 3600))}" "$2" $((NOW + 86400)) > "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
 }
-claude_snap() {  # claude_snap <5h used> <7d used> [5h resets_at]
-  printf '{"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}},"observed_at":"2026-11-28T16:00:00Z"}' \
-    "$1" "${3:-$((NOW + 7200))}" "$2" $((NOW + 500000)) > "$QDIR/claude.json"
+iso() { jq -rn --argjson t "$1" '$t | todate'; }
+claude_snap() {  # claude_snap <5h used> <7d used> [5h resets_at]; seen a minute ago
+  printf '{"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}},"observed_at":"2026-11-28T16:00:00Z","last_seen_at":"%s"}' \
+    "$1" "${3:-$((NOW + 7200))}" "$2" $((NOW + 500000)) "$(iso $((NOW - 60)))" > "$QDIR/claude.json"
 }
 run() {  # run [env...] -> JSON
   env -i HOME="$TMP/home" PATH="$BIN:/usr/bin:/bin" QUOTA_NOW_EPOCH="$NOW" \
@@ -68,6 +69,41 @@ claude_snap 100 40 $((NOW - 60))
 J=$(run)
 check "a full window whose reset has passed shows 0% and ok" "$(st "$J" claude)" ok
 check "and says it rolled over" "$(field "$J" '.providers[]|select(.agent=="claude")|.windows[0].reset_since_observed')" true
+
+echo "── a snapshot nobody has rendered lately is stale (#643) ──"
+cw() { field "$1" ".providers[]|select(.agent==\"claude\")|$2"; }
+stamp() {  # stamp <jq assignments>: rewrite the snapshot's stamps
+  jq -c "$1" "$QDIR/claude.json" > "$QDIR/x" && mv "$QDIR/x" "$QDIR/claude.json"
+}
+claude_snap 41 12   # changed weeks ago, seen a minute ago
+J=$(run)
+check "an unchanged figure still being rendered is ok" "$(st "$J" claude)" ok
+check "and not stale, with its age" "$(cw "$J" '.windows[1]|"\(.stale) \(.age_seconds)"')" "false 60"
+stamp ".last_seen_at=\"$(iso $((NOW - 3600)))\""
+check "exactly at the limit is still fresh" "$(st "$(run)" claude)" ok
+stamp ".last_seen_at=\"$(iso $((NOW - 3601)))\""
+check "past the limit it is not" "$(st "$(run)" claude)" unknown
+check "AUTOCODER_QUOTA_STALE_MINUTES moves the limit" "$(st "$(run AUTOCODER_QUOTA_STALE_MINUTES=120)" claude)" ok
+stamp ".last_seen_at=\"$(iso $((NOW - 518400)))\""
+J=$(run)
+check "a figure last seen 6 days ago is unknown, not ok" "$(st "$J" claude)" unknown
+check "its windows keep the old number, marked stale with the age" "$(cw "$J" '.windows[1]|"\(.used_percent|floor) \(.stale) \(.age_seconds)"')" "12 true 518400"
+check "the note says so" "$(cw "$J" .note)" "STALE: usage last seen 6d0h ago"
+stamp "del(.last_seen_at) | .observed_at=\"$(iso $((NOW - 518400)))\""
+check "a snapshot without last_seen_at is judged by observed_at" "$(st "$(run)" claude)" unknown
+stamp '.last_seen_at="garbage"'
+J=$(run)
+check "an unreadable stamp is stale, of unknown age" "$(st "$J" claude) $(cw "$J" '.windows[0]|"\(.stale) \(.age_seconds)"')" "unknown true null"
+stamp ".last_seen_at=\"$(iso $((NOW + 86400)))\""
+check "a stamp from the future is stale too" "$(st "$(run)" claude)" unknown
+claude_snap 41 91; stamp ".last_seen_at=\"$(iso $((NOW - 90000)))\""
+check "a stale window at 91% is still low: usage only rises" "$(st "$(run)" claude)" low
+claude_snap 41 100; stamp ".last_seen_at=\"$(iso $((NOW - 90000)))\""
+check "a stale window at 100% is still exhausted" "$(st "$(run)" claude)" exhausted
+claude_snap 100 40 $((NOW - 60)); stamp ".last_seen_at=\"$(iso $((NOW - 90000)))\""
+J=$(run)
+check "a stale window past its reset still shows as reset" "$(cw "$J" '.windows[0]|"\(.used_percent) \(.reset_since_observed)"' | sed 's/^0\.0 /0 /')" "0 true"
+check "but the provider is not ok on it" "$(st "$J" claude)" unknown
 
 echo "── recorded exhaustion, logins, unknowns ──"
 claude_snap 10 10
@@ -106,6 +142,14 @@ T=$(env -i HOME="$TMP/home" PATH="$BIN:/usr/bin:/bin" QUOTA_NOW_EPOCH="$NOW" COD
 case "$T" in *"codex"*"5h 16%"*"7d 34%"*) ok "table shows codex's windows";; *) bad "table: $T";; esac
 case "$T" in *"New work should start on: claude"*) ok "table names where new work goes";; *) bad "table lacks the best line";; esac
 
+case "$T" in *"usage seen 1m ago"*) ok "table shows the figure's age";; *) bad "table lacks the age: $T";; esac
+stamp ".last_seen_at=\"$(iso $((NOW - 518400)))\""
+T=$(env -i HOME="$TMP/home" PATH="$BIN:/usr/bin:/bin" QUOTA_NOW_EPOCH="$NOW" CODEX_HOME="$CODEX" AUTOCODER_QUOTA_STATE_DIR="$QDIR" \
+  QUOTA_FAILOVER_STATE_DIR="$FDIR" AUTOCODER_QUOTA_AUTH_CLAUDE='exit 0' AUTOCODER_QUOTA_AUTH_CODEX='exit 0' \
+  bash "$SCRIPTS/quota-status.sh" --repo "$REPO")
+case "$T" in *"claude "*"unknown "*"STALE: usage last seen 6d0h ago"*) ok "table marks a stale figure";; *) bad "table hides staleness: $T";; esac
+claude_snap 41 12
+
 echo "── autocoder-ctl quota ──"
 R=$(env -i HOME="$TMP/home" PATH="$BIN:/usr/bin:/bin" QUOTA_NOW_EPOCH="$NOW" CODEX_HOME="$CODEX" AUTOCODER_QUOTA_STATE_DIR="$QDIR" \
   QUOTA_FAILOVER_STATE_DIR="$FDIR" AUTOCODER_QUOTA_AUTH_CLAUDE='exit 0' AUTOCODER_QUOTA_AUTH_CODEX='exit 0' AUTOCODER_ISSUE_EVENTS="$TMP/events.jsonl" \
@@ -126,9 +170,28 @@ out=$(printf '%s' "$in" | AUTOCODER_QUOTA_STATE_DIR="$SL" bash "$SCRIPTS/statusl
 case "$out" in *"5h 41%"*"7d 12%"*) ok "status line still renders the windows";; *) bad "status line output: $out";; esac
 check "snapshot saved" "$(jq -r '.rate_limits.five_hour.used_percentage' "$SL/claude.json")" 41.2
 jq -e '.observed_at' "$SL/claude.json" >/dev/null && ok "snapshot carries observed_at" || bad "no observed_at"
-before=$(jq -r .observed_at "$SL/claude.json"); sleep 1
-printf '%s' "$in" | AUTOCODER_QUOTA_STATE_DIR="$SL" bash "$SCRIPTS/statusline.sh" >/dev/null
-check "an unchanged render does not rewrite it" "$(jq -r .observed_at "$SL/claude.json")" "$before"
+rm -f "$SL/claude.json"
+R5=$((NOW + 7200)); R7=$((NOW + 500000))
+sl() {  # sl <seconds after NOW> <5h used> <5h resets_at> <7d used> [7d resets_at]: render, then show the snapshot
+  printf '{"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}},"workspace":{"current_dir":"/"}}' \
+    "$2" "$3" "$4" "${5:-$R7}" | QUOTA_NOW_EPOCH=$((NOW + $1)) AUTOCODER_QUOTA_STATE_DIR="$SL" bash "$SCRIPTS/statusline.sh" >/dev/null
+  jq -r --argjson n "$NOW" '"\(.rate_limits.five_hour.used_percentage)/\(.rate_limits.seven_day.used_percentage) changed \((.observed_at|fromdate)-$n) seen \((.last_seen_at|fromdate)-$n)"' "$SL/claude.json"
+}
+check "a first render stamps both times" "$(sl 0 41 $R5 12)" "41/12 changed 0 seen 0"
+check "an unchanged render within a minute writes nothing" "$(sl 59 41 $R5 12)" "41/12 changed 0 seen 0"
+check "after a minute it refreshes only last_seen_at" "$(sl 60 41 $R5 12)" "41/12 changed 0 seen 60"
+check "a higher figure replaces it" "$(sl 70 45 $R5 13)" "45/13 changed 70 seen 70"
+check "a lower figure for the same window is an old reading: ignored, not a sighting" "$(sl 200 41 $R5 12)" "45/13 changed 70 seen 70"
+check "so is one that is lower only in the 7d window" "$(sl 200 45 $R5 12)" "45/13 changed 70 seen 70"
+check "a reset time seconds off is the same window" "$(sl 200 41 $((R5 + 5)) 12)" "45/13 changed 70 seen 70"
+check "a reading from an earlier window is ignored, however full" "$(sl 200 99 $((R5 - 18000)) 12)" "45/13 changed 70 seen 70"
+check "a new window replaces it, though lower" "$(sl 8000 2 $((R5 + 18000)) 14)" "2/14 changed 8000 seen 8000"
+check "just under a day unseen, an older reading is still ignored" "$(sl $((8000 + 86399)) 1 $((R5 + 18000)) 5)" "2/14 changed 8000 seen 8000"
+check "after a day unseen any reading is taken" "$(sl $((8000 + 86400)) 1 $((R5 + 18000)) 5)" "1/5 changed 94400 seen 94400"
+echo 'not json' > "$SL/claude.json"
+check "a corrupt snapshot is replaced" "$(sl 0 41 $R5 12)" "41/12 changed 0 seen 0"
+jq -c 'del(.last_seen_at)' "$SL/claude.json" > "$SL/x" && mv "$SL/x" "$SL/claude.json"
+check "a snapshot from before last_seen_at gains it" "$(sl 100 41 $R5 12)" "41/12 changed 0 seen 100"
 rm -f "$SL/claude.json"
 printf '{"workspace":{"current_dir":"/"}}' | AUTOCODER_QUOTA_STATE_DIR="$SL" bash "$SCRIPTS/statusline.sh" >/dev/null
 [ ! -e "$SL/claude.json" ] && ok "no rate_limits (API key, Vertex): nothing saved" || bad "saved a snapshot with no rate_limits"

@@ -10,8 +10,12 @@
 # Where each number comes from (what was learned, 2026-11-28):
 #   claude  Claude Code gives its 5-hour and 7-day usage only to the status line
 #           (`rate_limits.five_hour|seven_day.used_percentage`, `resets_at`, Pro/Max
-#           logins only). autocoder's statusline.sh saves each render to
-#           $STATE/quota/claude.json, and that file is read here.
+#           logins only). autocoder's statusline.sh saves what it renders to
+#           $STATE/quota/claude.json, and that file is read here. A snapshot no
+#           session has rendered within the limit below is stale (#643): its
+#           windows keep the old number, marked `stale` with `age_seconds`, and it
+#           is never `ok`. It still counts as low or exhausted, since usage only
+#           rises until the window resets; otherwise the status is `unknown`.
 #   codex   Every Codex session log (~/.codex/sessions/YYYY/MM/DD/*.jsonl) records
 #           `payload.rate_limits`: `primary` (5 h) and `secondary` (7 d), each with
 #           used_percent, window_minutes and resets_at, plus `credits`. The newest
@@ -32,6 +36,8 @@
 #
 # Environment:
 #   AUTOCODER_QUOTA_LOW_PCT        a window this full or fuller is "low" (default 85)
+#   AUTOCODER_QUOTA_STALE_MINUTES  a claude snapshot unseen for longer is stale
+#                                  (default 60)
 #   AUTOCODER_QUOTA_STATE_DIR      where the claude snapshot lives
 #                                  (default ${XDG_STATE_HOME:-~/.local/state}/autocoder/quota)
 #   CODEX_HOME                     Codex's home (default ~/.codex)
@@ -90,10 +96,24 @@ python3 - "$JSON" "$(quota_now)" "${AUTOCODER_QUOTA_LOW_PCT:-85}" \
   "${AUTOCODER_QUOTA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota}" \
   "${CODEX_HOME:-$HOME/.codex}" \
   "${QUOTA_FAILOVER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota-failover}" \
-  "$ROWS" "$EXHAUSTED" <<'PY'
-import glob, json, os, sys, time
-as_json, now, low_pct, qdir, codex_home, fdir, rows, exhausted = sys.argv[1:9]
+  "$ROWS" "$EXHAUSTED" "${AUTOCODER_QUOTA_STALE_MINUTES:-60}" <<'PY'
+import calendar, glob, json, os, sys, time
+as_json, now, low_pct, qdir, codex_home, fdir, rows, exhausted, stale_min = sys.argv[1:10]
 as_json = as_json == "true"; now = int(now); low_pct = float(low_pct)
+stale_after = float(stale_min) * 60
+
+def age_of(stamp):
+    """Seconds since an ISO UTC stamp; None when it is missing, unreadable or in the future."""
+    try:
+        age = now - calendar.timegm(time.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        return None
+    return max(age, 0) if age > -300 else None   # a few minutes ahead is clock skew
+
+def span(secs):
+    h, m = divmod(int(secs) // 60, 60)
+    d, h = divmod(h, 24)
+    return f"{d}d{h}h" if d else f"{h}h{m:02d}m" if h else f"{m}m"
 
 def window(name, used, minutes, resets_at, observed):
     w = {"window": name, "used_percent": None, "resets_at": None, "observed_at": observed}
@@ -117,14 +137,19 @@ def claude_windows():
     try:
         d = json.load(open(path, encoding="utf-8"))
     except Exception:
-        return [], None
-    rl, seen = d.get("rate_limits") or {}, d.get("observed_at")
+        return []
+    rl, changed = d.get("rate_limits") or {}, d.get("observed_at")
+    # A snapshot from before last_seen_at existed has only the time it changed.
+    seen = d.get("last_seen_at") or changed
+    age = age_of(seen)
     out = []
     for key, name, mins in (("five_hour", "5h", 300), ("seven_day", "7d", 10080)):
         r = rl.get(key) or {}
-        w = window(name, r.get("used_percentage"), mins, r.get("resets_at"), seen)
-        if w: out.append(w)
-    return out, None
+        w = window(name, r.get("used_percentage"), mins, r.get("resets_at"), changed)
+        if w:
+            w.update(last_seen_at=seen, age_seconds=age, stale=age is None or age > stale_after)
+            out.append(w)
+    return out
 
 def codex_windows():
     logs = sorted(glob.glob(os.path.join(codex_home, "sessions", "*", "*", "*", "*.jsonl")),
@@ -180,9 +205,13 @@ for line in rows.splitlines():
          "windows": [], "credits": None, "exhausted_until": ex.get(agent),
          "panes_recorded": in_use.get(agent, 0), "note": note or None}
     if agent == "claude":
-        p["windows"], _ = claude_windows()
+        p["windows"] = claude_windows()
         if not p["windows"]:
             p["note"] = p["note"] or "no usage seen yet (the status line saves it; Pro/Max logins only)"
+        else:
+            w = p["windows"][0]
+            seen = "at an unknown time" if w["age_seconds"] is None else f"{span(w['age_seconds'])} ago"
+            p["note"] = f"STALE: usage last seen {seen}" if w["stale"] else f"usage seen {seen}"
     elif agent == "codex":
         p["windows"], p["credits"] = codex_windows()
         if not p["windows"]:
@@ -202,7 +231,7 @@ for line in rows.splitlines():
         st = "logged-out"
     elif lowish:
         st = "low"
-    elif p["windows"]:
+    elif p["windows"] and not any(w.get("stale") for w in p["windows"]):
         st = "ok"
     else:
         st = "unknown"
@@ -226,11 +255,7 @@ def when(ts):
     if not ts:
         return ""
     left = ts - now
-    if left <= 0:
-        return "now"
-    h, m = divmod(left // 60, 60)
-    d, h = divmod(h, 24)
-    return (f"{d}d{h}h" if d else f"{h}h{m:02d}m")
+    return span(left) if left > 0 else "now"
 
 print(f"{'AGENT':<8} {'STATUS':<14} {'USAGE':<34} {'PANES':>5}  NOTE")
 for p in providers:

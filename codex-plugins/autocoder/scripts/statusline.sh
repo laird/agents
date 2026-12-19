@@ -102,14 +102,49 @@ fi
 five=$(j '.rate_limits.five_hour.used_percentage // empty')
 week=$(j '.rate_limits.seven_day.used_percentage // empty')
 # Claude Code gives its usage windows to the status line and nowhere else, so
-# save them for quota-status.sh (the manager's quota view). Only when there is
-# something to save and it changed; atomic, and never fatal to the status line.
+# save them for quota-status.sh (the manager's quota view). Atomic, and never
+# fatal to the status line. Two stamps (#643):
+#   observed_at   when the figure last changed
+#   last_seen_at  when a session last rendered it, refreshed at most once a
+#                 minute; quota-status.sh judges freshness by this one
+# Every session on the host writes this one file, and an idle one can redraw an
+# old reading. Usage only rises within a window, so a reading from an earlier
+# window, or a lower one from the same window, is older: it is not saved and does
+# not count as a sighting. The 5h window decides before the 7d one. After a day
+# without a sighting any reading is taken, so a switch to another account, or a
+# limit reset early, cannot leave the saved figure in place for good.
 if [ -n "$five$week" ]; then
   qdir="${AUTOCODER_QUOTA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota}"
-  snap=$(printf '%s' "$input" | jq -c '{rate_limits: .rate_limits}' 2>/dev/null)
-  if [ -n "$snap" ] && [ "$snap" != "$(jq -c '{rate_limits: .rate_limits}' "$qdir/claude.json" 2>/dev/null)" ]; then
-    { mkdir -p "$qdir" && printf '%s' "$snap" | jq -c --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" '. + {observed_at: $at}' \
-        > "$qdir/claude.json.$$" && mv -f "$qdir/claude.json.$$" "$qdir/claude.json"; } 2>/dev/null \
+  saved=$(cat "$qdir/claude.json" 2>/dev/null)
+  # Prints the snapshot to write, or nothing when the saved one stands.
+  # resets_at may differ by seconds between renders of one window: 120 s is slack.
+  snap=$(printf '%s' "$input" | jq -c --arg saved "$saved" --argjson now "${QUOTA_NOW_EPOCH:-$(date +%s)}" '
+    def num: try tonumber catch null;
+    def sign: if . > 0 then 1 elif . < 0 then -1 else 0 end;
+    def order($new; $old):
+      reduce ("five_hour", "seven_day") as $k (0;
+        if . != 0 then . else
+          ($new[$k].used_percentage | num) as $nu | ($old[$k].used_percentage | num) as $ou
+          | ($new[$k].resets_at | num) as $nr | ($old[$k].resets_at | num) as $or
+          | if $nu == null or $ou == null or $nr == null or $or == null then 0
+            elif ($nr - $or | fabs) > 120 then ($nr - $or | sign)
+            else ($nu - $ou | sign) end
+        end);
+    .rate_limits as $rl
+    | ($now | todate) as $at
+    | ($saved | try fromjson catch null) as $s
+    | {rate_limits: $rl, observed_at: $at, last_seen_at: $at} as $fresh
+    | if ($s | type) != "object" or ($s.rate_limits | type) != "object" then $fresh
+      else
+        ($now - (($s.last_seen_at // $s.observed_at) | try fromdate catch 0)) as $unseen
+        | if $s.rate_limits == $rl then
+            (if $unseen >= 60 or $unseen < 0 then $s + {last_seen_at: $at} else empty end)
+          elif order($rl; $s.rate_limits) < 0 and $unseen < 86400 then empty
+          else $fresh end
+      end' 2>/dev/null)
+  if [ -n "$snap" ]; then
+    { mkdir -p "$qdir" && printf '%s\n' "$snap" > "$qdir/claude.json.$$" \
+        && mv -f "$qdir/claude.json.$$" "$qdir/claude.json"; } 2>/dev/null \
       || rm -f "$qdir/claude.json.$$" 2>/dev/null
   fi
 fi

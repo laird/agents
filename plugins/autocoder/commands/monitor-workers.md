@@ -911,9 +911,10 @@ where capacity is before any pane hits a wall:
 
 For each provider in preference order it gives:
 - `status`: `ok`, `low` (a window at or past 85%), `exhausted`, `logged-out`,
-  `unknown` (logged in, no numbers) or `not-installed`;
+  `unknown` (logged in, no current numbers) or `not-installed`;
 - its usage `windows`: `used_percent` and `resets_at`, from Claude's status line
-  and Codex's session logs;
+  and Codex's session logs. A Claude window marked `stale` is an old number: report it
+  with its age (`age_seconds`), never as current usage;
 - `exhausted_until`, as quota failover recorded it on this host;
 - `panes_recorded`, how many panes run on it;
 - `best`, the provider new work should start on.
