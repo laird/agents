@@ -71,32 +71,43 @@ def selected_events(block):
     return known
 
 
-def read_checks(n):
-    """{"verdict", "failed": {check: when}, "done": last completion} for a PR's head, or None when gh failed.
-    From `gh pr checks`, which drops superseded runs of a check and pages through all of them; the list does
-    neither. Any failure settles the verdict; otherwise one unfinished check leaves it open."""
-    out, _ = gh("pr", "checks", n, "--json", "name,workflow,event,bucket,completedAt", ok=(0, 1, 8))
+def read_checks(n, rollup):
+    """{check: [result, when]} for a PR's head, result being pass, fail or pending; None when gh failed.
+    From `gh pr checks`, which drops superseded runs of a check and pages through all of them; the list's
+    `rollup` does neither, and only supplies the time of a commit status, which `gh pr checks` leaves out."""
+    out, _ = gh("pr", "checks", n, "--json", "name,workflow,event,bucket,state,completedAt", ok=(0, 1, 8))
+    posted = {c.get("context"): c.get("startedAt") for c in rollup if c.get("context")}
+    checks = {}
     try:
-        checks = [(c["bucket"], " / ".join((c["workflow"], c["name"], c["event"])), str(c["completedAt"]))
-                  for c in json.loads(out or "")]
-    except (ValueError, KeyError, TypeError):
+        for c in json.loads(out or ""):
+            when = str(c["completedAt"])
+            if when.startswith("0001-"):        # Go's zero time
+                when = str(posted.get(c["name"]) or "")
+            if c["bucket"] in ("pass", "skipping"):
+                result = "pass"
+            elif c["bucket"] in ("fail", "cancel") or c["state"] in ("STARTUP_FAILURE", "STALE"):
+                result = "fail"                 # gh files those two under pending, but they are final
+            else:
+                result, when = "pending", ""
+            checks[" / ".join((c["workflow"], c["name"], c["event"]))] = [result, when]
+    except (ValueError, KeyError, TypeError, AttributeError):
         return None
-    failed = {name: when for bucket, name, when in checks if bucket in ("fail", "cancel")}
-    if failed:
-        return {"verdict": "failure", "failed": failed}
-    if not checks or any(bucket not in ("pass", "skipping") for bucket, _, _ in checks):
-        return {"verdict": None}
-    return {"verdict": "success", "done": max(when for _, _, when in checks)}
+    return checks
 
 
-def merge_checks(old, new):
-    """(state to keep, whether `new` is news). One broken run is one signal however many of its checks fail, so a
-    failure is news when it is the first, or when a check that had failed failed again."""
-    if new["verdict"] == "failure" and old.get("verdict") == "failure":
-        before = old.get("failed") or {}
-        return ({"verdict": "failure", "failed": {**before, **new["failed"]}},
-                any(before.get(name, when) != when for name, when in new["failed"].items()))
-    return new, new["verdict"] is not None and new != old
+def judge_checks(old, runs):
+    """(state to keep, verdict to signal or None). `old` is the state kept for the same head, {} at first.
+    Any failure settles the verdict; otherwise one unfinished check leaves it open. A broken run is one signal
+    however many of its checks fail: `told` holds until a check that had finished runs again."""
+    before = old.get("runs") or {}
+    again = any(was[0] != "pending" and runs.get(name, was) != was for name, was in before.items())
+    told = bool(old.get("told")) and not again
+    results = {result for result, _ in runs.values()}
+    if "fail" in results:
+        fresh = any(run[0] == "fail" and before.get(name) != run for name, run in runs.items())
+        return {"runs": runs, "told": told or fresh}, "failure" if fresh and not told else None
+    passed = results == {"pass"}
+    return {"runs": runs, "told": False}, "success" if passed and runs != before else None
 
 
 class Listener:
@@ -172,10 +183,15 @@ class Follower:
     def load(self):
         try:
             seen = json.loads(self.state_path.read_text())
-            return {str(int(n)): dict(s) for n, s in seen.items()}
+            seen = {str(int(n)): dict(s) for n, s in seen.items()}
+            for s in seen.values():
+                for result, when in s["checks"].get("runs", {}).values():
+                    if not (isinstance(result, str) and isinstance(when, str)):
+                        raise ValueError("bad checks")
+            return seen
         except FileNotFoundError:
             return {}
-        except (OSError, ValueError, TypeError, AttributeError, RecursionError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
             note(f"unreadable {self.state_path.name} ({one_line(e)}); taking every PR as new")
             return {}
 
@@ -229,13 +245,13 @@ class Follower:
         old = self.seen.get(n)
         head, rollup = pr["headRefOid"], pr.get("statusCheckRollup") or []
         checks = (old.get("checks") if old and old.get("head") == head else None) or {}
-        news, listed = False, (head, rollup)
+        verdict, listed = None, (head, rollup)
         if not rollup:
             checks = {}
         elif self.rollups.get(n) != listed or len(rollup) >= ROLLUP_MAX:
-            found = read_checks(n)
-            if found is not None:
-                checks, news = merge_checks(checks, found)
+            runs = read_checks(n, rollup)
+            if runs is not None:
+                checks, verdict = judge_checks(checks, runs)
                 self.rollups[n] = listed
         conflict = {"CONFLICTING": True, "MERGEABLE": False}.get(pr.get("mergeable"), (old or {}).get("conflict"))
         new = {"issue": issue, "head": head, "draft": bool(pr.get("isDraft")),
@@ -247,8 +263,8 @@ class Follower:
             changes.append(("state-changed", "draft" if new["draft"] else "ready for review"))
         if conflict and not (old or {}).get("conflict"):
             changes.append(("merge-conflict", "conflicts with its base"))
-        if news:
-            changes.append(("checks", checks["verdict"]))
+        if verdict:
+            changes.append(("checks", verdict))
         if self.signal(n, issue, changes):
             self.seen[n] = new
         else:

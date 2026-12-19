@@ -16,7 +16,7 @@ ok() { PASS=$((PASS + 1)); echo "  ok: $1"; }
 bad() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; [ $# -lt 2 ] || printf '    %s\n' "$2"; }
 eq() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1" "expected [$3], got [$2]"; fi; }
 until_() { local i; for i in $(seq 240); do "$@" && return 0; sleep 0.05; done; return 1; }
-check() { local n="$1"; shift; if until_ "$@"; then ok "$n"; else bad "$n" "$(tail -3 "$INBOX" "$ERR" "$CTL/log" 2>&1)"; fi; }
+check() { local n="$1"; shift; if until_ "$@"; then ok "$n"; else bad "$n" "$(tail -n 3 "$INBOX" "$ERR" "$CTL/log" 2>&1)"; fi; }
 
 # The stub. $CTL/prs.json is what `gh pr list` returns; a listener for PR <n> prints and removes
 # ev.<n>, exits when die.<n> appears, and is refused while refuse.<n> exists.
@@ -27,8 +27,8 @@ case "$1 $2" in
   "pr view") cat "$CTL/state.$3" 2>/dev/null || echo OPEN; exit ;;
   "pr checks") echo "checks $3" >> "$CTL/log"     # an explicit checks.<n>, else what the list says
     [ ! -e "$CTL/checks.$3" ] || exec cat "$CTL/checks.$3"
-    exec jq -c --argjson n "$3" '[.[] | select(.number == $n) | .statusCheckRollup[] | {name: (.name // .context), workflow: "w", event: "", completedAt: (.completedAt // ""),
-      bucket: ({SUCCESS: "pass", FAILURE: "fail", CANCELLED: "cancel", SKIPPED: "skipping"}[.conclusion // ""] // "pending")}]' "$CTL/prs.json" ;;
+    exec jq -c --argjson n "$3" '[.[] | select(.number == $n) | .statusCheckRollup[] | {name: (.name // .context), workflow: "w", event: "", state: (.conclusion // .state), completedAt: (.completedAt // "0001-01-01T00:00:00Z"),
+      bucket: ({SUCCESS: "pass", FAILURE: "fail", CANCELLED: "cancel", SKIPPED: "skipping"}[.conclusion // .state // ""] // "pending")}]' "$CTL/prs.json" ;;
   "event listen") ;;
   *) echo "unexpected: $*" >> "$CTL/log"; exit 9 ;;
 esac
@@ -109,7 +109,7 @@ touch "$CTL/die.12"
 check "is started again" starts_ge 12 2
 check "and what changed meanwhile is signalled" has "github|pr-12|checks|failure (issue #7)"
 dead "$OLD" && ok "the old one is gone" || bad "the old one is gone"
-until_ grep -q '"checks": "failure' "$INBOX.prs"     # stopped between a signal and this, it would repeat it
+check "the state is saved" grep -q '"told": true' "$INBOX.prs"     # stopped between a signal and this, it would repeat it
 N=$(signals | wc -l); stop_src; start --poll 0.2; until_ lists_ge 4
 eq "a restart of the script repeats nothing" "$(signals | wc -l)" "$N"
 prs "$(pr 12 feature/issue-7 "$(checks FAILURE 2026-01-01T00:00:03Z) | .headRefOid = \"bbb\" | .statusCheckRollup += [{context: \"c\", state: \"PENDING\"}]")"
@@ -137,7 +137,7 @@ check "an outage is not a refusal: the listener comes back" starts_ge 12 2
 eq "and nothing was said about a refusal" "$(grep -c 'is refused' "$ERR")" 0
 
 echo "── which checks count"
-one() { jq -nc --arg n "$1" --arg b "$2" --arg t "$3" '{name: $n, workflow: "w", event: "push", bucket: $b, completedAt: $t}'; }
+one() { jq -nc --arg n "$1" --arg b "$2" --arg t "$3" '{name: $n, workflow: "w", event: "push", bucket: $b, state: "X", completedAt: $t}'; }
 # Sets what `gh pr checks` says, then changes the list so that it is asked again.
 T=0; say() { T=$((T + 1)); printf '%s\n' "$@" | jq -sc . > "$CTL/checks.tmp"; mv "$CTL/checks.tmp" "$CTL/checks.12"; prs "$(pr 12 feature/issue-7 "$(checks FAILURE "$T")")"; }
 asked() { [ "$(grep -c '^checks 12' "$CTL/log")" -ge "$1" ]; }
@@ -149,8 +149,19 @@ say "$(one a fail 2)" "$(one b fail 3)"; until_ asked 3; say "$(one a fail 2)" "
 eq "more failures in the same run are not" "$(said)" "success failure"
 say "$(one a pending "")" "$(one b fail 3)"; until_ asked 5; say "$(one a fail 5)" "$(one b fail 3)"
 check "a check that fails again is" eval '[ "$(said)" = "success failure failure" ]'
+# settle <n>: the list was read twice after `gh pr checks` had been asked n times.
+settle() { until_ asked "$1"; local n; n=$(lists); until_ lists_ge $((n + 2)); }
+say "$(one a pass 6)" "$(one b fail 7)"; check "so is another check's failure in a re-run nobody saw pending" eval '[ "$(said)" = "success failure failure failure" ]'
+say "$(one a pass 6)" "$(one b fail 7)" "$(one lint fail 7)"; settle "$T"
+say "$(one a pending "")" "$(one b pending "")" "$(one lint fail 7)"; settle "$T"; N=$(said)
+for x in "pending,,fail,8" "fail,9,fail,8"; do IFS=, read -r a at b bt <<< "$x"; say "$(one a "$a" "$at")" "$(one b "$b" "$bt")" "$(one lint fail 7)"; settle "$T"; done
+eq "a re-run whose checks fail one by one, beside one that stayed failed, is one more" "$(said)" "$N failure"
+say "$(one a pass 10)" "$(one b pass 10 | jq -c '.bucket = "pending" | .state = "STARTUP_FAILURE"')"; check "a startup failure is final" eval '[ "$(said)" = "$N failure failure" ]'
+fresh; status() { prs "$(pr 12 feature/issue-7 ".statusCheckRollup = [{context: \"jenkins\", state: \"$1\", startedAt: \"$2\"}]")"; }
+status FAILURE 1; start --poll 0.2; until_ eval '[ "$(said)" = failure ]'; status FAILURE 2
+check "a commit status that fails again is signalled, though it has no completion time" eval '[ "$(said)" = "failure failure" ]'
 prs "$(pr 12 feature/issue-7 '.statusCheckRollup = [range(100) | {name: "t\(.)", status: "COMPLETED", conclusion: "SUCCESS"}]')"
-until_ asked 7; until_ asked 9 && ok "a list that may be cut is never trusted to be unchanged" || bad "a list that may be cut is never trusted"
+N=$(grep -c '^checks 12' "$CTL/log"); until_ asked $((N + 4)) && ok "a list that may be cut is never trusted to be unchanged" || bad "a list that may be cut is never trusted"
 
 echo "── settings"
 fresh; config '{"issueSource": "github", "manager": {"eventWatch": true, "events": ["com.github.pull_request.head.changed.v1", "nope", 3]}}'
@@ -159,7 +170,9 @@ eq "an unknown one is noted" "$(grep -c 'manager.events: ignored nope, 3;' "$ERR
 prs "$(pr 12 feature/issue-7 "$(checks SUCCESS 2026-01-01T00:00:01Z) | .headRefOid = \"ccc\"")"
 check "a selected change is signalled" has "github|pr-12|head-changed|ccc (issue #7)"
 eq "and no other" "$(signals | wc -l | tr -d ' ')" 1
-stop_src; echo '[[[' > "$INBOX.prs"; start --poll 0.2; check "a bad state file does not stop it" listening 12
+for bad in '[[[' '{"12": {"head": "aaa", "checks": "failure x"}}' '{"12": {"head": "aaa", "checks": {"runs": {"a": 1}}}}'; do
+  stop_src; echo "$bad" > "$INBOX.prs"; start --poll 0.2; check "a bad state file does not stop it: $bad" listening 12
+done
 
 echo "── no listener outlives the script"
 config "$ON"

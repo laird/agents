@@ -265,7 +265,7 @@ newly opened PRs are picked up.
 
 | Event type (`com.github.pull_request.` + ...) | Signal kind | Detail |
 |---|---|---|
-| `check_suite.status.changed.v1` | `checks` | `success` once every check is done, `failure` at the first failed one and again if it fails anew |
+| `check_suite.status.changed.v1` | `checks` | `success` once every check is done, `failure` at the first failed one, once per run; a re-run that fails is signalled again |
 | `head.changed.v1` | `head-changed` | the new commit |
 | `merge_conflict.v1` | `merge-conflict` | |
 | `state.changed.v1` | `state-changed` | `merged`, `closed`, `draft` or `ready for review` |
