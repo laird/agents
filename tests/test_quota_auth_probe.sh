@@ -220,8 +220,12 @@ interrupt() {
   read -r HUNG WRAPPER < "$T/hung.pid"
   kill "-$sig" "$WRAPPER"
 }
+# The suite itself may run with hangups ignored (nohup), which bash cannot undo.
+hup_default=(python3 -c 'import os, signal, sys
+signal.signal(signal.SIGHUP, signal.SIG_DFL)
+os.execvp(sys.argv[1], sys.argv[1:])')
 for sig in TERM HUP; do
-  interrupt "$sig" env
+  interrupt "$sig" "${hup_default[@]}"
   if gone "$HUNG"; then ok "SIG$sig takes the hung CLI with the probe"
   else bad "SIG$sig takes the hung CLI with the probe — still running"; kill -9 "$HUNG"; fi
   wait

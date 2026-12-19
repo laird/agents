@@ -822,7 +822,7 @@ quota_launch_agent() {
     line=$(printf '%s' "$line" | tr -d '[:space:]')
     if [ -n "$line" ] && command -v "$line" >/dev/null 2>&1; then
       why="No configured agent passed the quota and login checks"
-      command -v python3 >/dev/null 2>&1 || why="python3 is not installed, so no agent's login could be checked"
+      command -v python3 >/dev/null 2>&1 || why="$why (python3 is not installed, and the login check needs it)"
       echo "⚠️  $why; starting on $line, the first one installed." >&2
       printf '%s\n' "$line"
       return 0
