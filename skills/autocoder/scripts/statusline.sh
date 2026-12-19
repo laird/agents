@@ -110,37 +110,46 @@ week=$(j '.rate_limits.seven_day.used_percentage // empty')
 # Every session on the host writes this one file, and an idle one can redraw an
 # old reading. Usage only rises within a window, so a reading from an earlier
 # window, or a lower one from the same window, is older: it is not saved and does
-# not count as a sighting. The 5h window decides before the 7d one. After a day
+# not count as a sighting; nor does one lacking a window the saved one still has.
+# The 5h window decides before the 7d one. A reading with a window already past its
+# reset was taken before that reset, so it is never saved or counted. After a day
 # without a sighting any reading is taken, so a switch to another account, or a
 # limit reset early, cannot leave the saved figure in place for good.
 if [ -n "$five$week" ]; then
   qdir="${AUTOCODER_QUOTA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota}"
-  saved=$(cat "$qdir/claude.json" 2>/dev/null)
+  saved=$(head -c 65536 "$qdir/claude.json" 2>/dev/null)
   # Prints the snapshot to write, or nothing when the saved one stands.
   # resets_at may differ by seconds between renders of one window: 120 s is slack.
   snap=$(printf '%s' "$input" | jq -c --arg saved "$saved" --argjson now "${QUOTA_NOW_EPOCH:-$(date +%s)}" '
     def num: try tonumber catch null;
-    def sign: if . > 0 then 1 elif . < 0 then -1 else 0 end;
-    def order($new; $old):
-      reduce ("five_hour", "seven_day") as $k (0;
-        if . != 0 then . else
-          ($new[$k].used_percentage | num) as $nu | ($old[$k].used_percentage | num) as $ou
-          | ($new[$k].resets_at | num) as $nr | ($old[$k].resets_at | num) as $or
-          | if $nu == null or $ou == null or $nr == null or $or == null then 0
-            elif ($nr - $or | fabs) > 120 then ($nr - $or | sign)
-            else ($nu - $ou | sign) end
-        end);
+    def live: ((.resets_at | num) // 0) > $now;
+    # One window, incoming against saved: 1 newer, -1 older, 0 same, null unknown.
+    def cmp($new; $old):
+      ($new.used_percentage | num) as $nused | ($old.used_percentage | num) as $oused
+      | ($new.resets_at | num) as $nreset | ($old.resets_at | num) as $oreset
+      | if $nused == null and $oused == null then 0
+        elif $nused == null and ($old | live) then -1
+        elif $nused == null or $oused == null or $nreset == null or $oreset == null then null
+        else (if ($nreset - $oreset | fabs) > 120 then $nreset - $oreset else $nused - $oused end)
+          | if . > 0 then 1 elif . < 0 then -1 else 0 end
+        end;
     .rate_limits as $rl
     | ($now | todate) as $at
     | ($saved | try fromjson catch null) as $s
     | {rate_limits: $rl, observed_at: $at, last_seen_at: $at} as $fresh
-    | if ($s | type) != "object" or ($s.rate_limits | type) != "object" then $fresh
+    | [$rl.five_hour, $rl.seven_day | select(. != null)] as $windows
+    | if any($windows[]; (.resets_at | num) != null and (live | not)) then empty
       else
-        ($now - (($s.last_seen_at // $s.observed_at) | try fromdate catch 0)) as $unseen
-        | if $s.rate_limits == $rl then
-            (if $unseen >= 60 or $unseen < 0 then $s + {last_seen_at: $at} else empty end)
-          elif order($rl; $s.rate_limits) < 0 and $unseen < 86400 then empty
-          else $fresh end
+        (try [cmp($rl.five_hour; $s.rate_limits.five_hour), cmp($rl.seven_day; $s.rate_limits.seven_day)]
+          catch null) as $c
+        | if $c == null or ($s.rate_limits | type) != "object" then $fresh
+          else
+            ($now - (($s.last_seen_at // $s.observed_at) | try fromdate catch 0)) as $unseen
+            | if $s.rate_limits == $rl or $c == [0, 0] then
+                (if $unseen >= 60 or $unseen < 0 then $s + {last_seen_at: $at} else empty end)
+              elif ([$c[] | select(. != null and . != 0)][0] // 0) < 0 and $unseen < 86400 then empty
+              else $fresh end
+          end
       end' 2>/dev/null)
   if [ -n "$snap" ]; then
     { mkdir -p "$qdir" && printf '%s\n' "$snap" > "$qdir/claude.json.$$" \

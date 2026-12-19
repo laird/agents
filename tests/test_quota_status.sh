@@ -165,7 +165,8 @@ bash "$SCRIPTS/autocoder-ctl.sh" help x | jq -e '.detail.verbs | index("quota")'
 
 echo "── statusline.sh saves Claude's windows ──"
 SL="$TMP/sl"; mkdir -p "$SL"
-in='{"rate_limits":{"five_hour":{"used_percentage":41.2,"resets_at":1795900000},"seven_day":{"used_percentage":12,"resets_at":1796400000}},"workspace":{"current_dir":"/"}}'
+export QUOTA_NOW_EPOCH=$NOW
+in='{"rate_limits":{"five_hour":{"used_percentage":41.2,"resets_at":1800007200},"seven_day":{"used_percentage":12,"resets_at":1800500000}},"workspace":{"current_dir":"/"}}'
 out=$(printf '%s' "$in" | AUTOCODER_QUOTA_STATE_DIR="$SL" bash "$SCRIPTS/statusline.sh")
 case "$out" in *"5h 41%"*"7d 12%"*) ok "status line still renders the windows";; *) bad "status line output: $out";; esac
 check "snapshot saved" "$(jq -r '.rate_limits.five_hour.used_percentage' "$SL/claude.json")" 41.2
@@ -186,8 +187,32 @@ check "so is one that is lower only in the 7d window" "$(sl 200 45 $R5 12)" "45/
 check "a reset time seconds off is the same window" "$(sl 200 41 $((R5 + 5)) 12)" "45/13 changed 70 seen 70"
 check "a reading from an earlier window is ignored, however full" "$(sl 200 99 $((R5 - 18000)) 12)" "45/13 changed 70 seen 70"
 check "a new window replaces it, though lower" "$(sl 8000 2 $((R5 + 18000)) 14)" "2/14 changed 8000 seen 8000"
-check "just under a day unseen, an older reading is still ignored" "$(sl $((8000 + 86399)) 1 $((R5 + 18000)) 5)" "2/14 changed 8000 seen 8000"
-check "after a day unseen any reading is taken" "$(sl $((8000 + 86400)) 1 $((R5 + 18000)) 5)" "1/5 changed 94400 seen 94400"
+rm -f "$SL/claude.json"; sl 0 null null 14 >/dev/null   # an account that reports only the 7d window
+check "just under a day unseen, an older reading is still ignored" "$(sl 86399 null null 5)" "null/14 changed 0 seen 0"
+check "after a day unseen any reading is taken" "$(sl 86400 null null 5)" "null/5 changed 86400 seen 86400"
+rm -f "$SL/claude.json"; sl 0 41 $R5 12 >/dev/null
+check "identical JSON redrawn after its 5h window reset is not a sighting" "$(sl 490000 41 $R5 12)" "41/12 changed 0 seen 0"
+rm -f "$SL/claude.json"; sl 0 41 $R5 12 >/dev/null
+check "the same figure with a reset time seconds off only refreshes last_seen_at" "$(sl 90 41 $((R5 + 5)) 12)" "41/12 changed 0 seen 90"
+one() {  # one <seconds after NOW>: render a reading with no 7d window
+  printf '{"rate_limits":{"five_hour":{"used_percentage":41,"resets_at":%s}},"workspace":{"current_dir":"/"}}' "$R5" \
+    | QUOTA_NOW_EPOCH=$((NOW + $1)) AUTOCODER_QUOTA_STATE_DIR="$SL" bash "$SCRIPTS/statusline.sh" >/dev/null
+}
+one 200
+check "a reading that lacks a window still running does not drop it" "$(jq -r .rate_limits.seven_day.used_percentage "$SL/claude.json")" 12
+rm -f "$SL/claude.json"
+QUOTA_NOW_EPOCH=$((R5 + 1)) AUTOCODER_QUOTA_STATE_DIR="$SL" bash "$SCRIPTS/statusline.sh" <<<"$in" >/dev/null
+[ ! -e "$SL/claude.json" ] && ok "with nothing saved, a reading past its reset is not saved as current" || bad "saved an expired reading"
+for junk in '{"rate_limits":{"five_hour":"x"}}' '[]' '{"rate_limits":"x"}'; do
+  printf '%s' "$junk" > "$SL/claude.json"
+  check "a snapshot of the wrong shape is replaced: $junk" "$(sl 0 41 $R5 12)" "41/12 changed 0 seen 0"
+done
+head -c 300000 /dev/zero | tr '\0' x > "$SL/claude.json"
+check "so is a huge one" "$(sl 0 41 $R5 12)" "41/12 changed 0 seen 0"
+# jq 1.6 rejects a keyword as a variable name, and the error would be silent.
+if grep -nE '\$(or|and|not|if|then|else|end|as|def|reduce|foreach|try|catch|import|include|label)\b' "$SCRIPTS/statusline.sh"; then
+  bad "statusline.sh names a jq variable after a keyword"
+else ok "no jq variable is named after a keyword"; fi
 echo 'not json' > "$SL/claude.json"
 check "a corrupt snapshot is replaced" "$(sl 0 41 $R5 12)" "41/12 changed 0 seen 0"
 jq -c 'del(.last_seen_at)' "$SL/claude.json" > "$SL/x" && mv "$SL/x" "$SL/claude.json"
