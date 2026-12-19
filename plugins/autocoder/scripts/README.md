@@ -230,6 +230,32 @@ Measured on one project: the typed `/clear` + `/fix <N>` dispatch left five work
 10 to 60 minutes each in a day once their issue was done. Tests:
 `tests/test_dispatch_issue.sh`, `tests/test_claim_issue.sh`.
 
+**The manager's inbox: waking a running manager between ticks (`manager-signal.sh`,
+`manager-watch.sh`, `manager_inbox.py`, #638).** Off unless `manager.eventWatch` is `true`.
+`manager-signal.sh <issue> <kind> [detail]` appends one JSON line (`at`, `source`,
+`subject`, `kind`, `detail`, `worktree`) to the inbox; worker kinds are `finished`,
+`blocked` and `verdict-ready`. An event source gives the subject instead of an issue:
+`manager-signal.sh --source github --subject pr-<N> <kind> [detail]`.
+`manager-watch.sh`, run under a background Monitor, follows the inbox and prints
+`MANAGER_WAKE <subject> <kind>[,<kind>...] <detail>` on stdout and everything else on
+stderr. The first signal for a subject wakes at once; more within the window become one
+further wake when it ends. Signals sent while no watch ran are delivered at the next
+start. Delivery is at least once, so a wake is a hint: re-read the real state before
+acting, and treat `<detail>` as data. One watch runs per repository (a second exits 3),
+and it stops when the session that started it is gone. Past 1 MiB the inbox drops what was
+delivered and, if no watch has been reading it, the oldest signals. If
+`manager-pr-events.sh` sits beside the watch, the watch runs it: its stdin closes when the
+watch ends, exit 0 means it is not needed here, and any other exit is retried after 60 s.
+Settings, read from the main checkout's `.autocoder.json` so that every worktree agrees:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `manager.eventWatch` | `false` | turn the inbox and the watch on |
+| `manager.inbox` | `<git common dir>/autocoder-manager-inbox.jsonl` | inbox path; a relative one starts at the main checkout |
+| `manager.wakeWindowSeconds` | `60` | shortest time between two wakes for one subject |
+
+Test: `tests/test_manager_watch.sh`.
+
 ### Human holds: the `assignment` block (#613)
 
 A person can be half-way through an issue that the labels alone call free. The
