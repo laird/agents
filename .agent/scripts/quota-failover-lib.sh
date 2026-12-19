@@ -479,11 +479,22 @@ PY
 # uutils' hangs with it. An empty stdin is not enough, because grok opens
 # /dev/tty itself, so the CLI gets its own session. Prints stdout and stderr
 # together; exits with the CLI's status, or 124 after killing it at the limit.
+# Being in its own session, the CLI gets no signal meant for the caller: an
+# interrupted probe has to kill it. Its output goes through a file, so a child
+# it leaves behind cannot hold the caller's $(...) open (#633).
 quota_probe_run() {
   python3 - "$@" <<'PY'
-import os, signal, subprocess, sys
+import os, shutil, signal, subprocess, sys, tempfile
+
+def interrupted(signum, frame):
+    sys.exit(128 + signum)
+
+for sig in (signal.SIGTERM, signal.SIGHUP):
+    if signal.getsignal(sig) != signal.SIG_IGN:  # nohup's SIGHUP stays ignored
+        signal.signal(sig, interrupted)
+out = tempfile.TemporaryFile()
 try:
-    proc = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen(sys.argv[2:], stdin=subprocess.DEVNULL, stdout=out,
                             stderr=subprocess.STDOUT, start_new_session=True)
 except OSError as err:
     print(err)
@@ -491,13 +502,16 @@ except OSError as err:
 try:
     rc = proc.wait(timeout=float(sys.argv[1]))
 except BaseException as err:
-    # The whole group: a surviving child would hold the caller's $(...) open.
     try:
         os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
         pass
     proc.wait()
-    sys.exit(124 if isinstance(err, subprocess.TimeoutExpired) else 130)
+    if not isinstance(err, subprocess.TimeoutExpired):
+        sys.exit(err.code if isinstance(err, SystemExit) else 130)
+    rc = 124
+out.seek(0)
+shutil.copyfileobj(out, sys.stdout.buffer)
 sys.exit(rc if rc >= 0 else 128 - rc)
 PY
 }
@@ -785,6 +799,8 @@ quota_launch_agent() {
       why="is out of quota${until:+ until $(date -d "@$until" '+%a %H:%M' 2>/dev/null || date -r "$until" '+%a %H:%M' 2>/dev/null || echo "$until")}"
     elif ! command -v "$requested" >/dev/null 2>&1; then
       why="is not installed"
+    elif ! command -v python3 >/dev/null 2>&1; then
+      why="cannot be checked (python3 is not installed, and the login check needs it)"
     else
       why="cannot run (not logged in, or no credit left)"
     fi
@@ -805,7 +821,9 @@ quota_launch_agent() {
   while IFS= read -r line; do
     line=$(printf '%s' "$line" | tr -d '[:space:]')
     if [ -n "$line" ] && command -v "$line" >/dev/null 2>&1; then
-      echo "⚠️  No configured agent passed the quota and login checks; starting on $line, the first one installed." >&2
+      why="No configured agent passed the quota and login checks"
+      command -v python3 >/dev/null 2>&1 || why="python3 is not installed, so no agent's login could be checked"
+      echo "⚠️  $why; starting on $line, the first one installed." >&2
       printf '%s\n' "$line"
       return 0
     fi

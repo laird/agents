@@ -190,6 +190,66 @@ out=$(quota_probe_run 1 /bin/sh -c 'echo started; sleep 30 & wait') || rc=$?
 rc=0; out=$(quota_probe_run 5 /bin/sh -c 'echo to-stderr >&2; exit 3') || rc=$?
 [ "$rc:$out" = "3:to-stderr" ] && ok "the CLI's status and stderr come through" || bad "the CLI's status and stderr come through — rc=$rc out=$out"
 
+# ── leftover edge cases (#633) ───────────────────────────────────────────────
+# A CLI that exits 0 but leaves a child holding its output does not hold up the
+# caller, and that child (an updater, say) is left alone.
+SECONDS=0; rc=0
+out=$(quota_probe_run 15 /bin/sh -c 'sleep 20 & echo $! > "$1"; echo "Logged in"' _ "$T/bg.pid") || rc=$?
+[ "$rc:$out" = "0:Logged in" ] && [ "$SECONDS" -lt 10 ] \
+  && ok "a background child does not hold up the caller" \
+  || bad "a background child does not hold up the caller — rc=$rc out=$out after ${SECONDS}s"
+kill "$(cat "$T/bg.pid")" 2>/dev/null && ok "the background child is left running" || bad "the background child is left running"
+
+# gone <pid>: wait up to 5 s for it to exit. A zombie counts as gone.
+gone() {
+  local i
+  for i in $(seq 50); do
+    case "$(ps -o stat= -p "$1" 2>/dev/null)" in ""|Z*) return 0 ;; esac
+    sleep 0.1
+  done
+  return 1
+}
+# interrupt <signal> <launcher...>: signal the probe's wrapper while its CLI
+# hangs. Sets HUNG to the CLI's pid and WRAPPER to the wrapper's.
+interrupt() {
+  local sig="$1" i; shift
+  rm -f "$T/hung.pid"
+  "$@" /bin/bash -c 'source "$1"; quota_probe_run 60 /bin/sh -c "echo \$\$ \$PPID > \"\$1\"; exec sleep 60" _ "$2"' \
+    _ "$LIB" "$T/hung.pid" >/dev/null 2>&1 &
+  for i in $(seq 100); do [ -s "$T/hung.pid" ] && break; sleep 0.1; done
+  read -r HUNG WRAPPER < "$T/hung.pid"
+  kill "-$sig" "$WRAPPER"
+}
+for sig in TERM HUP; do
+  interrupt "$sig" env
+  if gone "$HUNG"; then ok "SIG$sig takes the hung CLI with the probe"
+  else bad "SIG$sig takes the hung CLI with the probe — still running"; kill -9 "$HUNG"; fi
+  wait
+done
+# Under nohup the hangup is ignored, and stays ignored.
+interrupt HUP nohup
+sleep 1
+kill -0 "$HUNG" 2>/dev/null && ok "nohup: SIGHUP does not end the probe" || bad "nohup: SIGHUP does not end the probe"
+kill -TERM "$WRAPPER" 2>/dev/null
+gone "$HUNG" && ok "nohup: SIGTERM still ends it" || { bad "nohup: SIGTERM still ends it"; kill -9 "$HUNG"; }
+wait
+
+# Without python3 no probe can run: the launcher says so, not "not logged in".
+mkdir -p "$T/nopy"
+for c in bash sh cat awk sed grep tr date dirname basename git head env mkdir; do
+  p=$(command -v "$c") && ln -s "$p" "$T/nopy/$c"
+done
+cp "$T/bin/agent" "$T/nopy/codex"
+launch() { PROBE_MODE=ok PATH="$1" AUTOCODER_STRICT_AGENT=0 /bin/bash -c 'source "$1"; quota_launch_agent "$2" "$3"' _ "$LIB" "${2:-}" "$T/cwd" 2>&1; }
+out=$(launch "$T/nopy" codex)
+case "$out" in
+  *"not logged in"*) bad "no python3: the warning does not blame the login — $out" ;;
+  *"codex cannot be checked (python3 is not installed"*) ok "no python3: the warning names it" ;;
+  *) bad "no python3: the warning names it — $out" ;;
+esac
+out=$(launch "$T/nopy")
+case "$out" in *"python3 is not installed"*) ok "no python3, no agent asked for: the warning names it" ;; *) bad "no python3, no agent asked for: the warning names it — $out" ;; esac
+
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]
