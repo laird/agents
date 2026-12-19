@@ -46,9 +46,11 @@ for f in plugins/autocoder/commands/fix.md .agent/workflows/fix.md; do
   eq "$f: the signal names the branch" "$(signals)" "issue-7|finished|PR open for review: feature/issue-7"
   handoff '{"eventWatch": true}' /nonexistent; eq "$f: a missing script changes nothing" "$RC:$OUT" "$WANT"
 
-  grep -E '^ *bash .*manager-signal\.sh.* verdict-ready ' "$ROOT/$f" > "$TMP/verdict.sh"
-  config '{"eventWatch": true}'; SCRIPT_DIR="$SRC" ISSUE_NUM=7 bash -eu "$TMP/verdict.sh"
-  eq "$f: the verdict-ready line works as written" "$?:$(signals)" "0:issue-7|verdict-ready|pre-check PASS"
+  sed -n '/^ *: .*VERDICT:?/,/verdict-ready/p' "$ROOT/$f" > "$TMP/verdict.sh"
+  config '{"eventWatch": true}'; SCRIPT_DIR="$SRC" ISSUE_NUM=7 VERDICT=FAIL bash "$TMP/verdict.sh"
+  eq "$f: the verdict-ready block sends the verdict it was given" "$?:$(signals)" "0:issue-7|verdict-ready|pre-check FAIL"
+  config '{"eventWatch": true}'; ERR=$(SCRIPT_DIR="$SRC" ISSUE_NUM=7 bash "$TMP/verdict.sh" 2>&1)
+  eq "$f: with no verdict set it says so and sends nothing" "$(grep -c 'VERDICT: set it to' <<<"$ERR"):$(signals)" "1:"
 done
 # The Antigravity copy has never carried this rule.
 eq "the rule against SendMessage still stands" "$(grep -c '^\*\*Do NOT send messages to other sessions when idle\.\*\* Do not use `SendMessage`' "$ROOT/plugins/autocoder/commands/fix.md")" 1

@@ -773,7 +773,8 @@ train, or decides what a FAIL means), record the verdict on the issue first, the
 the manager's inbox (#640) so it need not wait for its next tick:
 
 ```bash
-bash "${SCRIPT_DIR}/manager-signal.sh" "$ISSUE_NUM" verdict-ready "pre-check PASS" >/dev/null 2>&1 || true
+: "${SCRIPT_DIR:?re-run the setup block above}" "${ISSUE_NUM:?}" "${VERDICT:?set it to what the run printed, PASS or FAIL}"
+bash "${SCRIPT_DIR}/manager-signal.sh" "$ISSUE_NUM" verdict-ready "pre-check ${VERDICT}" >/dev/null 2>&1 || true
 ```
 
 This appends a line to a local file, and does nothing unless `manager.eventWatch` is on. It
