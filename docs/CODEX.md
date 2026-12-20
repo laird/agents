@@ -108,9 +108,12 @@ This widens the sandbox: Codex can then write the whole git dir, including
 `core.fsmonitor` runs outside the sandbox the next time anyone runs git there.
 A narrower grant does not work for the worker loop: creating a tracking branch
 and `git push -u` both write `.git/config`. If you run untrusted issue text
-through Codex, keep it in a disposable clone, or pass your own `--add-dir`
-(see below; the wrappers then add none) and accept that the loop cannot claim
-in a linked worktree.
+through Codex, keep it in a disposable clone. For the `codex exec` wrappers
+only (`codex-autocoder.sh`, `codex-monitor-workers.sh`), you can instead pass
+your own `--add-dir` (see below; they then add none) and accept that the loop
+cannot claim in a linked worktree. The interactive swarm launch
+(`start-parallel` with Codex `/goal` support) ignores `AUTOCODER_CODEX_FLAGS`
+and always grants the git dir.
 
 To choose your own flags, set `AUTOCODER_CODEX_FLAGS`. It replaces the default
 and is split on whitespace. `--add-dir <common git dir>` is still appended,
