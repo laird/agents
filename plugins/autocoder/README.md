@@ -177,7 +177,7 @@ gh issue edit <issue_number> --remove-label "working"
 
 ## Landing: the host queue, and merge trains
 
-### What the scripts do today: one landing at a time per host
+### Without a train: one landing at a time per host
 
 In `merge` mode each worker launches its own detached merge job (`merge-launch.sh` →
 `merge-to-integration.sh --own-issue`) as soon as its branch passes review. Those jobs **queue**
@@ -206,14 +206,13 @@ named in the matching `.holder` file. A job that dies releases its place with it
 them keep working; a queued job's `.log` shows the wait. Gate slots (`AUTOCODER_MAX_GATES`) still
 cap concurrent gates across repos.
 
-### Merge trains (a manager procedure; not scripted by this plugin)
+### Merge trains (`merge-train.py`, `merge-train-run.py`)
 
-Trains are the next step and are **not implemented as tooling here**: nothing in `scripts/`
-assembles `train/<UTC>`. A manager who wants them runs the procedure below by hand or with a
-project script, and then the swarm's workers bank READY instead of launching merges. Without
-that, the host queue above is how branches land.
-
-In the train model, workers bank; the **manager lands**, and it lands in **merge trains**, not one branch at a time.
+A merge train lands several READY branches as one tree: the integration branch moves once per
+train, not once per branch. The plugin runs trains itself: configure a `train` section in
+`.autocoder.json`, have the workers bank READY instead of launching merges, and start the train
+daemon (`merge-train-run.py daemon`), which lands them. Without a train, the host queue above is how
+branches land.
 
 - **Why.** Per-branch landings move the integration branch every few minutes. In a swarm of ten
   workers that produced, in one day: dozens of conflicts in wholly generated files that two branches
@@ -221,18 +220,28 @@ In the train model, workers bank; the **manager lands**, and it lands in **merge
   never ran the repository-scanning contracts, publish starvation (every push re-sync re-gates while
   the branch races others to push), and every stacked slice rebased on every landing. None of it was
   defective code; it was landing cadence and shared surfaces.
-- **The train.** The manager takes the next 3–5 `ready-for-review` branches that merge clean, merges
-  each with `--no-ff` onto `train/<UTC>` cut from the freshly fetched integration branch, gates that
-  ONE tree with the project's full regression command (the same `merge-to-integration.sh` run, so the
-  combined tree is what is tested), and pushes once. Merge cleanliness is decided by a **real merge in
-  a scratch worktree** so merge drivers apply; `git merge-tree` is driver-blind and reports phantom
-  conflicts, so it is never the pre-check.
-- **Red train.** Drop the member whose files the failure names (the newest member when none is
-  named), tell its owner on the issue, exclude it until its tip changes, and re-train the rest. A
-  green train comments every member issue with the train's sha; the manager closes the issues the
-  branches complete.
-- **One train at a time per host.** Gating every train under one standing "merge train" issue makes
-  the per-issue gate lock serialise them. A hotfix still lands alone through the hotfix lane.
+- **The queue and the plan.** `merge-train.py` is the queue and planner. It reads READY comments
+  through the issue-source layer: an open issue with the `train.readyLabels` labels (default
+  `ready-for-review`) whose newest READY names a branch and tip. It plans the members that merge
+  clean onto the freshly fetched integration branch and onto each other. Merge cleanliness is decided
+  by a real merge in a scratch worktree, so merge drivers apply; `git merge-tree` is driver-blind and
+  reports phantom conflicts, so it is never the final check.
+- **One cycle.** `merge-train-run.py run` is one cycle: take the lease, run the project's preflight
+  hook, plan up to the adaptive batch limit (`train.batchStart`, `batchMin`, `batchMax`), assemble
+  the members on `train/<UTC>-<n>`, and gate that one tree through `merge-to-integration.sh` with the
+  project's full regression command, which pushes the integration branch once when it is green. Each
+  member whose work is in the landed commit gets a comment naming that commit, its issue is closed
+  and its branch deleted.
+- **The daemon.** Once started, `merge-train-run.py daemon` launches a cycle whenever the queue holds
+  a launchable item and no train holds the lease, so a READY never waits for a person to start the train.
+  `daemon --status`, `--pause REASON`, `--resume` and `--stop` control it; `--stop` waits for a
+  gate in flight rather than losing its verdict.
+- **Red train.** The train attributes the failure: a member only its own diff could have broken, or
+  the members the project's `hooks.attribute` names, goes back to its owner with the log, and the
+  rest are re-gated as a new set. A failure that names nobody is bisected. An infrastructure failure
+  re-gates the same set once and returns nobody. A returned member is excluded until its tip changes.
+- **One train at a time per repository and integration branch.** The lease serialises trains. A
+  hotfix still lands alone through the hotfix lane.
 - **Stacks land at their tip.** Slices stay small for review and are banked READY one by one, but a
   stack is gated and landed as one combined tree, never slice by slice.
 - **Claim hot files and shared identifiers first.** A workstream that opens a file others will touch
@@ -241,7 +250,7 @@ In the train model, workers bank; the **manager lands**, and it lands in **merge
   admin actions) are claimed on the tracker before the slice is cut.
 - **Forced contracts on any source change.** Repository-scanning contract suites are cheap; they run
   on every diff that touches source, with the post-merge whole-suite run as the net behind them.
-- **Workers' rules do not change.** Rebase at bank time, run the cheap prefix, post READY with the
+- **Workers bank; the train lands.** Rebase at bank time, run the cheap prefix, post READY with the
   prebank block, never gate or push to the integration branch.
 - **A host that cannot gate enqueues.** Some hosts cannot run the project's pre-check or gate at all
   (missing tools, child processes a supervisor stops, no test database), and a pre-check that stalls
@@ -254,12 +263,12 @@ In the train model, workers bank; the **manager lands**, and it lands in **merge
   gate on a gate host is its first full test. Nothing on that host gates, pre-checks, or pushes the
   integration branch. Configuration: `train.enqueue` in `.autocoder.json` (see scripts/README.md).
 
-The reference implementation of a train assembler sits in the project that adopts
-the model. This
-plugin's `merge-to-integration.sh` gates whatever branch it is handed, so a manager can land a
-train branch through it (and through the host queue) unchanged; assembling the train, dropping red
-members and closing member issues are left to the manager. A project adopting the model states it
-in its `AGENTS.md` PUSH & MERGE section.
+The full cycle (assembly, gate, publish, the red-batch rules and the daemon) is in
+[scripts/README-merge-train-run.md](scripts/README-merge-train-run.md). The queue, READY pickup
+and the `train` keys of `.autocoder.json` (`readyLabels`, `keepReady`, `enqueue`, `hooks.*` and the
+rest) are in [scripts/README.md](scripts/README.md), "Merge trains". A project adopting trains
+states it in its `AGENTS.md` PUSH & MERGE section, so its workers bank READY instead of launching
+merges.
 
 ## One publisher for the integration branch
 
