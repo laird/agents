@@ -243,11 +243,15 @@ resolve_worker_launch() {
         # workspace-write can write the worktree cwd but not a linked worktree's
         # git dir, so git commit cannot create index.lock. --add-dir makes this
         # repo's common git dir writable (index, objects, and worktree metadata).
-        local git_common=""
-        git_common=$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+        # The command is typed into a shell, so the dir is quoted (#647).
+        local git_common="" git_dir_fns
+        git_dir_fns="$(_wll_script agent-git-dir-fns.sh "$repo_root")"
+        # shellcheck source=agent-git-dir-fns.sh
+        [ -f "$git_dir_fns" ] && source "$git_dir_fns" && git_common=$(agent_common_git_dir "$repo_root") || git_common=""
         if [ -n "$git_common" ]; then
-          AGENT_LAUNCH_CMD="codex --ask-for-approval never --add-dir $git_common"
+          AGENT_LAUNCH_CMD="codex --ask-for-approval never --add-dir $(printf '%q' "$git_common")"
         else
+          echo "⚠️  Cannot resolve the git dir of $repo_root; launching codex without --add-dir, so git may be unable to write the index in a linked worktree" >&2
           AGENT_LAUNCH_CMD="codex --ask-for-approval never"
         fi
         WORKER_CMD="/goal Work the issue queue repeatedly. For each issue N, before editing files, run: bash '$repo_root/plugins/autocoder/scripts/start-issue-work.sh' N. This helper is mandatory because it claims the issue, switches to the issue branch (feature/issue-N unless .autocoder.json branch.pattern says otherwise), and posts the Implementation Started marker peers use to validate the lock. If it fails, do not work that issue; choose another claimable issue. Then fix the issue, run the repo tests, commit, and land with merge-to-integration.sh so the gate merges onto the integration branch. Do not open a pull request. Remove the working label only when the issue is handed off or complete, and repeat until the queue is empty or you are paused."

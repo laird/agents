@@ -129,6 +129,13 @@ assert_eq "$WORKER_LAUNCH_MODE" "interactive" "Codex with goal support launches 
 assert_eq "$WORKER_COMMAND_MODE" "agent-input" "Codex with goal support receives agent input"
 git_common=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)
 assert_eq "$AGENT_LAUNCH_CMD" "codex --ask-for-approval never --add-dir $git_common" "Codex launch asks for approval never and can write this repo's git dir"
+# A git dir with a space survives the shell the command is typed into (#647).
+SPACED="$TMP/spaced repo"; git init -q "$SPACED"
+mkdir -p "$SPACED/plugins/autocoder/scripts"
+PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$SPACED"
+eval "set -- $AGENT_LAUNCH_CMD"
+assert_eq "$#|$4|$5" "5|--add-dir|$(git -C "$SPACED" rev-parse --path-format=absolute --git-common-dir)" "Codex launch quotes a git dir containing a space"
+PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$REPO"
 case "$WORKER_CMD$MANAGER_CMD" in
   *'gh pr create'*|*'close or PR'*) echo "FAIL: Codex goal tells the swarm to open a PR" >&2; exit 1 ;;
 esac

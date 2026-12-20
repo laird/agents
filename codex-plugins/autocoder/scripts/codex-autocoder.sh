@@ -41,15 +41,23 @@ MERGE_TO_INTEGRATION="$AGENTS_ROOT/plugins/autocoder/scripts/merge-to-integratio
 COMMAND="$1"
 shift
 
-# Flags for `codex exec` (#286). codex exec is headless: its default sandbox is
-# read-only, so a fix pass could not edit the repo, and it cannot show an
+# Flags for `codex exec` (#286, #647). codex exec is headless: its default sandbox
+# is read-only, so a fix pass could not edit the repo, and it cannot show an
 # approval dialog. The default is the workspace-write sandbox plus
-# --ask-for-approval never (approval-never). That pair is what --full-auto used
-# to mean; current codex rejects --full-auto outright.
-# AUTOCODER_CODEX_FLAGS replaces the default (split on whitespace, no globbing);
-# set it to "" to let ~/.codex/config.toml decide.
-CODEX_FLAGS_DEFAULT="--sandbox workspace-write --ask-for-approval never"
-read -r -a CODEX_FLAGS <<< "${AUTOCODER_CODEX_FLAGS-$CODEX_FLAGS_DEFAULT}"
+# --ask-for-approval never, and --add-dir for the common git dir, which a linked
+# worktree keeps outside the sandbox (without it git cannot create a branch or
+# commit). AUTOCODER_CODEX_FLAGS replaces the default and keeps --add-dir; set it
+# to "" to let ~/.codex/config.toml decide. See agent-git-dir-fns.sh.
+GIT_DIR_FNS="$SCRIPT_DIR/agent-git-dir-fns.sh"
+[ -f "$GIT_DIR_FNS" ] || GIT_DIR_FNS="$AGENTS_ROOT/plugins/autocoder/scripts/agent-git-dir-fns.sh"
+if [ -f "$GIT_DIR_FNS" ]; then
+  # shellcheck source=../plugins/autocoder/scripts/agent-git-dir-fns.sh
+  source "$GIT_DIR_FNS"
+  agent_codex_exec_flags "$REPO_ROOT"
+else
+  echo "⚠️  agent-git-dir-fns.sh not found; launching codex without --add-dir" >&2
+  read -r -a CODEX_FLAGS <<< "${AUTOCODER_CODEX_FLAGS---sandbox workspace-write --ask-for-approval never}"
+fi
 
 build_fix_prompt() {
   local user_scope="$1"

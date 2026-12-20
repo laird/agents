@@ -96,9 +96,20 @@ may edit files inside the repo, still inside its sandbox. Nothing passes
 `--dangerously-bypass-approvals-and-sandbox`. (The wrappers used to pass
 `--full-auto`, which current Codex rejects as an unknown argument.)
 
+The wrappers also pass `--add-dir <common git dir>`. A linked worktree keeps its
+index and branch metadata in the main repository's git dir
+(`<main>/.git/worktrees/<name>/`), outside the worktree, and `workspace-write`
+cannot write there. Without `--add-dir`, `git checkout -b` and `git commit` fail,
+so a worker cannot create its issue branch. The interactive launch
+(`worker-launch-lib.sh`) passes the same flag.
+
 To choose your own flags, set `AUTOCODER_CODEX_FLAGS`. It replaces the default
-and is split on whitespace. Set it to an empty string to pass no flags, so
-`~/.codex/config.toml` decides:
+and is split on whitespace. `--add-dir <common git dir>` is still appended,
+unless your flags already contain `--add-dir` or turn the sandbox off
+(`--sandbox danger-full-access`, or the bypass flag). Set it to an empty string
+to pass no flags at all, so `~/.codex/config.toml` decides. In a linked
+worktree, that file must then make the common git dir writable itself
+(`writable_roots` under `[sandbox_workspace_write]`):
 
 ```bash
 AUTOCODER_CODEX_FLAGS="--sandbox read-only" bash scripts/codex-autocoder.sh review-blocked
