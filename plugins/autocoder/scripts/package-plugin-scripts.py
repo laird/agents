@@ -24,6 +24,17 @@ between scripts. Deriving beats listing: a new `source foo.sh` in a loop driver
 packages foo.sh automatically, where a hand-kept list would silently miss it
 and break the platform at runtime rather than in CI.
 
+WHAT A PACKAGE MAY NOT CARRY (#648)
+-----------------------------------
+A script that drops out of a platform's set would otherwise stay behind in its
+package, frozen at the version last copied (probe-codex-goals.sh did, in the
+Gemini and Droid packages, after it became Codex-only). So a packaged file with
+a script suffix that the platform's set does not include is an EXTRA: --check
+reports it and fails, and a sync removes it. Exempt are the platform's "local"
+scripts, the scripts it lists as "own" (package-only, with no source here), any
+file without a script suffix (READMEs, notes), and a package that is itself a
+source pool (the Claude package is where the scripts come from).
+
 USAGE
     python3 scripts/package-plugin-scripts.py            # sync
     python3 scripts/package-plugin-scripts.py --check    # verify, exit 1 on drift
@@ -132,6 +143,14 @@ PLATFORMS = {
             # plugin copy's `autocoder:` prefix for claude would type a command
             # that does not exist. Hand-port upstream fixes (e.g. `merging`).
             "idle-sentinel.sh",
+        ],
+        # Package-only scripts with no source in either pool: Antigravity's own
+        # /fix watchdogs (docs/ANTIGRAVITY.md). Listed so the extras check (#648)
+        # keeps them; anything else here that the set does not need is removed.
+        "own": [
+            "watchdog-fix.sh",
+            "watchdog-fix-github.sh",
+            "watchdog-fix-nextgen.sh",
         ],
         "entry_points": [
             "start-parallel-agents.sh",
@@ -291,6 +310,19 @@ def targets(spec: dict) -> list[Path]:
     if "mirror" in spec:
         dirs.append(ROOT / spec["mirror"])
     return dirs
+
+
+def extras(spec: dict, directory: Path, names: set[str]) -> list[str]:
+    """Scripts in a package directory that its platform's set does not need
+    (#648): left there, they would keep a frozen old copy of the script.
+
+    A source pool is never checked (its files are the sources, not copies), and
+    neither are "local" or "own" scripts or files without a script suffix."""
+    if not directory.is_dir() or directory.relative_to(ROOT).as_posix() in SOURCE_POOLS:
+        return []
+    keep = set(names) | set(spec.get("local", [])) | set(spec.get("own", []))
+    return sorted(p.name for p in directory.iterdir()
+                  if p.is_file() and p.suffix in SCRIPT_SUFFIXES and p.name not in keep)
 
 
 # Pi's slash commands are prompt templates: one markdown file per command,
@@ -494,7 +526,11 @@ def sync() -> int:
                 if not dst.exists() or not filecmp.cmp(src, dst, shallow=False):
                     shutil.copy2(src, dst)
                     copied += 1
-            print(f"{platform:8s} {len(names):3d} scripts -> {directory.relative_to(ROOT)}  ({copied} written)")
+            removed = extras(spec, directory, set(names))
+            for name in removed:
+                (directory / name).unlink()
+            print(f"{platform:8s} {len(names):3d} scripts -> {directory.relative_to(ROOT)}"
+                  f"  ({copied} written, {len(removed)} removed)")
     return 0
 
 
@@ -517,6 +553,10 @@ def check() -> int:
                 elif not filecmp.cmp(src, dst, shallow=False):
                     print(f"STALE    {rel}/{name}  differs from {src.relative_to(ROOT)}")
                     problems += 1
+            for name in extras(spec, directory, set(names)):
+                print(f"EXTRA    {rel}/{name}  ({platform} does not need it; a sync removes it,"
+                      f" or list it under \"own\" if it is package-only)")
+                problems += 1
             print(f"{'OK' if not problems else '--':8s} {platform:8s} {len(names):3d} scripts in {rel}")
     problems += sync_shared_commands(check_only=True)
     problems += sync_skills(check_only=True)

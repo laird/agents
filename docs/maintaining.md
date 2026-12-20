@@ -55,6 +55,15 @@ and re-run the packager. The exceptions are the scripts listed as `local` for th
 `antigravity` platform (`start-parallel-agents.sh`, `end-parallel-agents.sh`,
 `regression-test.sh`, `idle-sentinel.sh`), which carry Antigravity adaptations and are still synced by hand.
 
+**A package carries only what its platform needs (#648).** A script that leaves a
+platform's derived set would otherwise stay in its package as a frozen old copy.
+`--check` reports such a file as `EXTRA` and fails, and a sync deletes it. Exempt:
+the Claude package (`plugins/autocoder/scripts` is a source, not a copy), files
+without a `.sh`/`.py`/`.html` suffix such as READMEs, a platform's `local` scripts,
+and the scripts it lists as `own`: package-only scripts with no source in either
+pool, such as Antigravity's `watchdog-fix*.sh`. To keep a new package-only script,
+add it to that platform's `own` list in `scripts/package-plugin-scripts.py`.
+
 ## Skill Packaging
 
 `skills/` at the repo root is the source of truth, but a skill that lives only

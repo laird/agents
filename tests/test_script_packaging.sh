@@ -106,6 +106,81 @@ PYCHK
 then ok "antigravity is a packager platform that adopts its existing scripts"
 else bad "antigravity platform missing from the packager, or not adopting"; fi
 
+# ── A package may not keep a script its platform no longer needs (#648) ────
+# sync() used to copy only, so a script that left a platform's set stayed in its
+# package, frozen at an old version (probe-codex-goals.sh in Gemini and Droid).
+# Exercised on a scratch copy of the packager's inputs, never on this checkout.
+EXTRA_TMP=$(mktemp -d "${TMPDIR:-/tmp}/pkg-extras.XXXXXX")
+trap 'rm -rf "$EXTRA_TMP"' EXIT
+while IFS='|' read -r verdict msg; do
+  case "$verdict" in
+    ok)  ok "$msg" ;;
+    bad) bad "$msg" ;;
+    *)   bad "extras check crashed: $verdict${msg:+|$msg}" ;;
+  esac
+done < <(python3 - "$EXTRA_TMP" <<'PYEXTRA' 2>&1
+import contextlib, importlib.util, io, shutil, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("pk", "scripts/package-plugin-scripts.py")
+pk = importlib.util.module_from_spec(spec); spec.loader.exec_module(pk)
+real, tmp = pk.ROOT, Path(sys.argv[1])
+
+# Copy every directory and file the packager reads or writes, then point it there.
+rels = set(pk.SOURCE_POOLS) | {pk.PI_PROMPT_DIR, pk.PI_SKILL_DIR}
+rels |= set(pk.PI_SKILLS.values()) | set(pk.SHARED_COMMANDS) | set(pk.SHARED_COMMANDS.values())
+for p in pk.PLATFORMS.values():
+    rels |= {p["package"], *p["content"]} | ({p["mirror"]} if "mirror" in p else set())
+for rel in sorted(rels):
+    src, dst = real / rel, tmp / rel
+    if src.is_dir():
+        shutil.copytree(src, dst, dirs_exist_ok=True)
+    elif src.is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+pk.ROOT = tmp
+
+def run(fn):
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        rc = fn()
+    return rc, out.getvalue()
+
+def say(cond, msg, detail=""):
+    # One line per verdict: the shell loop reads one verdict per line.
+    tail = " / ".join(l.strip() for l in detail.strip().splitlines()[-6:])
+    print(f"{'ok' if cond else 'bad'}|{msg}" + ("" if cond else f" — {tail}"))
+
+rc, out = run(pk.check)
+say(rc == 0, "scratch copy of the packages starts clean", out)
+
+gemini = tmp / pk.PLATFORMS["gemini"]["package"]
+agent = tmp / pk.PLATFORMS["antigravity"]["package"]
+shutil.copy2(tmp / "plugins/autocoder/scripts/probe-codex-goals.sh", gemini / "probe-codex-goals.sh")
+(gemini / "NOTES.md").write_text("a note, not a script\n")
+(agent / "README.md").write_text("package readme\n")
+
+rc, out = run(pk.check)
+say(rc == 1 and "EXTRA    skills/autocoder/scripts/probe-codex-goals.sh" in out,
+    "--check reports and fails on a script the platform does not need", out)
+say("NOTES.md" not in out and "README.md" not in out,
+    "--check ignores files without a script suffix", out)
+say(not any(n in out for n in pk.PLATFORMS["antigravity"]["local"] + pk.PLATFORMS["antigravity"]["own"]),
+    "--check does not report Antigravity's local or own scripts", out)
+
+rc, out = run(pk.sync)
+say(not (gemini / "probe-codex-goals.sh").exists(), "a sync removes the extra script", out)
+say((gemini / "NOTES.md").exists() and (agent / "README.md").exists(),
+    "a sync keeps non-script files", out)
+kept = [n for n in pk.PLATFORMS["antigravity"]["local"] + pk.PLATFORMS["antigravity"]["own"]
+        if (real / ".agent/scripts" / n).exists() and not (agent / n).exists()]
+say(not kept, "a sync keeps Antigravity's local and own scripts", f"removed: {kept}")
+
+rc, out = run(pk.check)
+say(rc == 0, "--check passes after the sync", out)
+PYEXTRA
+)
+
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

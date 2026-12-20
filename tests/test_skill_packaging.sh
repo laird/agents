@@ -107,6 +107,28 @@ while IFS= read -r ref; do
   fi
 done < <(grep -rhoE 'autocoder:references/[A-Za-z0-9_-]+\.md' plugins/autocoder/commands/ 2>/dev/null | sort -u)
 
+# ── The packaged Gemini scripts carry no other platform's script (#648) ────
+# skills/autocoder/scripts is the Gemini package, mirrored into the plugin. A
+# script owned by another platform there is a leftover copy that never updates
+# (probe-codex-goals.sh was one, frozen before #526). The byte comparison above
+# cannot see it: both trees held the same stale file.
+for dir in skills/autocoder/scripts plugins/autocoder/skills/autocoder/scripts; do
+  foreign=$(python3 - "$dir" <<'PYOWN'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("pk", "scripts/package-plugin-scripts.py")
+pk = importlib.util.module_from_spec(spec); spec.loader.exec_module(pk)
+print(" ".join(sorted(p.name for p in Path(sys.argv[1]).iterdir()
+                      if p.is_file() and pk.owner_of(p.name) not in (None, "gemini"))))
+PYOWN
+  ) || { bad "$dir: could not ask the packager who owns its scripts"; continue; }
+  if [ -z "$foreign" ]; then
+    ok "$dir carries no script owned by another platform"
+  else
+    bad "$dir carries other platforms' scripts: $foreign"
+  fi
+done
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
