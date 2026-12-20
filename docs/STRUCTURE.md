@@ -119,6 +119,7 @@ agents/
 │   ├── jira-setup.md                    # Jira backend setup
 │   ├── ado-setup.md                     # Azure DevOps backend setup
 │   ├── self-improvement.md              # White paper: how the agents improve with use (#569)
+│   ├── autocoder.md                     # How Autocoder works and how to use it
 │   ├── manager-event-watch.md           # Waking the manager between ticks: settings (#637)
 │   ├── specs/modernize-on-autocoder.md  # Design: modernize as a client of autocoder (#483)
 │   └── swarm-quickstart-{claude,gemini,codex,droid}.md
