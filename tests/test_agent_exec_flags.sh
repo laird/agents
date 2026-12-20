@@ -66,7 +66,7 @@ run_in() {  # run_in <dir> <cli> <script> [args...]
 expect "shell loop passes the common git dir as one argument" "$(run_in "$LINKED" codex codex-autocoder.sh review-blocked)" "[exec][--sandbox][workspace-write][--ask-for-approval][never][--add-dir][$LGD][-C][$LINKED]"
 expect "monitor in the linked worktree"  "$(run_in "$LINKED" codex codex-monitor-workers.sh)" "[exec][--sandbox][workspace-write][--ask-for-approval][never][--add-dir][$LGD][/monitor-workers]"
 
-# install-codex.sh symlinks the wrappers into the target repo's scripts/.
+# The Codex installer symlinks the wrappers into the target repo's scripts/.
 mkdir -p "$LINKED/scripts"
 for f in codex-autocoder.sh codex-monitor-workers.sh; do ln -s "$REPO_ROOT/scripts/$f" "$LINKED/scripts/$f"; done
 SYM=$(rm -f "$TMP/codex.args"; (cd "$LINKED" && PATH="$TMP/bin:$PATH" bash scripts/codex-monitor-workers.sh) >/dev/null 2>&1; cat "$TMP/codex.args" 2>/dev/null)

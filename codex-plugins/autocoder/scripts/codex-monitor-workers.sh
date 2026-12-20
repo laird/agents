@@ -6,7 +6,7 @@ set -euo pipefail
 # prompt, and --add-dir lets git write a linked worktree's git dir (#647).
 # AUTOCODER_CODEX_FLAGS overrides it ("" defers to ~/.codex/config.toml).
 # See codex-autocoder.sh (#286). Current codex rejects --full-auto.
-# install-codex.sh symlinks this file into the target repo: resolve the link so
+# The Codex installer symlinks this file into the target repo: resolve the link so
 # the helper is found next to the real file.
 SOURCE_PATH="${BASH_SOURCE[0]}"
 while [ -L "$SOURCE_PATH" ]; do
