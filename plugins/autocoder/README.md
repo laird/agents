@@ -236,9 +236,9 @@ branches land.
   a launchable item and no train holds the lease, so a READY never waits for a person to start the train.
   `daemon --status`, `--pause REASON`, `--resume` and `--stop` control it; `--stop` waits for a
   gate in flight rather than losing its verdict.
-- **Red train.** The train attributes the failure: a member only its own diff could have broken, or
-  the members the project's `hooks.attribute` names, goes back to its owner with the log, and the
-  rest are re-gated as a new set. A failure that names nobody is bisected. An infrastructure failure
+- **Red train.** The train attributes the failure: the members it names (by the project's
+  `hooks.attribute`, else by the failing test files and the paths each member touched) go back to
+  their owners with the log, and the rest are re-gated as a new set. A failure that names nobody is bisected. An infrastructure failure
   re-gates the same set once and returns nobody. A returned member is excluded until its tip changes.
 - **One train at a time per repository and integration branch.** The lease serialises trains. A
   hotfix still lands alone through the hotfix lane.
