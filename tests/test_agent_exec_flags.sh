@@ -15,7 +15,7 @@ PASS=0; FAIL=0
 ok()   { PASS=$((PASS+1)); echo "  ok - $1"; }
 fail() { FAIL=$((FAIL+1)); echo "  FAIL - $1"; }
 
-TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
+TMP=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin" "$TMP/repo"
 for cli in codex droid; do
   cat > "$TMP/bin/$cli" <<STUB
