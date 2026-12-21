@@ -1,7 +1,7 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
-# A paused Codex worker's pane is set up as an agent or as a shell when the swarm is created;
-# start-workers.sh must not send it the other kind of command when the goals flag changed (#668).
+# A paused Codex worker's pane is set up as an agent or as a shell when it is launched;
+# start-workers.sh sends that kind of command even when the goals flag has changed (#668).
 set -uo pipefail
 
 SCRIPTS="$(cd "$(dirname "$0")/.." && pwd)/plugins/autocoder/scripts"
@@ -33,41 +33,58 @@ case "\$1" in
 esac
 exit 0
 SH
-chmod +x "$TMP/bin/codex" "$TMP/bin/tmux"
+printf '#!/bin/bash\nexit 0\n' > "$TMP/bin/grok"
+chmod +x "$TMP/bin/"*
 
-# run MODE GOALS: a paused worker recorded with MODE, started while codex reports GOALS.
-run() {
+MF="$TMP/repo/.autocoder/swarm/s1.json"
+# setup MODE [AGENT]: a paused worker recorded with MODE.
+setup() {
   rm -rf "$TMP/repo"; mkdir -p "$TMP/repo/.autocoder/swarm"
   git -C "$TMP/repo" init -q
+  git -C "$TMP/repo" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init
   echo '{"issueSource":"file","issueDir":".issues"}' > "$TMP/repo/.autocoder.json"
-  MF="$TMP/repo/.autocoder/swarm/s1.json"
-  jq -n --arg wt "$TMP/repo" --arg mode "$1" '{version:1, session:"s1", state:"paused", agent:"codex", mux:"tmux",
+  jq -n --arg wt "$TMP/repo" --arg mode "$1" --arg agent "${2:-codex}" '{version:1, session:"s1", state:"paused", agent:$agent, mux:"tmux",
     issueSource:"file", issueDir:($wt+"/.issues"), workers:[{number:1, worktree:$wt, launchMode:"interactive",
     commandMode:$mode, agentLaunched:true, tmuxTarget:"s1:1.1", state:"paused", stateUpdatedAt:"2026-01-01T00:00:00Z"}]}' > "$MF"
-  printf '%s' "$2" > "$TMP/goals"
-  : > "$TMP/tmux.log"
-  ( cd "$TMP/repo" && bash "$SCRIPTS/start-workers.sh" --session s1 ) > "$TMP/out" 2>&1
-  echo $? > "$TMP/rc"
 }
-state() { jq -r '.workers[0].state' "$MF"; }
-sent() { grep -E '^(send-keys|set-buffer|load-buffer|paste-buffer)' "$TMP/tmux.log" | grep -cE "$1"; }
+goals() { printf '%s' "$1" > "$TMP/goals"; }
+start() {
+  : > "$TMP/tmux.log"
+  ( cd "$TMP/repo" && bash "$SCRIPTS/start-workers.sh" --session s1 "$@" ) > "$TMP/out" 2>&1
+  echo "$? $(jq -r '.workers[0].state' "$MF")"
+}
+# sent: which command was typed into the pane.
+sent() {
+  local keys; keys=$(grep -E '^(send-keys|set-buffer|load-buffer|paste-buffer)' "$TMP/tmux.log")
+  case "$keys" in *"/goal "*codex-fix-loop.sh*|*codex-fix-loop.sh*"/goal "*) echo both ;;
+    *"/goal "*) echo goal ;; *codex-fix-loop.sh*) echo shell-loop ;; *"/fix-loop"*) echo fix-loop ;; *) echo none ;; esac
+}
 
-for case in "agent-input false shell" "shell true agent-input"; do
-  read -r mode goals now <<<"$case"
-  run "$mode" "$goals"
-  check "$mode pane, agent now $now: exits non-zero" "$([ "$(cat "$TMP/rc")" -ne 0 ] && echo yes)" yes
-  check "$mode pane, agent now $now: nothing typed" "$(sent .)" 0
-  check "$mode pane, agent now $now: marked failed" "$(state)" failed
-  check "$mode pane, agent now $now: names the relaunch command" \
-    "$(grep -c "restart-worker.sh --worktree $TMP/repo --session s1 --agent codex --mux tmux" "$TMP/out")" 1
+for flag in true false; do
+  goals "$flag"
+  setup agent-input
+  check "agent pane, goals $flag: started" "$(start)" "0 started"
+  check "agent pane, goals $flag: gets the /goal" "$(sent)" goal
+  setup shell
+  check "shell pane, goals $flag: started" "$(start)" "0 started"
+  check "shell pane, goals $flag: gets the shell loop" "$(sent)" shell-loop
 done
 
-run agent-input true
-check "agent pane, goals on: started" "$(cat "$TMP/rc") $(state)" "0 started"
-check "agent pane, goals on: got the /goal" "$([ "$(sent '/goal ')" -gt 0 ] && echo yes)" yes
-run shell false
-check "shell pane, goals off: started" "$(cat "$TMP/rc") $(state)" "0 started"
-check "shell pane, goals off: got the shell loop" "$([ "$(sent 'codex-fix-loop.sh')" -gt 0 ] && echo yes)" yes
+# A restart relaunches the pane for the flag as it is now, and records that kind.
+setup shell; goals true
+: > "$TMP/tmux.log"
+( cd "$TMP/repo" && AUTOCODER_AGENT_READY_TIMEOUT=1 bash "$SCRIPTS/restart-worker.sh" --worktree "$TMP/repo" \
+    --session s1 --agent codex --mux tmux --pane s1:1.1 ) > "$TMP/out" 2>&1
+check "restart: succeeds" "$?" 0
+check "restart: records the new kind" "$(jq -r '.workers[0].commandMode' "$MF")" agent-input
+goals false
+check "started after a restart and a second flag change" "$(start)" "0 started"
+check "...gets the command for the pane as restarted" "$(sent)" goal
+
+# A hand-started worker (swarm-register.sh records commandMode fix-loop) is still resent its command.
+setup fix-loop grok
+check "hand-started worker: started" "$(start)" "0 started"
+check "hand-started worker: gets /fix-loop" "$(sent)" fix-loop
 
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"
