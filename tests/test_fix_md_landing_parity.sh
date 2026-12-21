@@ -59,6 +59,12 @@ for F in "$CLAUDE" "$AG"; do
     || bad "review size is not measured against origin/\$INTEGRATION_BRANCH"
 done
 
+echo "Queue filters"
+C_BL=$(grep '^blocking_labels = ' "$CLAUDE"); A_BL=$(grep '^blocking_labels = ' "$AG")
+[ -n "$C_BL" ] && [ "$C_BL" = "$A_BL" ] \
+  && ok "the blocking_labels lists match (the merge job's 'merging' keeps a landing issue unclaimable)" \
+  || bad "the blocking_labels lists differ between the copies"
+
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

@@ -462,7 +462,7 @@ after means reviewing twice.
 Tests prove the change does what its tests check; they say nothing about whether
 it does what the issue asked, stays in scope, or opens a hole. Every landing
 site below runs this gate **after the final commit and before the push** — so
-before the `git merge` in `merge` mode and before `gh pr create` in `pr` mode
+before `merge-launch.sh` in `merge` mode and before `gh pr create` in `pr` mode
 (#147). The landing code refuses to publish unless the review record for the
 **current `HEAD`** says `Verdict: pass`. The record is a file inside `.git/`,
 not a shell variable, so it survives across tool calls, is per-repo, and goes
@@ -565,8 +565,8 @@ bash "${SCRIPT_DIR:?SCRIPT_DIR unset — re-run the setup block above}/add-block
   || { echo "❌ escalation failed — the issue still holds 'working'; fix the reason text and retry"; exit 1; }
 ```
 
-**5. Record the outcome.** Write the record — it is included in the
-issue's close comment (`merge` mode) or the PR body (`pr` mode). Write
+**5. Record the outcome.** Write the record — it is appended to the merge
+job's close comment (`merge` mode) or the PR body (`pr` mode). Write
 `Verdict: pass` only when every Important finding is Fixed or Answered; any
 commit after this invalidates the record and the review must be re-run:
 
@@ -995,7 +995,7 @@ issue_list --state open --label "enhancement" --limit 50 > /tmp/all-enhancements
 APPROVED_ENHANCEMENTS=$(cat /tmp/all-enhancements.json | python3 -c "
 import json, sys
 issues = json.load(sys.stdin)
-blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'awaiting-integration']
+blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'awaiting-integration', 'merging']
 approved = [i for i in issues
             if not any(l['name'] == 'proposal' for l in i.get('labels', []))
             and not any(l['name'] == 'working' for l in i.get('labels', []))
@@ -1032,7 +1032,7 @@ print(len(proposals))
   BLOCKED_COUNT=$(cat /tmp/all-enhancements.json | python3 -c "
 import json, sys
 issues = json.load(sys.stdin)
-blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'awaiting-integration']
+blocking_labels = ['needs-approval', 'needs-design', 'needs-clarification', 'too-complex', 'blocked-external', 'future', 'awaiting-integration', 'merging']
 blocked = [i for i in issues if any(l['name'] in blocking_labels for l in i.get('labels', []))]
 print(len(blocked))
 ")
