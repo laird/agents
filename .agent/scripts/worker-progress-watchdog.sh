@@ -251,6 +251,8 @@ CLAIM_RE = re.compile(r"🔒 claim \S+ (\d{10,})")
 BOOKKEEPING_RE = re.compile(r"^🔒 \[autocoder-claim\]|^🔒 claim [^ ]+ [0-9]+( start=[0-9]+)?( wt=.*)?$"
                             r"|^🤖 \*\*Automated Fix Started|^🚀 \*\*Enhancement Implementation Started"
                             r"|^🤖 \*\*Implementation Started")
+# The ladder's own comments (worker-progress-act.sh): a nudge read as the worker's comment resets the ladder (#695).
+WATCHDOG_RE = re.compile(r"^\S+ \*\*Progress watchdog: (nudge|refresh|re-staff|escalated)\*\*")
 
 
 def claim_time(rec, comments):
@@ -413,7 +415,8 @@ for line in open(gathered):
     claimed = claim_time(g, comments)
     record = {"issue": n, "priority": g.get("priority"), "claimed_at": claimed,
               "last_comment_at": next((at for at, body in reversed(comments)
-                                       if not BOOKKEEPING_RE.search(body.strip())), None),
+                                       if not BOOKKEEPING_RE.search(body.strip())
+                                       and not WATCHDOG_RE.search(body.strip())), None),
               "last_commit_at": g.get("head_ts"),
               "ready": any(READY_RE.search(body) for _, body in comments),
               "dirty": g.get("dirty"), "heartbeat": g.get("heartbeat")}

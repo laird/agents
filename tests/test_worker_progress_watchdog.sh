@@ -180,6 +180,28 @@ assert_eq "a headless claude is still judged by its transcript" "LOOPING" "$(fie
 kill "$OWNER"; wait "$OWNER" 2>/dev/null; OWNER=""
 assert_eq "a dead worker's heartbeat is no heartbeat" "UNKNOWN null" "$(field "$(run --json --dry-run --issue 303)" 303 '"\(.verdict) \(.heartbeat)"')"
 
+# ── The watchdog's own comments are not the worker's progress (#695) ─────────────────────
+# worker-progress-act.sh posts a real nudge on #101; the next tick must still find no worker comment.
+printf '#!/bin/bash\nexit 0\n' > "$T/send"; chmod +x "$T/send"
+ROW="$(jq -cn --arg wt "$T/wt-101" '[{issue: 101, action: "nudge", verdict: "LOOPING", evidence: ["4 identical tool calls"],
+  rung: "x", acted_at: 1797000000, tick: 1797000000, claimed_at: "2026-12-14T10:00:00Z", worktree: $wt, pane: "pane-101",
+  cost: 1, median_cost: null, dirty: 0, last_commit_at: null, last_comment_at: null}]')"
+(cd "$REPO" && AUTOCODER_PROGRESS_SEND="$T/send" bash "$ROOT/plugins/autocoder/scripts/worker-progress-act.sh" --mux tmux --rows - <<<"$ROW") >/dev/null
+I101="$ISSUES/working/101.md"
+assert_contains "worker-progress-act.sh posted its nudge" "Progress watchdog: nudge" "$(cat "$I101")"
+# The file backend stamps the comment with the wall clock; put it inside this test's window.
+sed 's/^> \*\*[0-9-]* [0-9:]*\*\* /> **2026-12-14 11:55** /' "$I101" > "$T/i101" && cat "$T/i101" > "$I101"
+OUT="$(run --json --dry-run --issue 101)"
+assert_eq "after a nudge: still LOOPING, no worker comment" "LOOPING null" "$(field "$OUT" 101 '"\(.verdict) \(.last_comment_at)"')"
+for h in "♻️ **Progress watchdog: refresh**" "🔁 **Progress watchdog: re-staff** (LOOPING)" "🚨 **Progress watchdog: escalated** (LOOPING, no change)"; do
+  printf '\n> **2026-12-14 11:56** %s\n' "$h" >> "$I101"
+done
+OUT="$(run --json --dry-run --issue 101)"
+assert_eq "refresh, re-staff and escalate comments are not progress either" "LOOPING null" "$(field "$OUT" 101 '"\(.verdict) \(.last_comment_at)"')"
+printf '\n> **2026-12-14 11:57** Found the cause: the parser drops the last line. Fixing it.\n' >> "$I101"
+OUT="$(run --json --dry-run --issue 101)"
+assert_eq "the worker's own comment still counts" "PROGRESSING 2026-12-14T11:57:00Z" "$(field "$OUT" 101 '"\(.verdict) \(.last_comment_at)"')"
+
 # ── Usage ────────────────────────────────────────────────────────────────────────────────
 bash "$SCRIPT" --bogus >/dev/null 2>&1; assert_eq "an unknown argument exits 2" "2" "$?"
 bash "$SCRIPT" --issue abc >/dev/null 2>&1; assert_eq "a non-numeric --issue exits 2" "2" "$?"
