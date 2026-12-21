@@ -11,7 +11,8 @@
 #
 # WHAT ONE TICK DOES, per open issue labelled `working`:
 #   1. Tracker: the claim time (this worktree's claim record, else the newest `🔒 claim` comment), the
-#      last comment's time (autocoder's claim and work-started comments left out), and whether a READY
+#      last comment's time (autocoder's claim and work-started comments, and the ladder's own nudge,
+#      refresh, re-staff and escalate comments, left out), and whether a READY
 #      comment exists (--ready-regex, the queue's own rule).
 #   2. Worktree: the worktree whose branch names the issue (worker-pane-lib.sh), its last commit time
 #      and dirty file count, and its pane in the swarm manifest.
