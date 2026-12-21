@@ -888,7 +888,7 @@ This is a contract. Field set **version 1**:
 | `deployed` | `deploy.sh`, after the check passes | `environment`, `sha`, `deployment` |
 | `released-tag` | `release.sh` | `tag`, `sha`, `environment` |
 | `progress-flagged` | `worker-progress-watchdog.sh`, the first time an issue is flagged in a rung of the progress ladder | `verdict`, `evidence` (first 300 characters), `cost` (tokens since the claim), `rung` |
-| `progress-nudged` | `worker-progress-act.sh`, once the nudge prompt reached the worker's pane | `verdict`, `pane` |
+| `progress-nudged` | `worker-progress-act.sh`, once the nudge prompt reached the worker's pane, or its comment was posted for a headless worker | `verdict`, `pane` (`headless` when nothing was typed) |
 | `progress-refreshed` | `worker-progress-act.sh`, once the session was restarted fresh on the same claim | `verdict` |
 | `progress-restaffed` | `worker-progress-act.sh`, after the claim is released and the issue re-dispatched to the deep tier | `verdict`, `model` |
 | `progress-escalated` | `worker-progress-act.sh`, after the issue is labelled and its claim released (an `escalated` event is recorded too) | `verdict`, `label` |

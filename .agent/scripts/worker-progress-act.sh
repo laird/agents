@@ -10,7 +10,9 @@
 # THE RUNGS (row `action`; `none`, `status` and `wait` do nothing here):
 #   nudge     LOOPING / OVERSPENDING. Posts the manager's diagnosis on the issue and sends the worker's
 #             pane one prompt: what it repeats, the concrete next step (another approach, decompose, or
-#             label and release), and a deadline of one window. Event `progress-nudged`.
+#             label and release), and a deadline of one window. A headless worker (the row's
+#             `heartbeat.mode`) is never typed at: its pane holds a loop, not a session. The comment then
+#             carries the next step too, and the loop's next session reads it. Event `progress-nudged`.
 #   refresh   CONTEXT_SATURATED. Writes a handoff from the row's evidence and the diagnosis (posted on
 #             the issue and kept in <worktree git dir>/autocoder-progress-handoff.md), then restarts the
 #             session fresh in the same worktree on the same model (restart-worker.sh) with
@@ -267,6 +269,7 @@ while IFS= read -r row; do
   [ -n "$wt" ] || wt="$(worktree_of_issue "$n" || true)"
   pane="$(jq -r '.pane // empty' <<<"$row")"
   [ -n "$pane" ] || { [ -n "$wt" ] && pane="$(pane_of_worktree "$wt" || true)"; }
+  headless="$(jq -r '(.heartbeat | objects | .mode) == "headless"' <<<"$row")"   # empty with no heartbeat
   claim="$(jq -r '.claimed_at // "-" | tostring' <<<"$row")"
   key="$claim|$(jq -r '.acted_at // .tick // "-" | tostring' <<<"$row")"
 
@@ -317,21 +320,31 @@ while IFS= read -r row; do
 
   case "$action" in
     nudge)
-      text="[autocoder progress watchdog] #$n: you look $verdict ($evidence). $(one_line <<<"$diagnosis") Next step: stop repeating that; try a different approach, decompose the issue, or label it blocked and release it. Deadline: one window ($WINDOW_MIN min, by $deadline); with no commit, comment or READY by then the issue is re-staffed."
+      next_step="stop repeating that; try a different approach, decompose the issue, or label it blocked and release it."
+      text="[autocoder progress watchdog] #$n: you look $verdict ($evidence). $(one_line <<<"$diagnosis") Next step: $next_step Deadline: one window ($WINDOW_MIN min, by $deadline); with no commit, comment or READY by then the issue is re-staffed."
+      how=""; nudged_pane="$pane"
+      if [ "$headless" = true ]; then
+        nudged_pane=headless
+        how="
+**Next step:** $next_step This worker is headless, so nothing was typed at its pane; its next session reads this comment."
+        if [ "$DRY" = true ]; then report "$n" "$row_action" nudge dry-run "would comment the diagnosis only (headless worker, nothing is typed at a pane)"; continue; fi
+      fi
       if [ "$DRY" = true ]; then report "$n" "$row_action" nudge dry-run "would comment the diagnosis and send ${pane:-<no pane>}: $text"; continue; fi
-      if [ -z "$pane" ] && ! step_done send; then report "$n" "$row_action" nudge no-pane "no $MUX pane for ${wt:-#$n} in a swarm manifest; nothing sent"; RC=1; continue; fi
-      run_step send send_pane "$pane" "$text" || { report "$n" "$row_action" nudge send-failed "$problems; nothing posted"; RC=1; continue; }
+      if [ "$headless" != true ]; then
+        if [ -z "$pane" ] && ! step_done send; then report "$n" "$row_action" nudge no-pane "no $MUX pane for ${wt:-#$n} in a swarm manifest; nothing sent"; RC=1; continue; fi
+        run_step send send_pane "$pane" "$text" || { report "$n" "$row_action" nudge send-failed "$problems; nothing posted"; RC=1; continue; }
+      fi
       run_step comment issue_comment "$n" --body "🩺 **Progress watchdog: nudge** ($verdict)
 
 $diagnosis
 
 **Evidence:** $evidence
 **Spend:** $spend
-**Deadline:** one window ($WINDOW_MIN min, by $deadline). With no commit, comment or READY by then, the issue is re-staffed.
+**Deadline:** one window ($WINDOW_MIN min, by $deadline). With no commit, comment or READY by then, the issue is re-staffed.$how
 
 🤖 worker-progress-act.sh"
-      [ -n "$problems" ] || event progress-nudged "$n" "$wt" verdict="$verdict" pane="$pane"
-      finish sent "pane $pane"
+      [ -n "$problems" ] || event progress-nudged "$n" "$wt" verdict="$verdict" pane="$nudged_pane"
+      if [ "$headless" = true ]; then finish commented "headless worker, nothing typed at a pane"; else finish sent "pane $pane"; fi
       ;;
 
     refresh)

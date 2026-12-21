@@ -172,6 +172,31 @@ assert_contains "no pane: says so" "no-pane" "$OUT"
 OUT="$(run --rows - <<<'not json' 2>&1)"; RC=$?
 assert_eq "rows that are not JSON: exit 2" "2" "$RC"
 
+# ── A headless worker is never typed at (#693): the nudge is the comment alone ───────────
+: > "$STUB_LOG"
+printf -- '---\nnumber: 808\ntitle: issue 808\nlabels: [P2, working]\n---\nbody of 808\n' > "$ISSUES/working/808.md"
+git -C "$REPO" worktree add -q "$T/wt-808" -b "feature/issue-808" HEAD 2>/dev/null
+with_mode() { jq -c --arg m "$1" '.heartbeat = {agent: "claude", mode: $m, state: "working"}'; }
+R808="$(rows "$(row 808 nudge LOOPING 1797045000 | with_mode headless)")"
+OUT="$(run --rows - --dry-run <<<"$R808")"
+assert_contains "headless dry run: comment only" "would comment the diagnosis only" "$OUT"
+assert_not_contains "headless dry run: nothing posted" "Progress watchdog" "$(issue_text 808)"
+NUDGED="$(events progress-nudged)"
+OUT="$(run --rows - --json <<<"$R808")"; RC=$?
+assert_eq "headless nudge: commented, exit 0" "0 commented" "$RC $(jq -r .result <<<"$OUT")"
+assert_eq "headless nudge: nothing is typed at the pane" "" "$(stub)"
+assert_contains "headless nudge: the diagnosis is on the issue" "Progress watchdog: nudge" "$(issue_text 808)"
+assert_contains "headless nudge: the comment names the next step" "try a different approach, decompose" "$(issue_text 808)"
+assert_eq "headless nudge: one more progress-nudged event" "$((NUDGED + 1))" "$(events progress-nudged)"
+OUT="$(run --rows - --json <<<"$R808")"
+assert_eq "headless nudge: a rerun does nothing" "already-done 1" "$(jq -r .result <<<"$OUT") $(issue_text 808 | grep -c 'Progress watchdog: nudge')"
+OUT="$(run --rows - --json <<<"$(rows "$(row 808 nudge LOOPING 1797046000 | with_mode headless | jq -c 'del(.pane)')")")"; RC=$?
+assert_eq "headless nudge with no pane: still commented" "0 commented" "$RC $(jq -r .result <<<"$OUT")"
+OUT="$(run --rows - --json <<<"$(rows "$(row 808 nudge LOOPING 1797047000 | with_mode interactive)")")"
+assert_eq "interactive heartbeat: sent to the pane as before" "sent 1" "$(jq -r .result <<<"$OUT") $(grep -c 'pane=pane-808' "$STUB_LOG")"
+OUT="$(run --rows - --json <<<"$(rows "$(row 808 nudge LOOPING 1797048000 | jq -c '.heartbeat = null')")")"
+assert_eq "no live heartbeat: sent to the pane as before" "sent 2" "$(jq -r .result <<<"$OUT") $(grep -c 'pane=pane-808' "$STUB_LOG")"
+
 # ── A failed step is retried by the next run; the steps that succeeded are not repeated ─
 : > "$STUB_LOG"
 printf -- '---\nnumber: 606\ntitle: issue 606\nlabels: [P2, working]\n---\nbody of 606\n' > "$ISSUES/working/606.md"

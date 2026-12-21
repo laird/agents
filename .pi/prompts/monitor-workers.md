@@ -525,7 +525,7 @@ jq -r '.[] | select(.action | IN("nudge","refresh","restaff","escalate")) | .iss
 2. **Write the diagnosis**: one paragraph, in a file, naming what the worker repeats (or why
    its context is full, or what it has spent), with the packet's evidence, and the concrete
    next step (another approach, decompose the issue, or label it and release). It goes on
-   the issue as a comment and, for a nudge, into the worker's pane.
+   the issue as a comment and, for a nudge, into the worker's pane (never a headless worker's).
 3. **Act on that row only:**
 
    ```bash
@@ -558,7 +558,7 @@ pre-check FAILs.
 
 | Rung | When | What `worker-progress-act.sh` does |
 |---|---|---|
-| `nudge` | `LOOPING` / `OVERSPENDING`, first flag | posts the diagnosis on the issue and sends the worker's pane one prompt: what it repeats, the next step, and a deadline of one window |
+| `nudge` | `LOOPING` / `OVERSPENDING`, first flag | posts the diagnosis on the issue and sends the worker's pane one prompt: what it repeats, the next step, and a deadline of one window. A headless worker is never typed at: it gets the comment alone |
 | `refresh` | `CONTEXT_SATURATED`, first flag | writes a handoff (on the issue, and in the worktree's git dir), then restarts the session fresh in the same worktree on the same model with `/autocoder:fix N`: same issue, claim and branch |
 | `restaff` | still flagged after the nudge's or refresh's deadline | dispatches the issue to the same worktree, releases the claim, restarts the pane as a fresh worker on the deep tier (`managerModel`), and posts a handoff comment with the diagnosis, the branch and its tip. Once per issue |
 | `escalate` | flagged again after a re-staff (one window later), the hard ceiling, or a P0/P1 at its first flag | labels the issue `too-complex` (or `needs-design`) with the diagnosis and the spend, releasing `working` in the same step; restarts the pane so the stuck session stops; and raises it to the operator (`/review-blocked`, and `sentinel_notify` when `.autocoder/sentinel-hooks.sh` defines it) |
