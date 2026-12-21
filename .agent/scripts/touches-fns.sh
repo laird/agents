@@ -71,7 +71,10 @@
 # Run directly, `touches-fns.sh hot` lists the hot files for the repo in the
 # current directory, using its main worktree's .autocoder.json (for the manager).
 
-_TOUCHES_PY=$(cat <<'PY'
+# read, not $(cat <<...): bash 3.2 (macOS) cannot parse a heredoc holding quotes or
+# backticks inside $( ), so sourcing this file failed there and with it the gate (#652).
+# read returns 1 at end of input, which is how it always ends here.
+IFS= read -r -d '' _TOUCHES_PY <<'PY' || true
 import fnmatch, functools, json, os, re, sys
 
 TOUCHES_RE = re.compile(r"^[ \t>*_-]*Touches[*_]*:[*_]*[ \t]*(.*)$", re.IGNORECASE)
@@ -399,7 +402,6 @@ elif cmd == "hot":
     for h in sorted(hot):
         print(re.sub(r"[\[*?]", lambda m: "[" + m.group(0) + "]", h))
 PY
-)
 
 touches_of() {
   # Through stdin, not the environment: one variable is capped at 128 KB.
