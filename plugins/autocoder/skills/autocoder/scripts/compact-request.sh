@@ -59,7 +59,7 @@ case "${1:-}" in
       for T in "$PROJECTS"/*/"$SID".jsonl; do
         [ -f "$T" ] || continue
         # The last compaction in the transcript, as epoch seconds; empty when there is none.
-        LAST=$(python3 - "$T" <<'PY' 2>/dev/null
+        LAST=$(python3 -I - "$T" <<'PY' 2>/dev/null
 import json, sys
 from datetime import datetime
 last = ""

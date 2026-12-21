@@ -454,7 +454,7 @@ swarm_paused() {
   for f in "$1"/.autocoder/swarm/*.json; do
     [ -f "$f" ] || continue
     any=true
-    case "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state",""))' "$f" 2>/dev/null)" in
+    case "$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("state",""))' "$f" 2>/dev/null)" in
       paused|stopped) ;;
       *) return 1 ;;
     esac
@@ -479,7 +479,7 @@ manifest_agent() {
   local f a
   for f in "$1"/.autocoder/swarm/*.json; do
     [ -f "$f" ] || continue
-    a=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("agent","") or "")' "$f" 2>/dev/null)
+    a=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("agent","") or "")' "$f" 2>/dev/null)
     [ -n "$a" ] && { printf '%s\n' "$a"; return 0; }
   done
   return 1
@@ -498,7 +498,7 @@ pane_label() {
 # nothing when there is no pane: the sentinel starts a manager.
 # Each signal narrows the candidates only when it matches at least one of them.
 choose_manager() {
-  ROOT="$1" ROOT_PANES="$2" SELF_PANE="${HERDR_PANE_ID:-}" WS_LABELS="${WS_LABELS:-}" MARKED="${MARKED:-}" python3 -c '
+  ROOT="$1" ROOT_PANES="$2" SELF_PANE="${HERDR_PANE_ID:-}" WS_LABELS="${WS_LABELS:-}" MARKED="${MARKED:-}" python3 -I -c '
 import glob, json, os
 root = os.environ["ROOT"]
 panes = []   # (pane, workspace) in listing order
@@ -585,7 +585,7 @@ collect_herdr() {
   agents_json=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr agent list 2>/dev/null) || agents_json=""
   # Every agent pane, this one included: the manager choice below must see the
   # pane running this script too (#291), and says so instead of hiding it.
-  pane_ids=$(printf '%s' "$agents_json" | python3 -c '
+  pane_ids=$(printf '%s' "$agents_json" | python3 -I -c '
 import json, sys
 try:
     agents = json.load(sys.stdin)["result"]["agents"]
@@ -597,7 +597,7 @@ for a in agents:
 ' 2>/dev/null)
   for pane in $pane_ids; do
     # foreground_cwd is the agent's own directory; cwd is the pane's shell.
-    info=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr pane get "$pane" 2>/dev/null | python3 -c '
+    info=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr pane get "$pane" 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     p = json.load(sys.stdin)["result"]["pane"]
@@ -614,7 +614,7 @@ print((p.get("foreground_cwd") or p.get("cwd") or "") + "\t" + (p.get("workspace
   # Also each workspace's name ("<id>\t<label>"): start-parallel-agents.sh names
   # the manager's workspace manager-<project> (#291).
   ws_json=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr workspace list 2>/dev/null) || ws_json=""
-  WS_CWDS=$(printf '%s' "$ws_json" | python3 -c '
+  WS_CWDS=$(printf '%s' "$ws_json" | python3 -I -c '
 import json, sys
 try:
     wss = json.load(sys.stdin)["result"]["workspaces"]
@@ -623,7 +623,7 @@ except Exception:
 for w in wss:
     if w.get("cwd"):
         print(w["cwd"])' 2>/dev/null)
-  WS_LABELS=$(printf '%s' "$ws_json" | python3 -c '
+  WS_LABELS=$(printf '%s' "$ws_json" | python3 -I -c '
 import json, sys
 try:
     wss = json.load(sys.stdin)["result"]["workspaces"]
@@ -633,7 +633,7 @@ for w in wss:
     name = w.get("label") or w.get("custom_name") or ""
     if w.get("workspace_id") and name:
         print(w["workspace_id"] + "\t" + name)' 2>/dev/null)
-  WS_IDS=$(printf '%s' "$ws_json" | python3 -c '
+  WS_IDS=$(printf '%s' "$ws_json" | python3 -I -c '
 import json, sys
 try:
     wss = json.load(sys.stdin)["result"]["workspaces"]
@@ -645,7 +645,7 @@ for w in wss:
   # Panes whose processes carry the manager marker: "<pane>\t<session>" (Linux
   # /proc only; elsewhere this signal is simply absent).
   # AUTOCODER_PROC_ROOT stands in for /proc in tests.
-  MARKED=$(PROC="${AUTOCODER_PROC_ROOT:-/proc}" python3 -c '
+  MARKED=$(PROC="${AUTOCODER_PROC_ROOT:-/proc}" python3 -I -c '
 import os
 proc = os.environ["PROC"]
 for d in os.listdir(proc) if os.path.isdir(proc) else []:
@@ -733,7 +733,7 @@ restore_pending() {
 # manifest_manager_workspaces <root>: the workspace ids of the manager panes the
 # manifests record (manager.herdrPane "w1:p1" → "w1").
 manifest_manager_workspaces() {
-  python3 -c '
+  python3 -I -c '
 import glob, json, os, sys
 for f in sorted(glob.glob(os.path.join(sys.argv[1], ".autocoder", "swarm", "*.json"))):
     try:

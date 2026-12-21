@@ -358,7 +358,7 @@ truncate_log_if_large() {
 
 state_get() {
   # state_get <dotted.path> — empty output when missing.
-  python3 - "$STATE_FILE" "$1" <<'PY' 2>/dev/null
+  python3 -I - "$STATE_FILE" "$1" <<'PY' 2>/dev/null
 import json, sys
 path, key = sys.argv[1], sys.argv[2]
 try:
@@ -381,7 +381,7 @@ state_merge() {
   # state_merge '<json object>' — deep-merges into the state file, atomically.
   [ "$DRY_RUN" = true ] && return 0
   mkdir -p "$AC_DIR"
-  python3 - "$STATE_FILE" "$1" <<'PY'
+  python3 -I - "$STATE_FILE" "$1" <<'PY'
 import json, os, sys, tempfile
 path, patch_json = sys.argv[1], sys.argv[2]
 patch = json.loads(patch_json)
@@ -411,7 +411,7 @@ PY
 }
 
 sha256_of() {
-  printf '%s' "$1" | python3 -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
+  printf '%s' "$1" | python3 -I -c 'import hashlib,sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())'
 }
 
 # ── issue backend probes ────────────────────────────────────────────────────
@@ -433,7 +433,7 @@ json_issue_numbers() {
   # labelled `merging` is owned by a detached merge job that is still running:
   # not banked work, not a stale claim, not claimable, so no probe counts it.
   # $1 (optional, newline-separated): labels that also exclude an issue.
-  python3 -c '
+  python3 -I -c '
 import json, sys
 skip = {"merging"} | {x for x in sys.argv[1].splitlines() if x}
 try:
@@ -478,7 +478,7 @@ issue_updated_at() {
 }
 
 iso_to_epoch() {
-  python3 -c '
+  python3 -I -c '
 import sys
 from datetime import datetime
 try:
@@ -514,7 +514,7 @@ remove_standing_lines() {
   # remove_standing_lines all | <number>...
   [ -f "$MANAGER_STATE_MD" ] || return 0
   [ "$DRY_RUN" = true ] && return 0
-  python3 - "$MANAGER_STATE_MD" "$@" <<'PY'
+  python3 -I - "$MANAGER_STATE_MD" "$@" <<'PY'
 import re, sys
 path = sys.argv[1]
 targets = sys.argv[2:]
@@ -739,7 +739,7 @@ refresh_manifest_manager_identity() {
   [ "$pid" -gt 1 ] 2>/dev/null || return 1   # never record pid 0/1 (#577)
   [ -f "$MANIFEST_PATH" ] || return 0
   local json
-  json=$(python3 - "$MANIFEST_PATH" "$pid" "$start" "$MANAGER_MARKER" "$(now_iso)" <<'PY'
+  json=$(python3 -I - "$MANIFEST_PATH" "$pid" "$start" "$MANAGER_MARKER" "$(now_iso)" <<'PY'
 import json, sys
 path, pid, start, marker, now = sys.argv[1:]
 with open(path, encoding="utf-8") as f:
@@ -1479,7 +1479,7 @@ prepare_manager_target() {
         run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" cmux rename-workspace --workspace "$WAKE_TARGET" "manager-${PROJECT_NAME}" >/dev/null 2>&1 || true
       else
         WAKE_TARGET=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr workspace create --cwd "$PROJECT_ROOT" --label "manager-${PROJECT_NAME}" --no-focus |
-          python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
+          python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
         [ -n "$WAKE_TARGET" ] || return 1
         WAKE_TARGET_CREATED=true
       fi

@@ -235,7 +235,7 @@ herdr_socket() {
   local s
   while IFS= read -r s; do
     [ -S "$s" ] || continue
-    python3 -c '
+    python3 -I -c '
 import socket, sys
 c = socket.socket(socket.AF_UNIX)
 c.settimeout(2)
@@ -251,7 +251,7 @@ except OSError:
 # herdr_server_pid <socket>: the pid of the process listening on it (Linux
 # /proc), or nothing. Only for the log: it shows whose server answered.
 herdr_server_pid() {
-  python3 - "$1" <<'PY' 2>/dev/null
+  python3 -I - "$1" <<'PY' 2>/dev/null
 import os, sys
 path = sys.argv[1]
 inodes = set()

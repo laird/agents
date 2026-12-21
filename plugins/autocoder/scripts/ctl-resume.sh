@@ -116,7 +116,7 @@ _ctlr_invalid() {
 
 # Record a started worker's pane and state, under the manifest lock.
 _ctlr_set_worker_unlocked() {  # <manifest> <number> <field> <pane>
-  python3 - "$1" "$2" "$3" "$4" "$(now_utc_iso)" <<'PY'
+  python3 -I - "$1" "$2" "$3" "$4" "$(now_utc_iso)" <<'PY'
 import json, os, sys, tempfile
 path, number, field, pane, ts = sys.argv[1:]
 with open(path, encoding="utf-8") as f:

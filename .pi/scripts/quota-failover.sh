@@ -163,7 +163,7 @@ quota_comment_issue() {
       quota_log "SKIP comment issue=$number — could not read the issue"
       exit 0
     }
-    if ! printf '%s' "$info" | python3 -c '
+    if ! printf '%s' "$info" | python3 -I -c '
 import json, sys
 i = json.load(sys.stdin)
 names = [(l.get("name") if isinstance(l, dict) else l) for l in i.get("labels") or []]
@@ -215,7 +215,7 @@ load_herdr_map() {
   command -v herdr >/dev/null 2>&1 || return 0
   local json
   json=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr agent list 2>/dev/null) || return 0
-  HERDR_MAP=$(printf '%s' "$json" | python3 -c '
+  HERDR_MAP=$(printf '%s' "$json" | python3 -I -c '
 import json, sys
 try:
     data = json.load(sys.stdin)
@@ -235,7 +235,7 @@ herdr_field() {
 }
 
 list_targets() {
-  python3 - "$QUOTA_REPO" <<'PY'
+  python3 -I - "$QUOTA_REPO" <<'PY'
 import glob, json, os, sys
 root = sys.argv[1]
 pattern = os.path.join(root, ".autocoder", "swarm", "*.json")
@@ -350,7 +350,7 @@ update_manager_manifest() {
   local manifest="$1" mux="$2" pane="$3" session="$4"
   local mgr now
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  mgr=$(python3 - "$manifest" "$mux" "$pane" "$session" "$now" <<'PY'
+  mgr=$(python3 -I - "$manifest" "$mux" "$pane" "$session" "$now" <<'PY'
 import json, sys
 path, mux, pane, session, now = sys.argv[1:]
 with open(path, encoding="utf-8") as fh:
@@ -385,7 +385,7 @@ launch_manager_pane() {
       }
       sleep "${AUTOCODER_QUOTA_LAUNCH_SETTLE:-1}"
       new=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr workspace create --cwd "$root" \
-        --label "manager-$name" --no-focus | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null) || new=""
+        --label "manager-$name" --no-focus | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null) || new=""
       [ -n "$new" ] || { quota_log "FAIL manager: herdr workspace create returned no pane"; rm -f "$hold"; return 1; }
       send_herdr_command "$new" "export AUTOCODER_MANAGER=$(printf '%q' "$session") AUTOCODER_UNATTENDED=1" || true
       if [ -n "$MANAGER_LAUNCH_CMD" ]; then

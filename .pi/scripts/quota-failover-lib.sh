@@ -111,7 +111,7 @@ quota_issue_of_worktree() {
 # exhausted: exit 0 when the text is that agent's quota banner.
 # reset: print "epoch<TAB>snippet" for the reset time, or nothing.
 quota_py() {
-  python3 - "$1" "$2" "$3" <<'PY'
+  python3 -I - "$1" "$2" "$3" <<'PY'
 import calendar, re, sys
 from datetime import datetime, timedelta, timezone
 try:
@@ -380,7 +380,7 @@ quota_preference() {
     return 0
   fi
   if [ -n "${QUOTA_REPO:-}" ] && [ -f "$QUOTA_REPO/.autocoder.json" ]; then
-    out=$(python3 - "$QUOTA_REPO/.autocoder.json" <<'PY'
+    out=$(python3 -I - "$QUOTA_REPO/.autocoder.json" <<'PY'
 import json, sys
 try:
     data = json.load(open(sys.argv[1], encoding="utf-8"))
@@ -456,7 +456,7 @@ quota_credential_present() {
 # (exit 1) when neither key is set.
 quota_pi_auth_target() {
   local agent_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
-  python3 - "$agent_dir/settings.json" "${QUOTA_REPO:-$PWD}/.pi/settings.json" <<'PY'
+  python3 -I - "$agent_dir/settings.json" "${QUOTA_REPO:-$PWD}/.pi/settings.json" <<'PY'
 import json, sys
 merged = {}
 for path in sys.argv[1:]:
@@ -491,7 +491,7 @@ PY
 # interrupted probe has to kill it. Its output goes through a file, so a child
 # it leaves behind cannot hold the caller's $(...) open (#633).
 quota_probe_run() {
-  python3 - "$@" <<'PY'
+  python3 -I - "$@" <<'PY'
 import os, shutil, signal, subprocess, sys, tempfile
 
 def interrupted(signum, frame):
@@ -575,7 +575,7 @@ quota_state_get() {
   local op="$1" key="$2" f
   f=$(quota_state_path)
   [ -f "$f" ] || return 0
-  python3 - "$f" "$op" "$key" <<'PY'
+  python3 -I - "$f" "$op" "$key" <<'PY'
 import json, sys
 path, op, key = sys.argv[1:]
 try:
@@ -611,7 +611,7 @@ quota_state_set() {
   [ -f "$f" ] || printf '%s\n' '{}' > "$f"
   (
     flock -x 9
-    python3 - "$f" "$op" "$key" "$a" "$b" <<'PY'
+    python3 -I - "$f" "$op" "$key" "$a" "$b" <<'PY'
 import json, os, sys, tempfile
 path, op, key, a, b = sys.argv[1:]
 try:
@@ -754,7 +754,7 @@ quota_exhausted_on_host() {
   local dir
   dir="${QUOTA_FAILOVER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota-failover}"
   [ -d "$dir" ] || return 0
-  python3 - "$dir" "$(quota_now)" <<'PY'
+  python3 -I - "$dir" "$(quota_now)" <<'PY'
 import glob, json, os, sys
 d, now = sys.argv[1], int(sys.argv[2])
 best = {}

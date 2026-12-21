@@ -91,7 +91,7 @@ probe_rows() {
 ROWS=$(probe_rows)
 EXHAUSTED=$(quota_exhausted_on_host)
 
-python3 - "$JSON" "$(quota_now)" "${AUTOCODER_QUOTA_LOW_PCT:-85}" \
+python3 -I - "$JSON" "$(quota_now)" "${AUTOCODER_QUOTA_LOW_PCT:-85}" \
   "${AUTOCODER_QUOTA_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota}" \
   "${CODEX_HOME:-$HOME/.codex}" \
   "${QUOTA_FAILOVER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/quota-failover}" \

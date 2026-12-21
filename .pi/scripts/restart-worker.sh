@@ -332,7 +332,7 @@ elif [ "$MUX" = "herdr" ]; then
   herdr_old_workspaces() {  # prints the listed workspace ids to replace; fails if herdr cannot list
     local listing
     listing=$(herdr workspace list 2>/dev/null) || return 1
-    printf '%s' "$listing" | python3 -c '
+    printf '%s' "$listing" | python3 -I -c '
 import json, sys
 label, by_pane = sys.argv[1], sys.argv[2]
 data = json.load(sys.stdin)
@@ -366,7 +366,7 @@ for ws in (data.get("result") or {}).get("workspaces") or []:
   fi
 
   PANE_ID=$(herdr workspace create --cwd "$WORKTREE" --label "wt${WT_NUM:-x}-${PROJECT_NAME}" --no-focus \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
+    | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
   [ -z "$PANE_ID" ] && { echo "❌ Could not create herdr workspace" >&2; exit 1; }
   # The manifest names the live pane, so the next quota tick reads this one (#590).
   if [ -n "$WORKER_NUM" ]; then

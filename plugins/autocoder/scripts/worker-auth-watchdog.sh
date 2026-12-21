@@ -140,7 +140,7 @@ credentials_valid() {
 # ── Stall classification ─────────────────────────────────────────────────────
 # Reads pane text on stdin; prints "compact", "resume" or "none".
 classify_pane_text() {
-  ERROR_RE="$ERROR_RE" COMPACT_RE="$COMPACT_RE" ERROR_START_RE="$ERROR_START_RE" python3 -c '
+  ERROR_RE="$ERROR_RE" COMPACT_RE="$COMPACT_RE" ERROR_START_RE="$ERROR_START_RE" python3 -I -c '
 import os, re, sys
 lines = [l.replace("\u00a0", " ") for l in sys.stdin.read().splitlines()]
 # A turn starts at a submitted prompt: "❯ <text>". The bare input box ("❯" or
@@ -182,7 +182,7 @@ else:
 list_agent_panes() {
   local json
   json=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr agent list 2>/dev/null) || return 1
-  SELF_PANE="${HERDR_PANE_ID:-}" python3 -c '
+  SELF_PANE="${HERDR_PANE_ID:-}" python3 -I -c '
 import json, os, sys
 self_pane = os.environ["SELF_PANE"]
 for a in json.load(sys.stdin)["result"]["agents"]:
