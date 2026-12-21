@@ -100,7 +100,7 @@ PY2
 if [ -z "$WHOLE_DIFF" ]; then
   ok "the Antigravity fix.md differs from the Claude copy only by the listed platform substitutions"
 else
-  bad "the Antigravity fix.md has drifted from the Claude copy (beyond the platform substitutions):"
+  bad "the Antigravity fix.md has drifted from the Claude copy. Port the change to the other copy; if the difference is genuinely platform wording, add it to the subs list in this test:"
   echo "$WHOLE_DIFF" | head -40 | sed 's/^/      /'
 fi
 
