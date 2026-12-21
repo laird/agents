@@ -1403,7 +1403,7 @@ Actions taken:
 
 Deploy status: 21 commits since last deploy, waiting for workers to complete
 
-Quota (Step 4e): claude ok (5h 41%, 7d 12%) · codex ok (5h 16%, 7d 34%) · grok exhausted (balance) · best: claude
+Quota (Step 4e): claude ok (5h 41%, 7d 12%) · codex ok (5h 16%, 7d 34%) · grok exhausted (until Fri 18:40) · best: claude
 
 Gate efficiency (Step 2b): 1 live — train, pass 3, 2 re-gates, 262 files, 1h09m; 4 finished in 6h, 7–29 min
   WARN re-gate churn (2 re-gates) → ask the other swarm to hold landings while it gates

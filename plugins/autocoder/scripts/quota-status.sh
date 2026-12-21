@@ -23,9 +23,10 @@
 #           host cannot see the account's other users, so an old reading is stale by
 #           the same limit and rules as claude's (#644). That costs an idle Codex
 #           nothing: `best` ranks `unknown` with `ok`.
-#   grok    `grok usage --json` needs Grok's background service, which a headless
-#           host may not run; its login probe (`grok auth status`) answers
-#           "402 Payment Required: … usage balance exhausted" when it is out.
+#   grok    `grok usage` needs Grok's background service, which a headless host may
+#           not run, and no other command reports the balance. A spent one shows in
+#           a pane ("402 Payment Required: … usage balance exhausted"), where
+#           quota-failover sees and records it.
 #   gemini, droid, pi  No usage command: installed and logged in only.
 # Exhaustion recorded by quota-failover (any repo on this host) wins over all of it.
 #
@@ -68,27 +69,20 @@ done
 [ -n "$REPO" ] || REPO=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 QUOTA_REPO="$REPO"
 
-# One line per provider: agent <TAB> installed <TAB> logged_in <TAB> probe note
+# One line per provider: agent <TAB> installed <TAB> logged_in
 probe_rows() {
-  local agent installed logged note out rc
+  local agent installed logged
   while IFS= read -r agent; do
     agent=$(printf '%s' "$agent" | tr -d '[:space:]')
     [ -n "$agent" ] && quota_known_agent "$agent" || continue
-    installed=false logged="" note=""
+    installed=false logged=""
     if command -v "$agent" >/dev/null 2>&1; then
       installed=true
       if [ "$PROBE" = true ]; then
         if quota_agent_usable "$agent" >/dev/null 2>&1; then logged=true; else logged=false; fi
-        if [ "$agent" = grok ] && [ "$logged" = false ]; then
-          # The probe's own words say why: a spent balance is quota, not a login.
-          rc=0; out=$(quota_probe_run 15 grok auth status) || rc=$?
-          case "$out" in
-            *"402"*|*"balance exhausted"*|*"purchase more credits"*) note="balance exhausted" ;;
-          esac
-        fi
       fi
     fi
-    printf '%s\t%s\t%s\t%s\n' "$agent" "$installed" "$logged" "$note"
+    printf '%s\t%s\t%s\n' "$agent" "$installed" "$logged"
   done < <(quota_preference)
 }
 
@@ -222,21 +216,21 @@ for path in glob.glob(os.path.join(fdir, "*.json")):
 
 providers = []
 for line in rows.splitlines():
-    agent, installed, logged, note = (line.split("\t") + ["", "", "", ""])[:4]
+    agent, installed, logged = (line.split("\t") + ["", "", ""])[:3]
     p = {"agent": agent, "installed": installed == "true",
          "logged_in": None if logged == "" else logged == "true",
          "windows": [], "credits": None, "exhausted_until": ex.get(agent),
-         "panes_recorded": in_use.get(agent, 0), "note": note or None}
+         "panes_recorded": in_use.get(agent, 0), "note": None}
     if agent == "claude":
         p["windows"] = claude_windows()
         if not p["windows"]:
-            p["note"] = p["note"] or "no usage seen yet (the status line saves it; Pro/Max logins only)"
+            p["note"] = "no usage seen yet (the status line saves it; Pro/Max logins only)"
     elif agent == "codex":
         p["windows"], p["credits"] = codex_windows()
         if not p["windows"]:
-            p["note"] = p["note"] or "no Codex session has reported its limits yet"
-    elif agent != "grok" and p["installed"]:
-        p["note"] = p["note"] or "reports no usage: installed and logged in only"
+            p["note"] = "no Codex session has reported its limits yet"
+    elif p["installed"]:
+        p["note"] = "reports no usage: installed and logged in only"
     if p["windows"]:   # one provider's windows come from one reading, so share its age
         w = p["windows"][0]
         seen = "at an unknown time" if w["age_seconds"] is None else f"{span(w['age_seconds'])} ago"
@@ -248,7 +242,7 @@ for line in rows.splitlines():
         st = "not-installed"
     elif p["exhausted_until"] and p["exhausted_until"] > now:
         st = "exhausted"
-    elif p["note"] == "balance exhausted" or full:
+    elif full:
         st = "exhausted"
     elif p["logged_in"] is False:
         st = "logged-out"

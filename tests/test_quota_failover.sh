@@ -122,6 +122,8 @@ printf '%s\n' "You've hit your Opus limit · resets 3:45pm" | exhausted claude \
 printf '%s\n' "$CLAUDE_WEEKLY" | exhausted grok \
   && bad "claude text is not a grok hit" || ok "claude text is not a grok hit"
 printf '%s\n' "$GROK_LIMIT" | exhausted grok && ok "grok credit strings are quota" || bad "grok credit strings are quota"
+printf '%s\n' "Error: API error (status 402 Payment Required): Grok Build usage balance exhausted" | exhausted grok \
+  && ok "a spent grok balance is quota" || bad "a spent grok balance is quota"
 printf '%s\n' "$GROK_LIMIT" | exhausted codex \
   && bad "grok text is not a codex hit" || ok "grok text is not a codex hit"
 printf '%s\n' "$CODEX_LIMIT" | exhausted codex && ok "codex rate-limit strings are quota" || bad "codex rate-limit strings are quota"

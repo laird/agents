@@ -2,7 +2,7 @@
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
 # quota-status.sh / `autocoder-ctl quota`: how much each agent provider has left,
 # from what each one exposes (Claude's status line snapshot, Codex session logs,
-# grok's 402, quota failover's recorded exhaustion), and which provider new work
+# quota failover's recorded exhaustion), and which provider new work
 # should start on. Plus statusline.sh saving Claude's windows.
 set -u
 PASS=0; FAIL=0
@@ -18,8 +18,14 @@ trap 'rm -rf "$TMP"' EXIT
 NOW=1800000000
 BIN="$TMP/bin"; mkdir -p "$BIN"
 for a in claude codex; do printf '#!/bin/sh\nexit 0\n' > "$BIN/$a"; chmod +x "$BIN/$a"; done
-# grok: logged out because its balance is spent, the way the real CLI says it.
-printf '#!/bin/sh\necho "Error: API error (status 402 Payment Required): Grok Build usage balance exhausted"\nexit 1\n' > "$BIN/grok"
+# grok 1.0: `models` says whether it is logged in; any words that are no command are a
+# prompt, and it runs an agent turn on them (#669).
+cat > "$BIN/grok" <<EOF
+#!/bin/sh
+[ "\$*" = models ] || { echo "\$*" >> "$TMP/grok-turns"; echo "I'll check authentication status"; exit 0; }
+cat >/dev/null
+echo "You are logged in with grok.com."
+EOF
 chmod +x "$BIN/grok"
 REPO="$TMP/repo"; mkdir -p "$REPO"
 CODEX="$TMP/codex"; QDIR="$TMP/quota"; FDIR="$TMP/failover"
@@ -54,8 +60,10 @@ check "codex 7d window read from its session log" "$(field "$J" '.providers[]|se
 check "claude windows read from the status line snapshot" "$(field "$J" '[.providers[]|select(.agent=="claude")|.windows[]|.used_percent|floor|tostring]|join(",")')" "41,12"
 check "claude ok" "$(st "$J" claude)" ok
 check "codex ok" "$(st "$J" codex)" ok
-check "grok: a 402 balance error is exhaustion, not a login" "$(st "$J" grok)" exhausted
-check "grok says why" "$(field "$J" '.providers[]|select(.agent=="grok")|.note')" "balance exhausted"
+check "grok: a failed login probe is logged-out" "$(st "$J" grok)" logged-out
+J=$(run AUTOCODER_QUOTA_AUTH_GROK=)
+check "grok: logged in, with no usage to report" "$(st "$J" grok)" unknown
+check "grok: checking it runs no agent turn" "$(cat "$TMP/grok-turns" 2>/dev/null)" ""
 check "gemini not installed" "$(st "$J" gemini)" not-installed
 check "best is the first in preference order with capacity" "$(field "$J" .best)" claude
 
@@ -188,12 +196,8 @@ J=$(run AUTOCODER_QUOTA_AUTH_CLAUDE='exit 1' AUTOCODER_QUOTA_AUTH_CODEX='exit 1'
 check "nothing usable: best is null" "$(field "$J" .best)" null
 # #630: the probe loop reads the provider list on stdin, so a grok that reads
 # stdin must be given none, or it swallows every provider after it.
-cp "$BIN/grok" "$TMP/grok.orig"
-printf '#!/bin/sh\ncat >/dev/null\necho "Error: usage balance exhausted"\nexit 1\n' > "$BIN/grok"
-J=$(run AUTOCODER_AGENT_PREFERENCE=grok,codex)
+J=$(run AUTOCODER_AGENT_PREFERENCE=grok,codex AUTOCODER_QUOTA_AUTH_GROK=)
 check "a grok that reads stdin does not swallow the next provider" "$(field "$J" '[.providers[]|select(.agent=="codex")|.logged_in|tostring]|join(",")')" true
-check "and its balance note is still read" "$(field "$J" '.providers[]|select(.agent=="grok")|.note')" "balance exhausted"
-cp "$TMP/grok.orig" "$BIN/grok"
 J=$(env -i HOME="$TMP/home" PATH="$BIN:/usr/bin:/bin" QUOTA_NOW_EPOCH="$NOW" CODEX_HOME="$CODEX" AUTOCODER_QUOTA_STATE_DIR="$QDIR" QUOTA_FAILOVER_STATE_DIR="$FDIR" \
   bash "$SCRIPTS/quota-status.sh" --json --no-probe --repo "$REPO")
 check "--no-probe leaves logged_in null" "$(field "$J" '.providers[]|select(.agent=="codex")|.logged_in')" null

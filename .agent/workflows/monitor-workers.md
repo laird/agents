@@ -1106,7 +1106,7 @@ Actions taken:
 
 Deploy status: 21 commits since last deploy, waiting for workers to complete
 
-Quota (Step 4e): claude ok (5h 41%, 7d 12%) · codex ok (5h 16%, 7d 34%) · grok exhausted (balance) · best: claude
+Quota (Step 4e): claude ok (5h 41%, 7d 12%) · codex ok (5h 16%, 7d 34%) · grok exhausted (until Fri 18:40) · best: claude
 
 Progress (Step 3c): 4 claimed — 2 PROGRESSING, 1 LONG_BUT_HONEST, 1 LOOPING
   #612 LOOPING → nudged (same `bash tests/test_x.sh` failure 5× in 90 min; diagnosis posted)

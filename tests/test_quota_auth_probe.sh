@@ -1,7 +1,7 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
 # quota_default_auth_probe (#453): for each probe shape (codex's `login status`,
-# the generic `auth status`, pi's `auth check --provider|--model`) the three
+# grok's `models`, the generic `auth status`, pi's `auth check --provider|--model`) the three
 # outcomes are authenticated, logged out, and a CLI without the subcommand,
 # which falls back to the credential check instead of "never usable".
 set -u
@@ -51,7 +51,7 @@ fi
 case "$PROBE_MODE" in
   ok) echo "Logged in"; exit 0 ;;
   out) echo "Not logged in"; exit 1 ;;
-  unknown) echo "error: unrecognized subcommand '$2'"; exit 2 ;;
+  unknown) echo "error: unrecognized subcommand '$*'"; exit 2 ;;
 esac
 STUB
 chmod +x "$T/bin/agent"
@@ -69,6 +69,24 @@ for agent in codex grok; do
   PROBE_MODE=unknown usable "$agent: unknown subcommand falls back to the credential file" "$agent"
   PROBE_MODE=out not_usable "$agent: logged out stays not usable with a credential file" "$agent"
 done
+
+# ── grok (#669) ─────────────────────────────────────────────────────────────
+# grok 1.0 has no `auth` command: words that name no command are a prompt, which it
+# answers with an agent turn and exit 0. `grok models` exits 0 logged in or not.
+cp "$T/bin/grok" "$T/grok.generic"
+cat > "$T/bin/grok" <<'STUB'
+#!/bin/bash
+if [ "$*" = models ]; then printf '%s\n\nDefault model: grok-4.7\n' "$PROBE_MSG"; exit 0; fi
+printf '%s\n' "$*" >> "$PROBE_ARGV"
+echo "I'll check authentication status, starting with GitHub. You are logged in."
+STUB
+export PROBE_ARGV="$T/turns"
+PROBE_MSG='You are logged in with grok.com.' usable "grok: a grok.com login is usable" grok
+PROBE_MSG='You are using XAI_API_KEY.' usable "grok: an API key is usable" grok
+PROBE_MSG='You are not authenticated.' not_usable "grok: not authenticated is not usable, though it exits 0" grok
+[ ! -e "$T/turns" ] && ok "grok: the probe is never taken as a prompt" || bad "grok: the probe ran an agent turn on: $(cat "$T/turns")"
+unset PROBE_ARGV
+mv "$T/grok.generic" "$T/bin/grok"
 
 # ── pi ───────────────────────────────────────────────────────────────────────
 mkdir -p "$HOME/.pi/agent"

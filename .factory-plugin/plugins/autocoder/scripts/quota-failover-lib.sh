@@ -21,6 +21,7 @@
 #           Claude can keep going on another model.
 #   grok    1.0.92 binary: "API rate limit. Ask a team admin to purchase more credits"
 #           "Usage limits are managed by your team."
+#           "API error (status 402 Payment Required): Grok Build usage balance exhausted"
 #   codex   0.172.0 binary: "rate limit exceeded", "unknown rate limit reached type:"
 #           plus the allowance banners ("You've hit your usage limit",
 #           "You're out of Codex and work usage", "5-hour work usage limit")
@@ -181,6 +182,7 @@ PATTERNS = {
     "grok": [
         r"ask a team admin to purchase more credits",
         r"usage limits are managed by your team",
+        r"grok build usage balance exhausted",
         r"you have run out of credits or need a grok subscription",
     ],
     "codex": [
@@ -529,11 +531,15 @@ quota_default_auth_probe() {
       [ "${#target[@]}" -ge 2 ] || return 1
       cmd=(pi auth check "${target[@]}")
       ;;
+    # grok has no `auth` command: it takes the words as a prompt and runs an agent turn
+    # (#669). `grok models` answers in under a second and exits 0 either way: "You are
+    # logged in with grok.com.", "You are using XAI_API_KEY." or "You are not authenticated."
+    grok) cmd=(grok models) ;;
     *) cmd=("$agent" auth status) ;;
   esac
   out=$(quota_probe_run 15 "${cmd[@]}") || rc=$?
   if [ "$rc" -eq 0 ]; then
-    printf '%s' "$out" | grep -qiE 'not logged in|logged out|login required|"loggedIn"[[:space:]]*:[[:space:]]*false' \
+    printf '%s' "$out" | grep -qiE 'not logged in|not authenticated|logged out|login required|"loggedIn"[[:space:]]*:[[:space:]]*false' \
       && return 1
     return 0
   fi
