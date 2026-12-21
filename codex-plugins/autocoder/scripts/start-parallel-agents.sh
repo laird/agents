@@ -333,16 +333,6 @@ case "$AGENT" in
     ;;
 esac
 
-resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1
-if [ "$AGENT" = "codex" ]; then
-  if [ "$WORKER_COMMAND_MODE" = "agent-input" ]; then
-    echo "✅ Codex /goal available — using native goal loop"
-  else
-    echo "⚠️  Codex /goal not available — using shell loop fallback"
-  fi
-fi
-resolve_manager_readiness_mode "$AGENT"
-
 # Validate we're in a git repo (if using worktrees)
 if [ "$USE_WORKTREES" = true ]; then
   if ! git rev-parse --git-dir > /dev/null 2>&1; then
@@ -364,17 +354,25 @@ SESSION_NAME="${AGENT}-${PROJECT_NAME}"
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
 
 resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_main_worktree)" || exit 1
+# --issue-dir is the operator naming the directory, so a sandboxed Codex may write it, in
+# this swarm and in workers restarted later (#652). Before the launch lines are built.
+if [ "$AGENT" = "codex" ] && [ -n "$CLI_ISSUE_DIR" ] && [ "$ISSUE_SOURCE" = "file" ]; then
+  mkdir -p "$ISSUE_DIR_PATH"
+  # shellcheck source=agent-git-dir-fns.sh
+  source "$SCRIPT_DIR/agent-git-dir-fns.sh"
+  agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" \
+    || echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2
+fi
+
+resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1
 if [ "$AGENT" = "codex" ]; then
-  # --issue-dir is the operator naming the directory, so Codex may write it (#652). The
-  # launch lines were built before the issue source was known: build the manager's again.
-  if [ -n "$CLI_ISSUE_DIR" ] && [ "$ISSUE_SOURCE" = "file" ]; then
-    export AUTOCODER_CODEX_ISSUE_DIR="$ISSUE_DIR_PATH"
-  fi
-  if [ "$MANAGER_LAUNCH_MODE" = "interactive" ]; then
-    AGENT_LAUNCH_CMD="$(codex_launch_cmd "$PROJECT_ROOT")"
-    MANAGER_LAUNCH_CMD="$AGENT_LAUNCH_CMD"
+  if [ "$WORKER_COMMAND_MODE" = "agent-input" ]; then
+    echo "✅ Codex /goal available — using native goal loop"
+  else
+    echo "⚠️  Codex /goal not available — using shell loop fallback"
   fi
 fi
+resolve_manager_readiness_mode "$AGENT"
 
 # Generate shared task list ID for coordination
 TASK_LIST_ID="parallel-$(date +%Y%m%d-%H%M%S)"

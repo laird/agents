@@ -91,6 +91,13 @@ is "an issueDir elsewhere is not granted on the config's word" "$(issue_dir "$LI
 case "$(issue_dir "$LINKED" 2>&1 >/dev/null)" in *AUTOCODER_CODEX_ISSUE_DIR*) ok "and the warning says how to allow it" ;; *) fail "no warning for a refused issueDir" ;; esac
 is "the operator can allow it" "$(issue_dir "$LINKED" AUTOCODER_CODEX_ISSUE_DIR="$SHARED")" "$SHARED"
 is "allowing one directory allows no other" "$(issue_dir "$LINKED" AUTOCODER_CODEX_ISSUE_DIR="$TMP" 2>/dev/null)" ""
+allow() { (source "$REPO_ROOT/plugins/autocoder/scripts/agent-git-dir-fns.sh"; agent_issue_dir_allow "$@"); }
+allow "$MAIN" "$SHARED"; allow "$MAIN" "$SHARED"
+is "a recorded approval grants it with no variable set" "$(issue_dir "$LINKED")" "$SHARED"
+is "and is recorded once" "$(wc -l < "$XDG_STATE_HOME/autocoder/codex-issue-dirs" | tr -d ' ')" 1
+rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"; allow "$TMP/repo" "$SHARED"
+is "an approval for another project does not count" "$(issue_dir "$LINKED" 2>/dev/null)" ""
+rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
 printf '{"issueSource":"file","issueDir":"../shared issues"}' > "$MAIN/.autocoder.json"
 is "a relative issueDir is relative to the main checkout" "$(issue_dir "$LINKED" AUTOCODER_CODEX_ISSUE_DIR="$SHARED")" "$SHARED"
 printf '{"issueSource":"file","issueDir":"/"}' > "$MAIN/.autocoder.json"

@@ -17,7 +17,7 @@ command -v tmux >/dev/null 2>&1 || { echo "SKIP: tmux not available"; exit 0; }
 T=$(cd "$(mktemp -d /tmp/cidl.XXXXXX)" && pwd -P)
 export TMUX_TMPDIR="$T/s"
 unset TMUX ISSUE_SOURCE ISSUE_DIR_PATH AUTOCODER_CODEX_ISSUE_DIR
-mkdir -p "$TMUX_TMPDIR" "$T/bin" "$T/calls" "$T/proj" "$T/shared issues"
+mkdir -p "$TMUX_TMPDIR" "$T/bin" "$T/calls" "$T/shared issues"
 cleanup() {
   case "$(tmux display-message -p '#{socket_path}' 2>/dev/null)" in "$T"/*) tmux kill-server 2>/dev/null ;; esac
   rm -rf "$T" "/tmp/codex-goals-probe-codex-cli-stub.$$"   # the probe caches per version
@@ -27,7 +27,7 @@ cat > "$T/bin/codex" <<STUB
 #!/bin/bash
 case "\$*" in
   --version) echo "codex-cli stub.$$"; exit 0 ;;
-  "features list") echo "goals  stable  true"; exit 0 ;;
+  "features list") [ -e "$T/nogoals" ] && echo "goals  stable  false" || echo "goals  stable  true"; exit 0 ;;
 esac
 f=\$(mktemp "$T/calls/tmp.XXXXXX"); { pwd; printf '[%s]' "\$@"; } > "\$f"; mv "\$f" "$T/calls/call.\$\$"
 exec sleep 600
@@ -39,11 +39,13 @@ export AUTOCODER_QUOTA_AUTH_CODEX='exit 0' XDG_CACHE_HOME="$T/cache"
 export PATH="$T/bin:$PATH"
 printf 'set -g default-command "exec bash --noprofile --norc"\n' > "$T/tmux.conf"
 tmux -f "$T/tmux.conf" new-session -d -s keepalive
-git -C "$T/proj" init -q -b main . && git -C "$T/proj" commit -q --allow-empty -m init
 
-OUT=$(cd "$T/proj" && AUTOCODER_MANAGER_PID_WAIT=1 \
-  bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent codex \
+start() {  # start <name>: a one-worker swarm in $T/<name>; its launcher output in $OUT
+  local p="$T/$1"
+  mkdir -p "$p"; git -C "$p" init -q -b main . && git -C "$p" commit -q --allow-empty -m init
+  OUT=$(cd "$p" && AUTOCODER_MANAGER_PID_WAIT=1 bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent codex \
     --issue-source file --issue-dir "$T/shared issues" 2>&1 </dev/null) || true
+}
 
 argv_in() {  # argv_in <dir>: the argv of the codex started there, once there is one
   local n=0 f
@@ -54,12 +56,27 @@ argv_in() {  # argv_in <dir>: the argv of the codex started there, once there is
     n=$((n + 1)); sleep 0.25
   done
 }
-for who in "manager:$T/proj" "worker:$T/proj-wt-1"; do
-  got=$(argv_in "${who#*:}")
+check() {  # check <who> <dir>
+  local got; got=$(argv_in "$2")
   case "$got" in
-    *"[--add-dir][$T/shared issues]"*) ok "the ${who%%:*} may write the --issue-dir directory" ;;
-    *) bad "the ${who%%:*} was started with '${got:-nothing}': $(tail -5 <<< "$OUT")" ;;
+    *"[--add-dir][$T/shared issues]"*) ok "$1 may write the --issue-dir directory" ;;
+    *) bad "$1 was started with '${got:-nothing}': $(tail -5 <<< "$OUT")" ;;
   esac
-done
+}
+
+echo "with /goal: interactive sessions"
+start goal
+check "the manager" "$T/goal"
+check "the worker" "$T/goal-wt-1"
+case "$OUT" in *"Not granting"*) bad "the launch warned about a directory it then granted" ;; *) ok "no refusal warning at launch" ;; esac
+rm -f "$T"/calls/*
+OUT=$(cd "$T/goal" && bash "$SCRIPTS/restart-worker.sh" --worktree "$T/goal-wt-1" --mux tmux --agent codex 2>&1 </dev/null) || true
+check "a restarted worker" "$T/goal-wt-1"
+
+echo "without /goal: shell loops, which work out the flags in their panes"
+touch "$T/nogoals"; rm -f "$T"/calls/* "/tmp/codex-goals-probe-codex-cli-stub.$$"
+start loop
+check "the worker loop" "$T/loop-wt-1"
+
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]
