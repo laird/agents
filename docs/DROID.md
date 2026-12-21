@@ -55,7 +55,7 @@ Droid support is additive. It does not replace or reinterpret:
 
 scripts/
 ├── droid-autocoder.sh           # Run one Droid autocoder pass
-├── droid-fix-loop.sh            # Repeat autocoder passes using shell control
+├── droid-fix-loop.sh            # Continuous fix loop (worker-loop.sh --agent droid)
 ├── droid-manage-workers.sh      # One manager pass for worker coordination
 ├── droid-manage-workers-loop.sh # Repeat manager coordination
 ├── droid-monitor-workers.sh     # Inspect Droid worker status

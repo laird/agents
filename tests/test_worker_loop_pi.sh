@@ -159,6 +159,10 @@ LOOP_ENV=(PI_LOOP_SLEEP=90)
 OUT=$(loop "$ROOT/scripts/pi-fix-loop.sh" --max-iterations 1)
 LOOP_ENV=()
 has   "PI_LOOP_SLEEP: seconds, rounded up to minutes" "sleeping 2m" "$OUT"
+LOOP_ENV=(PI_LOOP_SLEEP=0)
+OUT=$(loop "$ROOT/scripts/pi-fix-loop.sh" --max-iterations 1)
+LOOP_ENV=()
+has   "PI_LOOP_SLEEP: 0 still sleeps a minute" "sleeping 1m" "$OUT"
 
 # ── The entry point ───────────────────────────────────────────────────────
 new_repo entry

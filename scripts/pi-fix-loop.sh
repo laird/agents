@@ -14,7 +14,9 @@
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if [ -z "${IDLE_SLEEP_MINUTES:-}" ] && [[ "${PI_LOOP_SLEEP:-}" =~ ^[0-9]+$ ]]; then
-  export IDLE_SLEEP_MINUTES=$(( (10#$PI_LOOP_SLEEP + 59) / 60 ))
+  IDLE_SLEEP_MINUTES=$(( (10#$PI_LOOP_SLEEP + 59) / 60 ))
+  [ "$IDLE_SLEEP_MINUTES" -gt 0 ] || IDLE_SLEEP_MINUTES=1   # 0 would run the gate non-stop
+  export IDLE_SLEEP_MINUTES
 fi
 # A package ships worker-loop.sh beside this file; in the repo it is in the plugin tree.
 LOOP="$SCRIPT_DIR/worker-loop.sh"
