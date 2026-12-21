@@ -110,7 +110,7 @@ class Landing:
         for m in members:
             others = [o["tip"] for o in members if o is not m]
             # A later member may have rewritten this one's lines (#681): then it is proven through that member.
-            proofs[m["issue"]] = T.landing_proof(c, m["tip"], landed, others) or T.carried_proof(c, m["tip"], landed, others, others)
+            proofs[m["issue"]] = T.landing_proof(c, m["tip"], landed, others) or T.carried_proof(c, m["tip"], landed, others)
             if not proofs[m["issue"]] and T.git(c.repo, "merge-base", "--is-ancestor", m["tip"], c.ref).returncode == 0:
                 # Not this landing's, but already in the branch by another one: close it out, never queue it again.
                 proofs[m["issue"]], elsewhere[m["issue"]] = "ancestor", self.landing_commit(m["tip"])
@@ -120,6 +120,9 @@ class Landing:
                 continue
             sha, exact = elsewhere.get(m["issue"], (landed, True))
             self._close_out(m, sha, train, proofs[m["issue"]], landed_is_this=exact)
+        here = [m for m in members if m not in unlanded and m["issue"] not in elsewhere]
+        for issue, (sha, _) in elsewhere.items():
+            self.log(f"{train}: #{issue} is not in {landed[:10]} but was already on {c.ref} ({sha[:10]}): closed out")
         if unlanded:
             named = []
             for m in unlanded:
@@ -130,9 +133,9 @@ class Landing:
             self._set_status(unlanded, "requeued", "unproven in the landed commit after the gate; nothing closed")
             self.say.report(f"{train}: landed `{landed[:10]}` but {missing} is unproven in it (no proof that it carries that work); nothing closed for them.")
         else:
-            self.say.report(f"{train}: landed `{landed[:10]}`: {' '.join('#' + m['issue'] for m in members)}")
+            self.say.report(f"{train}: landed `{landed[:10]}`: {' '.join('#' + m['issue'] for m in here)}")
         T.git(c.repo, "push", "-q", c.remote, "--delete", train)
-        self.landed_hook(train, [m for m in members if m not in unlanded], unlanded, landed)
+        self.landed_hook(train, here, unlanded, landed)
 
     def reoffer_on_red_base(self, base_red):
         """#516: a member dropped for failing files this gate proved red on the base alone was returned for the

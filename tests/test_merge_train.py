@@ -511,7 +511,39 @@ def test_carried_proof_never_proves_a_member_whose_work_is_missing(fx):
     for n in names[1:]:
         others = [t for o, t in tips.items() if o != n]
         assert T.landing_proof(cfg, tips[n], None, others) == "", n
-        assert T.carried_proof(cfg, tips[n], None, others, others) == "", n
+        assert T.carried_proof(cfg, tips[n], None, others) == "", n
+
+
+@pytest.mark.parametrize("edit", [{"l1": "line 1\n    check()"}, {"l1": "line 2", "l2": "line 1"}], ids=["guard", "swap"])
+@pytest.mark.parametrize("stacked", [False, True])
+def test_carried_proof_takes_no_line_count_for_a_missing_hunk(fx, edit, stacked):
+    """#681 review: another landing edits beside the landed branch and happens to hold the member's line elsewhere,
+    so the proof of the two together is `lines`, which counts lines and not places. It says nothing of the member."""
+    cfg = fx.cfg()
+    fx.commit_on("master", {"p.txt": _page()})
+    fx.branch("feature/m", {"p.txt": _page(**edit)})
+    fx.branch("feature/landed", {"p.txt": _page(l8="landed", **(edit if stacked else {}))}, base="feature/m" if stacked else "master")
+    fx.commit_on("master", {"p.txt": _page(l8="landed")}, "only the line-8 edit")
+    fx.commit_on("master", {"p.txt": _page(l8="landed", l9="line 9 again\n    check()")}, "another landing")
+    m, landed = _tip(fx, "feature/m"), _tip(fx, "feature/landed")
+    whole = landed if stacked else T._merged_commit(cfg, m, landed)
+    assert T.landing_proof(cfg, whole).startswith("lines (")   # the weak proof that must not carry the member
+    assert T.landing_proof(cfg, m) == "" and T.carried_proof(cfg, m, others=[landed]) == ""
+
+
+def test_carried_proof_refuses_a_driver_only_base_the_tip_landed_without(fx):
+    """#681 review: the tip landed without its base, and the only path that differs is the driver-owned one the
+    tip's proof ignores: the base's entire work."""
+    cfg = fx.cfg()
+    sh("git", "config", "merge.theirs.driver", "cp %B %A", cwd=fx.work)
+    attrs = (fx.work / ".gitattributes").read_text() if (fx.work / ".gitattributes").exists() else ""
+    fx.commit_on("master", {".gitattributes": attrs + "reg.txt merge=theirs\n", "reg.txt": "a\n"})
+    fx.branch("feature/base", {"reg.txt": "a\nrow\n"})
+    fx.branch("feature/top", {"top.txt": "1\n"}, base="feature/base")
+    fx.commit_on("master", {"top.txt": "1\n", "reg.txt": "a\nother\n"}, "the tip alone, and another row")
+    base, top = _tip(fx, "feature/base"), _tip(fx, "feature/top")
+    assert T.landing_proof(cfg, top) == "drivers (ignored driver-owned: reg.txt)"
+    assert T.carried_proof(cfg, base, others=[top]) == ""
 
 
 def test_landing_gap_names_a_duplicate_readd_beside_a_driver_owned_difference(fx):

@@ -129,7 +129,11 @@ def test_a_member_another_landing_already_carried_is_closed_not_queued_again(fx,
         return real(self, train, members, landed, log_path)
 
     monkeypatch.setattr(R.Cycle, "publish", publish)
+    hooked = []
+    monkeypatch.setattr(R.Cycle, "landed_hook", lambda self, train, members, unlanded, landed: hooked.append((members, unlanded)))
     fx.run()
+    # the landed hook names the train's commit, so a member that commit does not hold is not listed with it
+    assert [([m["issue"] for m in a], b) for a, b in hooked] == [([str(issues[0])], [])]
     sha = sh("git", "rev-parse", "origin/master", cwd=fx.work).stdout.strip()
     assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 2
     assert f"landed on `master` as `{sha[:10]}`" in fx.comments(issues[1])

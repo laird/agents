@@ -647,32 +647,41 @@ def _changes_a_plain_path(cfg: Config, ref, tip) -> bool:
     return any(drivers.get(p, "") in BUILTIN_MERGE_DRIVERS for p in own)
 
 
-def carried_proof(cfg: Config, tip, ref=None, others=(), siblings=()) -> str:
+def _strict_proof(cfg: Config, tip, ref) -> str:
+    """landing_proof's answer when it covers every hunk of <tip> outside driver-owned paths; "" for `lines` and
+    `duplicate-add`. Those two count lines in a file without their place, and a conflict one branch causes lets
+    the count stand in for another branch's hunk, so they never speak for a second branch (#681 review)."""
+    proof = landing_proof(cfg, tip, ref)
+    return "" if proof.startswith(("lines (", "duplicate-add: ")) else proof
+
+
+def carried_proof(cfg: Config, tip, ref=None, others=()) -> str:
     """How <ref> carries <tip> TOGETHER WITH one or more of <others>; "" when that is not shown (#681).
 
     landing_proof judges a tip alone, so a line the tip added and another branch then rewrote reads as missing
     work: the base of a two-branch stack was left open and queued after both had landed in one squash commit.
 
     `stack (carried by <sha>: <proof>)`   <tip> is in the history of another tip that landing_proof finds in <ref>.
+                When that proof ignored driver-owned paths, <tip> must change a path no driver owns.
     `merged with <shas>: <proof>`         <tip> merges cleanly with other tips (a sibling stacked on an earlier
                 version of it, or two siblings stacked on it), and landing_proof finds that merge in <ref>.
                 Git's own merge decides whose line wins, so every line of <tip> that survives it must be in <ref>.
                 <tip> must change a path no custom merge driver owns: driver-owned differences are ignored, so
                 a tip with nothing else would have no evidence of its own.
 
-    <others> need not have been in the same landing: the proof is always of content <ref> holds. <siblings>, the
-    tips KNOWN to be in this landing, is what a duplicate-add proof of the carrying tip needs (#545)."""
+    Only a strict proof of the other tip or the merge counts (_strict_proof), so <others> need not have been in
+    the same landing: the proof is always of content <ref> holds."""
     ref = ref or cfg.ref
     contains = lambda a, b: git(cfg.repo, "merge-base", "--is-ancestor", a, b).returncode == 0
     others = [o for o in dict.fromkeys(others) if o and o != tip]
     above = [o for o in others if contains(tip, o)]
+    plain = _changes_a_plain_path(cfg, ref, tip)
     for o in above:
-        # A tip inside <o>'s own history added the same runs by definition: it is no evidence for <o>.
-        proof = landing_proof(cfg, o, ref, [s for s in siblings if s and not contains(s, o)])
-        if proof:
+        proof = _strict_proof(cfg, o, ref)
+        if proof and (plain or not proof.startswith("drivers (")):
             return f"stack (carried by {o[:10]}: {proof})"
     beside = [o for o in others if not contains(o, tip)]
-    if not beside or not _changes_a_plain_path(cfg, ref, tip):
+    if not beside or not plain:
         return ""
     # One at a time first, so a sibling that did not land cannot hide one that did; then all of them together.
     for group in [[o] for o in beside if o not in above] + ([beside] if len(beside) > 1 else []):
@@ -682,7 +691,7 @@ def carried_proof(cfg: Config, tip, ref=None, others=(), siblings=()) -> str:
             if merged:
                 whole = merged
                 used.append(o[:10])
-        proof = landing_proof(cfg, whole, ref) if used else ""
+        proof = _strict_proof(cfg, whole, ref) if used else ""
         if proof:
             return f"merged with {', '.join(used)}: {proof}"
     return ""
