@@ -7,6 +7,8 @@ source "$SCRIPT_DIR/worker-launch-lib.sh"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+# probe-codex-goals.sh caches under ${XDG_CACHE_HOME:-$HOME/.cache} (#666): keep it private.
+export XDG_CACHE_HOME="$TMP/cache"
 
 REPO="$TMP/repo"
 mkdir -p "$REPO/plugins/autocoder/scripts" "$REPO/scripts" "$TMP/bin"
@@ -95,9 +97,8 @@ assert_eq "$MANAGER_LAUNCH_CMD" "gemini --sandbox=false -y" "Gemini manager auto
 # features list` reports -- not by hiding probe-codex-goals.sh from the repo
 # tree. The probe now ships beside this lib and is found there, which is the
 # whole point: under an installed plugin there is no repo tree to hide it in.
-# Distinct fake versions keep the probe's /tmp/codex-goals-probe-<version>
-# cache from carrying a verdict between the two cases (or from the developer's
-# real codex).
+# Distinct fake versions keep the probe's per-version cache (under the private
+# XDG_CACHE_HOME set above) from carrying a verdict between the two cases.
 cat > "$TMP/bin/codex" <<'SH'
 #!/bin/sh
 case "$1" in
@@ -107,7 +108,6 @@ esac
 exit 0
 SH
 chmod +x "$TMP/bin/codex"
-rm -f /tmp/codex-goals-probe-codex-cli-0.0.0-test-nogoals
 
 PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$REPO"
 assert_eq "$WORKER_LAUNCH_MODE" "shell" "Codex without goal support uses shell fallback"
@@ -123,7 +123,6 @@ esac
 exit 0
 SH
 chmod +x "$TMP/bin/codex"
-rm -f /tmp/codex-goals-probe-codex-cli-0.0.0-test-goals
 PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$REPO" "" "$REPO"
 assert_eq "$WORKER_LAUNCH_MODE" "interactive" "Codex with goal support launches interactively"
 assert_eq "$WORKER_COMMAND_MODE" "agent-input" "Codex with goal support receives agent input"

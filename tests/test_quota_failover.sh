@@ -23,6 +23,7 @@ source "$LIB"
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
+export XDG_CACHE_HOME="$T/cache"   # probe-codex-goals.sh's verdict cache (#666)
 mkdir -p "$T/bin" "$T/home" "$T/panes"
 export HOME="$T/home"
 
@@ -458,7 +459,6 @@ esac
 exit 0
 SH
 chmod +x "$T/goalsbin/codex"
-rm -f /tmp/codex-goals-probe-codex-cli-0.0.0-quota-goals
 MATRIX=$(PATH="$T/goalsbin:/usr/bin:/bin" bash -c '
   source "$1"; source "$2"
   out() { printf "%s\n" "$1"; }
