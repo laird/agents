@@ -38,6 +38,18 @@ def record(**kw):
     return base
 
 
+def heartbeat(**kw):
+    base = {"agent": "codex", "mode": "headless", "state": "working", "turn_started_at": NOW - 12 * MIN,
+            "last_exit_code": None, "last_error_class": None}
+    base.update(kw)
+    return base
+
+
+def test_heartbeat_evidence_names_state_and_turn_age():
+    _, evidence = pl.classify(record(transcript=None, heartbeat=heartbeat(last_exit_code=1, last_error_class="other")), CFG, NOW)
+    assert "codex heartbeat (headless): working, turn 12 min old, last exit 1, last error other" in evidence
+
+
 # ── classify ──────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("rec, expected", [
@@ -55,6 +67,17 @@ def record(**kw):
     (record(transcript=transcript(max_identical_calls=2)), "LONG_BUT_HONEST"),
     (record(transcript=transcript(max_identical_calls=3, context_pct=85)), "CONTEXT_SATURATED"),
     (record(transcript=transcript(failure_streak=5, compactions=1)), "CONTEXT_SATURATED"),
+    # No transcript: a busy headless heartbeat is judged on artifacts, and is never flagged.
+    (record(transcript=None, heartbeat=heartbeat()), "LONG_BUT_HONEST"),
+    (record(transcript=None, heartbeat=heartbeat(state="testing")), "LONG_BUT_HONEST"),
+    (record(transcript=None, heartbeat=heartbeat(), last_commit_at=NOW - 5 * MIN), "PROGRESSING"),
+    (record(transcript=None, heartbeat=heartbeat(), precheck_same_stage_fails=5), "UNKNOWN"),
+    (record(transcript=None, heartbeat=heartbeat(state="auth_error"), last_commit_at=NOW - 5 * MIN), "UNKNOWN"),
+    (record(transcript=None, heartbeat=heartbeat(state="quota_exhausted")), "UNKNOWN"),
+    (record(transcript=None, heartbeat=heartbeat(state="idle")), "UNKNOWN"),
+    (record(transcript=None, heartbeat=heartbeat(mode="interactive"), last_commit_at=NOW - 5 * MIN), "UNKNOWN"),
+    # A transcript still decides when there is one.
+    (record(transcript=transcript(max_identical_calls=3), heartbeat=heartbeat()), "LOOPING"),
     # Saturation without repetition is not a verdict of its own.
     (record(transcript=transcript(context_pct=95)), "LONG_BUT_HONEST"),
     # Repetition with a fresh artifact is progress.

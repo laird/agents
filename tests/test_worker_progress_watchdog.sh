@@ -21,7 +21,10 @@ assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 — expected '$2
 assert_contains() { if printf '%s' "$3" | grep -qF -- "$2"; then pass "$1"; else fail "$1 — '$2' not in: $3"; fi; }
 
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+OWNER=""
+trap '[ -z "$OWNER" ] || kill "$OWNER" 2>/dev/null; rm -rf "$T"' EXIT
+export XDG_STATE_HOME="$T/xdg"
+unset AUTOCODER_OWNER_PID AUTOCODER_WORKER_ID HERDR_PANE_ID TMUX_PANE CMUX_WORKSPACE_ID
 export AUTOCODER_ISSUE_EVENTS="$T/issue-events.jsonl"
 export AUTOCODER_CLAUDE_PROJECTS_DIR="$T/projects"
 export PROGRESS_WATCHDOG_STATE_DIR="$T/state"
@@ -140,6 +143,40 @@ PK="$(run --packet --dry-run --issue 101)"
 assert_contains "the packet heads with the verdict" "#101 LOOPING" "$PK"
 assert_contains "the packet carries the transcript evidence" "Repeated identical calls:" "$PK"
 assert_contains "the packet carries the spend" "Cost since claim:" "$PK"
+
+# ── Heartbeats (#688) ────────────────────────────────────────────────────────────────────
+sleep 300 & OWNER=$!
+HB="$ROOT/plugins/autocoder/scripts/worker-heartbeat.sh"
+hb() { local n="$1"; shift; (cd "$T/wt-$n" && AUTOCODER_OWNER_PID="$OWNER" bash "$HB" set "$@"); }
+assert_eq "no heartbeat: the row says null" "null" "$(field "$(run --json --dry-run --issue 303)" 303 .heartbeat)"
+TURN="$(date -u -d "2026-12-14T11:48:00Z" +%s)"
+hb 303 working agent=codex issue=303 turn_started_at="$TURN" last_exit_code=1 last_error_class=other
+OUT="$(run --json --dry-run --issue 303)"
+assert_eq "headless codex: the row carries its state and turn age" \
+  '{"agent":"codex","mode":"headless","state":"working","turn_started_at":"2026-12-14T11:48:00Z","turn_age_s":720,"last_exit_code":1,"last_error_class":"other"}' \
+  "$(jq -c '.[0].heartbeat' <<<"$OUT")"
+assert_eq "headless codex is judged without a transcript" "LONG_BUT_HONEST status" "$(field "$OUT" 303 '"\(.verdict) \(.action)"')"
+assert_contains "the evidence names the state and turn age" "working, turn 12 min old" "$(field "$OUT" 303 '.evidence | join("; ")')"
+PK="$(run --packet --dry-run --issue 303)"
+assert_contains "the packet carries the heartbeat" "Heartbeat: codex heartbeat (headless): working, turn 12 min old, last exit 1, last error other, turn started 2026-12-14T11:48:00Z" "$PK"
+hb 303 working turn_started_at="${TURN}000"
+assert_eq "a turn start in milliseconds does not end the tick" "working null" "$(field "$(run --json --dry-run)" 303 '"\(.heartbeat.state) \(.heartbeat.turn_started_at)"')"
+hb 303 working issue=999
+assert_eq "a heartbeat for another issue is not this row's" "UNKNOWN null" "$(field "$(run --json --dry-run)" 303 '"\(.verdict) \(.heartbeat)"')"
+# An interactive session outlives its turn: shown, not trusted.
+hb_file="$(ls "$T"/xdg/autocoder/workers/*/wt-303-*.json)"
+jq -c --argjson p "$OWNER" '.mode = "interactive" | .pid = $p | .pid_start_time = null | .issue = 303' "$hb_file" > "$T/hb" && cat "$T/hb" > "$hb_file"
+OUT="$(run --json --dry-run --issue 303)"
+assert_eq "an interactive heartbeat is shown but does not judge" "UNKNOWN working" "$(field "$OUT" 303 '"\(.verdict) \(.heartbeat.state)"')"
+# 101's looping Claude transcript predates the codex loop that now owns the worktree.
+hb 101 working agent=codex issue=101
+OUT="$(run --json --dry-run --issue 101)"
+assert_eq "an earlier Claude session does not judge a codex worker" "LONG_BUT_HONEST null" "$(field "$OUT" 101 '"\(.verdict) \(.transcript)"')"
+assert_eq "its tokens still count as the issue's spend" "true" "$(field "$OUT" 101 '.cost > 0')"
+hb 101 working agent=claude
+assert_eq "a headless claude is still judged by its transcript" "LOOPING" "$(field "$(run --json --dry-run --issue 101)" 101 .verdict)"
+kill "$OWNER"; wait "$OWNER" 2>/dev/null; OWNER=""
+assert_eq "a dead worker's heartbeat is no heartbeat" "UNKNOWN null" "$(field "$(run --json --dry-run --issue 303)" 303 '"\(.verdict) \(.heartbeat)"')"
 
 # ── Usage ────────────────────────────────────────────────────────────────────────────────
 bash "$SCRIPT" --bogus >/dev/null 2>&1; assert_eq "an unknown argument exits 2" "2" "$?"

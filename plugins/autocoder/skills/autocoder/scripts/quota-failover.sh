@@ -7,6 +7,13 @@
 # scheduler (crontab, a systemd user timer, or a launchd agent) so the switch
 # still happens when the sentinel is not scheduled.
 #
+# A worker's live `headless` heartbeat (worker-heartbeat-lib.sh, #688) is read
+# first and settles it without a pane capture: state quota_exhausted is a limit
+# (its last_error_text gives the reset time), any other state is not, whatever
+# old banner the pane still shows. An `interactive` heartbeat decides nothing:
+# its session outlives a turn that died, so those panes, panes without a
+# heartbeat and the manager are read as text.
+#
 # It reads pane text (herdr pane read, tmux capture-pane, cmux read-screen).
 # herdr's agent_status=blocked only catches the Claude dialog, not the
 # "Usage limit reached" banner, so the text is the signal. GitHub API and
@@ -74,6 +81,8 @@ AGENTS_REPO_ROOT="${AGENTS_REPO_ROOT:-$(cd "$SCRIPT_DIR/../../.." 2>/dev/null &&
 source "$SCRIPT_DIR/repo-id-fns.sh"
 # shellcheck source=quota-failover-lib.sh
 source "$SCRIPT_DIR/quota-failover-lib.sh"
+# shellcheck source=worker-heartbeat-lib.sh
+source "$SCRIPT_DIR/worker-heartbeat-lib.sh"
 # shellcheck source=mux-send-lib.sh
 source "$SCRIPT_DIR/mux-send-lib.sh"
 # shellcheck source=worker-launch-lib.sh
@@ -276,6 +285,19 @@ PY
 
 capture_pane() {
   capture_target "$1" "$2" 2>/dev/null || true
+}
+
+# headless_heartbeat <worktree>: "<pid>TAB<agent>TAB<state>TAB<last error text>" of its
+# live headless heartbeat; nothing for an interactive, stale or missing one.
+headless_heartbeat() {
+  local hb
+  hb=$(heartbeat_read "$1" 2>/dev/null) || return 0
+  printf '%s' "$hb" | python3 -I -c '
+import json, sys
+hb = json.load(sys.stdin)
+if hb.get("mode") == "headless":
+    print("%s\t%s\t%s\t%s" % (hb["pid"], hb.get("agent") or "unknown", hb["state"], hb.get("last_error_text") or ""))
+' 2>/dev/null
 }
 
 note_exhaustion() {
@@ -508,6 +530,7 @@ tick() {
   done < <(quota_exhausted_on_host)
   load_herdr_map
   local row role mux target place base state manifest session name kind key status text best issue sig cur
+  local hb_pid hb_agent hb_state hb_text exhausted source
   while IFS=$'\t' read -r role mux target place base state manifest session name; do
     [ -n "${role:-}" ] || continue
     if [ "$role" = "worker" ] && [ "$state" = "paused" ]; then
@@ -526,11 +549,27 @@ tick() {
     fi
     [ -n "$kind" ] || kind=$(quota_state_get current "$key")
     [ -n "$kind" ] || kind="$base"
+    hb_pid=""; hb_agent=""; hb_state=""; hb_text=""
+    [ "$role" = "worker" ] \
+      && IFS=$'\t' read -r hb_pid hb_agent hb_state hb_text < <(headless_heartbeat "$place")
+    if [ -n "$hb_pid" ] && quota_known_agent "$hb_agent"; then kind="$hb_agent"; fi
     quota_known_agent "$kind" || continue
-    text=$(capture_pane "$mux" "$target")
-    [ -n "$text" ] || continue
     LAST_RESET=""
-    if printf '%s\n' "$text" | quota_pane_exhausted "$kind"; then
+    exhausted=false
+    if [ -n "$hb_pid" ]; then
+      # The loop, not its pane, is what hit the limit: a pane id can change under it.
+      source="pid $hb_pid"
+      text="$hb_text"
+      [ "$hb_state" = quota_exhausted ] && exhausted=true
+      # Failback restarts the worker, so never while its loop says it is busy.
+      [ "$hb_state" = idle ] || status=""
+    else
+      source="$target"
+      text=$(capture_pane "$mux" "$target")
+      [ -n "$text" ] || continue
+      printf '%s\n' "$text" | quota_pane_exhausted "$kind" && exhausted=true
+    fi
+    if [ "$exhausted" = true ]; then
       # A dialog left on screen after its reset is not a new limit (#590).
       if printf '%s\n' "$text" | quota_banner_stale "$kind"; then
         [ "$QUIET" = true ] || quota_log "STALE $role $key — the $kind banner's reset time has passed; not a new limit"
@@ -545,10 +584,10 @@ tick() {
       # the old pane outlived the switch. Switching again would only repeat it.
       # Keyed on the banner's reset text, which is the same every tick (the
       # until epoch is not: unparsed banners get now+6h each time).
-      sig="$target|$kind|${LAST_RESET:-unparsed}"
+      sig="$source|$kind|${LAST_RESET:-unparsed}"
       cur=$(quota_state_get current "$key")
       if [ -n "$cur" ] && [ "$cur" != "$kind" ] && [ "$(quota_state_get mark "banner-$key")" = "$sig" ]; then
-        quota_log "SKIP $role $key — already switched to $cur for this $kind banner (pane $target still shows it)"
+        quota_log "SKIP $role $key — already switched to $cur for this $kind banner ($source still shows it)"
         continue
       fi
       quota_breaker_check "$role" "$key" && continue

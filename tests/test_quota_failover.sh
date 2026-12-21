@@ -22,7 +22,10 @@ assert_not_contains() {
 source "$LIB"
 
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+LOOPS=""
+trap 'for p in $LOOPS; do kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
+export XDG_STATE_HOME="$T/xdg"     # worker heartbeats (#688)
+unset AUTOCODER_OWNER_PID AUTOCODER_WORKER_ID HERDR_PANE_ID TMUX_PANE CMUX_WORKSPACE_ID
 export XDG_CACHE_HOME="$T/cache"   # probe-codex-goals.sh's verdict cache (#666)
 mkdir -p "$T/bin" "$T/home" "$T/panes"
 export HOME="$T/home"
@@ -828,6 +831,86 @@ rm -f "$T/watch-state.json"
 OUT=$(ISSUE_SOURCE=file QUOTA_FAILOVER_COMMENT=1 run_watch --once --repo "$REPO")
 assert_contains "no comment on a closed issue" "SKIP comment issue=419 — closed or holds no working claim" "$OUT"
 rm -f "$REPO/.autocoder.json"
+
+# ── #688: a worker's heartbeat is read before its pane ───────────────────────
+loop() { sleep 300 & LOOP=$!; LOOPS="$LOOPS $LOOP"; }   # a headless worker loop's process
+hb() { (cd "$WT" && AUTOCODER_OWNER_PID="$LOOP" bash "$SCRIPTS/worker-heartbeat.sh" set "$@"); }
+until_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["exhausted"][sys.argv[2]]["until"])' "$T/watch-state.json" "$1"; }
+export CODEX_AUTH_RC=0
+write_manifest herdr running
+agents_json grok w1:p1 idle > "$T/agents.json"
+printf 'loop: waiting to retry\n' > "$T/panes/w1_p1"
+
+# quota_exhausted, with nothing on screen: one switch, off the agent the loop runs.
+rm -f "$T/watch-state.json"; loop
+hb quota_exhausted agent=codex issue=419 last_error_class=quota_exhausted \
+  last_error_text="You've hit your usage limit · resets Nov 27, 12am (America/New_York)"
+OUT=$(run_watch --once --repo "$REPO")
+assert_contains "a headless quota_exhausted switches the worker" "SWITCH worker worktree=$WT from=codex to=claude" "$OUT"
+assert_not_contains "no pane is captured" "pane read" "$(cat "$T/herdr-argv")"
+[ "$(until_of codex)" = "$EXP_EPOCH" ] && ok "the reset time comes from last_error_text" || bad "reset from last_error_text — $(until_of codex)"
+OUT=$(QUOTA_NOW_EPOCH=$((NOW_EPOCH + 60)) run_watch --once --repo "$REPO")
+assert_contains "the switch cooldown holds" "SKIP worker $WT — switched within the last" "$OUT"
+# The old loop outlived the switch, and the manifest names the worker's new pane.
+sed -i.bak 's/w1:p1/w2:p1/' "$REPO/.autocoder/swarm/claude-repo.json"
+OUT=$(QUOTA_NOW_EPOCH=$((NOW_EPOCH + 600)) run_watch --once --repo "$REPO")
+assert_contains "the same loop's limit does not switch twice" "already switched to claude" "$OUT"
+[ ! -s "$T/restart-argv" ] && ok "one restart for one headless limit" || bad "restarted again — $(cat "$T/restart-argv")"
+rm -f "$T/watch-state.json"
+OUT=$(QUOTA_NOW_EPOCH=$((EXP_EPOCH + 780)) run_watch --once --repo "$REPO")
+assert_contains "a headless limit past its reset is stale" "STALE worker $WT" "$OUT"
+for ago in 1800 1200 600; do
+  QUOTA_STATE_FILE="$T/watch-state.json" quota_state_set switch_log "$WT" $((NOW_EPOCH - ago))
+done
+OUT=$(run_watch --once --repo "$REPO")
+assert_contains "the breaker holds for a headless limit" "BREAKER worker $WT" "$OUT"
+
+# No parsable reset, or no error text at all: the unknown-reset cooldown.
+for text in "usage limit reached" ""; do
+  rm -f "$T/watch-state.json"
+  hb quota_exhausted last_error_text="$text"
+  OUT=$(run_watch --once --repo "$REPO")
+  assert_contains "headless limit without a reset ('$text') switches" "SWITCH worker worktree=$WT from=codex" "$OUT"
+  [ "$(until_of codex)" = "$((NOW_EPOCH + 21600))" ] && ok "and gets the unknown-reset cooldown ('$text')" || bad "unknown cooldown — $(until_of codex)"
+done
+
+# An old banner on a headless worker's pane is not a limit; on an interactive one it is.
+write_manifest herdr running
+agents_json claude w1:p1 idle > "$T/agents.json"
+printf '%s\n' "$CLAUDE_WEEKLY" > "$T/panes/w1_p1"
+for state in working idle auth_error; do
+  rm -f "$T/watch-state.json"
+  hb "$state" agent=claude last_error_text= last_error_class=
+  OUT=$(run_watch --once --repo "$REPO")
+  assert_not_contains "headless $state: an old banner switches nothing" "SWITCH" "$OUT"
+  assert_not_contains "headless $state: an old banner records nothing" "RECORD" "$OUT"
+done
+hb working
+HB_FILE=$(cd "$WT" && source "$SCRIPTS/worker-heartbeat-lib.sh" && heartbeat_path)
+sed -i.bak 's/"mode":"headless"/"mode":"interactive"/' "$HB_FILE"
+OUT=$(run_watch --once --repo "$REPO")
+assert_contains "interactive working: the banner still switches" "SWITCH worker worktree=$WT from=claude" "$OUT"
+
+# Failback restarts the worker: not while its loop is busy, whatever herdr says.
+agents_json grok w1:p1 idle > "$T/agents.json"
+printf 'ctx 10%%\n' > "$T/panes/w1_p1"
+for state in working idle; do
+  printf '{"exhausted":{"claude":{"until":1,"reset_text":"past","seen":"x"}}}\n' > "$T/watch-state.json"
+  hb "$state" agent=grok
+  OUT=$(run_watch --dry-run --repo "$REPO")
+  if [ "$state" = idle ]; then assert_contains "an idle headless worker fails back" "FAILBACK worker" "$OUT"
+  else assert_not_contains "a busy headless worker does not fail back" "FAILBACK worker" "$OUT"; fi
+done
+
+# The loop is gone: its heartbeat is stale and the pane decides again.
+hb working agent=claude
+kill "$LOOP"; wait "$LOOP" 2>/dev/null
+rm -f "$T/watch-state.json"
+agents_json claude w1:p1 idle > "$T/agents.json"
+printf '%s\n' "$CLAUDE_WEEKLY" > "$T/panes/w1_p1"
+OUT=$(run_watch --once --repo "$REPO")
+assert_contains "a dead loop's heartbeat is ignored" "SWITCH worker worktree=$WT from=claude" "$OUT"
+export CODEX_AUTH_RC=1
 
 # restart-worker on herdr closes the manifest's pane even when its workspace is
 # not labelled wtN-<project>, records the new pane, and opens no second agent

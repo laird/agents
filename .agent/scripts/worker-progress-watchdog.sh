@@ -18,8 +18,12 @@
 #   3. Transcript: the worker session's Claude Code transcript on this host: the session the worktree's
 #      claim record names (<git dir>/autocoder-worker-state), else a swarm manifest worker's `sessionId`,
 #      else the newest session in the project directory for the worktree's path. progress_transcript.py
-#      (#603) reads its last window. None found: the verdict is UNKNOWN, with the reason. A pane capture
-#      is never read.
+#      (#603) reads its last window. None found: the verdict is UNKNOWN, with the reason, unless the
+#      heartbeat below answers. A pane capture is never read.
+#      Heartbeat (worker-heartbeat-lib.sh, #688): the worktree's live heartbeat, when it has one, is in the
+#      row and the packet. A `headless` one is trusted: a worker without a transcript (codex, gemini, ...)
+#      is judged on it and on its artifacts, and a Claude transcript left by an earlier session is not read
+#      as another agent's (its tokens still count as the issue's spend). An `interactive` one is only shown.
 #   4. Pre-check logs (`workers.verdictLogs`, as the verdict watchdog reads them): runs that FAILed on
 #      the same stage, one run per log (its last verdict line), in logs naming the issue written inside the window.
 #   5. Spend, in tokens: the transcript's tokens since the claim (capped at a week), against the median
@@ -67,6 +71,8 @@ SCRIPT_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
 source "$SCRIPT_DIR/mux-send-lib.sh"
 # shellcheck source=worker-pane-lib.sh
 source "$SCRIPT_DIR/worker-pane-lib.sh"
+# shellcheck source=worker-heartbeat-lib.sh
+source "$SCRIPT_DIR/worker-heartbeat-lib.sh"
 
 usage() { sed -n '2,/^set -u$/p' "$SOURCE_PATH" | sed '$d' | sed 's/^# \{0,1\}//'; }
 die() { echo "worker-progress-watchdog: $*" >&2; exit 2; }
@@ -150,7 +156,7 @@ STATE_KEY="$(printf '%s' "$REPO_ID" | tr -c 'A-Za-z0-9_-' '_')"
 # ── Gather: one JSON line per claimed issue ──────────────────────────────────
 # Everything that needs the tracker, git or the pane library is read here; the judging is in Python.
 gather() { # prints JSON lines on stdout; exit 2 when the tracker cannot list
-  local listing n prio wt pane gd state_line head_ts dirty issue_json
+  local listing n prio wt pane gd state_line head_ts dirty issue_json heartbeat
   listing="$(issue_list_open_labelled working)" || { echo "worker-progress-watchdog: the tracker could not list the issues labelled working" >&2; return 2; }
   while IFS=$'\t' read -r n prio; do
     [ -n "$n" ] || continue
@@ -158,25 +164,32 @@ gather() { # prints JSON lines on stdout; exit 2 when the tracker cannot list
       case " ${ONLY[*]} " in *" $n "*) ;; *) continue ;; esac
     fi
     wt="$(worktree_of_issue "$n" || true)"
-    pane=""; gd=""; state_line=""; head_ts=""; dirty=""
+    pane=""; gd=""; state_line=""; head_ts=""; dirty=""; heartbeat=""
     if [ -n "$wt" ]; then
       pane="$(pane_of_worktree "$wt" || true)"
       gd="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null || true)"
       [ -n "$gd" ] && [ -f "$gd/autocoder-worker-state" ] && state_line="$(head -1 "$gd/autocoder-worker-state" 2>/dev/null || true)"
       head_ts="$(git -C "$wt" log -1 --format=%ct 2>/dev/null || true)"
+      heartbeat="$(heartbeat_read "$wt" 2>/dev/null || true)"
       dirty="$(git -C "$wt" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
     fi
     issue_json="$(issue_get "$n" 2>/dev/null || echo '{}')"
-    ISSUE_JSON="$issue_json" python3 -I -c '
+    ISSUE_JSON="$issue_json" HEARTBEAT="$heartbeat" python3 -I -c '
 import json, os, sys
 n, prio, wt, pane, state_line, head_ts, dirty = sys.argv[1:]
 try:
     issue = json.loads(os.environ.get("ISSUE_JSON") or "{}")
 except ValueError:
     issue = {}
+try:
+    heartbeat = json.loads(os.environ.get("HEARTBEAT") or "null")
+except ValueError:
+    heartbeat = None
+if heartbeat and heartbeat.get("issue") not in (None, int(n)):
+    heartbeat = None   # the worker is on another issue: it says nothing about this one
 print(json.dumps({"issue": int(n), "priority": prio or None, "worktree": wt or None, "pane": pane or None,
                   "worker_state": state_line or None, "head_ts": int(head_ts) if head_ts.isdigit() else None,
-                  "dirty": int(dirty) if dirty.isdigit() else None, "tracker": issue}))
+                  "dirty": int(dirty) if dirty.isdigit() else None, "heartbeat": heartbeat, "tracker": issue}))
 ' "$n" "$prio" "$wt" "$pane" "$state_line" "$head_ts" "$dirty"
   done < <(printf '%s' "$listing" | jq -r '.[] | [(.number|tostring), ([.labels[]?.name? // empty | select(test("^P[0-3]$"))] | first // "")] | @tsv')
 }
@@ -403,18 +416,23 @@ for line in open(gathered):
                                        if not BOOKKEEPING_RE.search(body.strip())), None),
               "last_commit_at": g.get("head_ts"),
               "ready": any(READY_RE.search(body) for _, body in comments),
-              "dirty": g.get("dirty")}
+              "dirty": g.get("dirty"), "heartbeat": g.get("heartbeat")}
+    hb = record["heartbeat"] or {}
+    other_agent = hb.get("mode") == "headless" and hb.get("agent") not in (None, "unknown", "claude")
     path, how = transcript_of(g)
     result = None
     if path:
         result = pt.analyze(path, window_min=window_min, now=now_dt)
         if result.get("unreadable"):
-            how = f"{path}: {result.get('reason', 'unreadable')}"
-    record["transcript"] = result if result and not result.get("unreadable") else None
+            how, result = f"{path}: {result.get('reason', 'unreadable')}", None
+    readable = result is not None
+    if other_agent:
+        how, result = f"a headless {hb['agent']} worker writes no Claude transcript", None
+    record["transcript"] = result
     fails, stage = precheck_fails(n)
     record["precheck_same_stage_fails"] = fails
     cost = None
-    if record["transcript"] is not None:
+    if readable:
         since = (now - claimed) / 60.0 if claimed is not None and claimed <= now else pt.MAX_WINDOW_MIN
         spend = pt.analyze(path, window_min=max(1, min(int(since) + 1, pt.MAX_WINDOW_MIN)), now=now_dt)
         cost = (spend.get("tokens") or {}).get("total")
@@ -452,7 +470,10 @@ for r, lr in zip(records, ladder_rows):
         st["flagged_in"] = st["rung"]
     else:
         st.pop("flagged_in", None)
-    t = x["result"] if x["result"] and not x["result"].get("unreadable") else None
+    t, hb = x["result"], r["heartbeat"]
+    turn_at = pl.to_epoch(hb.get("turn_started_at")) if hb else None
+    if turn_at is not None and turn_at > 1e11:   # milliseconds by mistake: iso() would end the whole tick
+        turn_at = None
     rows.append({
         "issue": n, "priority": r["priority"], "verdict": lr["verdict"], "evidence": evidence,
         "action": lr["action"], "rung": lr["rung"], "acted_at": st.get("acted_at"), "tick": now,
@@ -460,6 +481,11 @@ for r, lr in zip(records, ladder_rows):
         "claimed_at": iso(r["claimed_at"]), "last_comment_at": iso(r["last_comment_at"]),
         "last_commit_at": iso(r["last_commit_at"]), "ready": r["ready"], "dirty": r["dirty"],
         "transcript": t["transcript"] if t else None, "transcript_note": x["how"],
+        "heartbeat": {
+            "agent": hb.get("agent"), "mode": hb.get("mode"), "state": hb["state"],
+            "turn_started_at": iso(turn_at), "turn_age_s": int(max(0, now - turn_at)) if turn_at is not None else None,
+            "last_exit_code": hb.get("last_exit_code"), "last_error_class": hb.get("last_error_class"),
+        } if hb else None,
         "precheck_same_stage_fails": r["precheck_same_stage_fails"], "precheck_stage": x["stage"],
         "cost": r["cost"], "median_cost": median, "spend_note": median_note,
     })
@@ -485,7 +511,10 @@ if env.get("PW_OUT") == "packet":
                 f"dirty files {row['dirty'] if row['dirty'] is not None else 'unknown'}",
                 f"Pre-check: {row['precheck_same_stage_fails']} same-stage FAIL(s)"
                 + (f" on '{row['precheck_stage']}'" if row["precheck_stage"] else "") + f" in the last {window_min} min",
-                f"Cost since claim: {row['cost'] if row['cost'] is not None else 'unknown'} tokens; {median_note}"]
+                f"Cost since claim: {row['cost'] if row['cost'] is not None else 'unknown'} tokens; {median_note}",
+                "Heartbeat: " + (pl.heartbeat_note(x["g"]["heartbeat"], now)
+                                 + f", turn started {row['heartbeat']['turn_started_at'] or 'unknown'}"
+                                 if x["g"].get("heartbeat") else "none")]
         body = pt.render_packet(x["result"]) if x["result"] else f"Transcript: none ({x['how']})"
         packets[row["issue"]] = "\n".join(head) + "\n" + body
 json.dump({"rows": rows, "events": [] if DRY else events, "packets": packets}, sys.stdout)

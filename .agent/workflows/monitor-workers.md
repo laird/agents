@@ -423,7 +423,7 @@ jq -r '.[] | select(.action | IN("nudge","refresh","restaff","escalate")) | .iss
 | Verdict | Means | Action |
 |---|---|---|
 | `OVERBUDGET` | spend past the hard ceiling (`hard_x` × the median cost of a landed issue); needs no transcript | `escalate`, at any rung |
-| `UNKNOWN` | no readable transcript for the worker | `status` only: a line in the summary, never an action |
+| `UNKNOWN` | no readable transcript for the worker, and no live headless heartbeat saying it is busy (one that does makes the row `PROGRESSING` or `LONG_BUT_HONEST`) | `status` only: a line in the summary, never an action |
 | `CONTEXT_SATURATED` | no artifact in the window, a repetition pattern, and context at or over `context_pct` or a compaction in the window | `refresh` |
 | `LOOPING` | no artifact (commit, comment, READY) in the window and a repetition pattern | `nudge` |
 | `OVERSPENDING` | spend past the soft ceiling (`soft_x`, or `soft_x_p0p1` for P0/P1) | `nudge` |

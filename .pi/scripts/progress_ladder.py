@@ -19,13 +19,18 @@ RECORD (input; every field optional except `issue`):
   transcript                 progress_transcript.py's result (#603) or null; this module reads:
                                unreadable (bool), max_identical_calls, max_file_rereads,
                                failure_streak, context_pct (0-100), compactions
+  heartbeat                  the worker's live heartbeat (worker-heartbeat-lib.sh) or null; this module
+                               reads mode, agent, state, turn_started_at, last_error_class
   precheck_same_stage_fails  FAILs on the same pre-check stage inside the window
   cost                       what the issue has spent so far (any unit, same as median_cost)
   median_cost                the fleet's rolling median cost per landed issue (null: ceilings off)
 
 VERDICTS, highest rank first:
   OVERBUDGET         cost past the hard ceiling (hard_x * median); needs no transcript
-  UNKNOWN            no readable transcript: a status line, never an action
+  UNKNOWN            no readable transcript: a status line, never an action. The exception is a worker
+                     whose live `headless` heartbeat says it is claiming, working, testing or compacting:
+                     it is PROGRESSING or LONG_BUT_HONEST by its artifacts. It is never flagged, because
+                     repetition cannot be seen without a transcript and a nudge would type at a loop.
   CONTEXT_SATURATED  no artifact in the window, a repetition pattern, and context occupancy at or over
                      context_pct or a compaction in the window (outranks LOOPING)
   LOOPING            no artifact in the window and a repetition pattern
@@ -83,6 +88,7 @@ DEFAULTS = {
 VERDICTS = ("PROGRESSING", "LONG_BUT_HONEST", "LOOPING", "CONTEXT_SATURATED",
             "OVERSPENDING", "OVERBUDGET", "UNKNOWN")
 FLAGGED = ("LOOPING", "CONTEXT_SATURATED", "OVERSPENDING")
+BUSY_STATES = ("claiming", "working", "testing", "compact_requested")   # heartbeat states of a worker at work
 RUNGS = ("none", "nudged", "refreshed", "restaffed", "escalated")
 
 
@@ -152,6 +158,36 @@ def _is_high_priority(priority):
     return str(priority or "").upper() in ("P0", "P1")
 
 
+def heartbeat_note(hb, now_s):
+    """One line saying what a live heartbeat reports, e.g. 'codex heartbeat (headless): working, turn 12 min old'."""
+    parts = [f"{hb.get('agent') or 'unknown'} heartbeat ({hb.get('mode')}): {hb.get('state')}"]
+    started = to_epoch(hb.get("turn_started_at"))
+    if started is not None and now_s is not None:
+        parts.append(f"turn {int(max(0, now_s - started) // 60)} min old")
+    if hb.get("last_exit_code") is not None:
+        parts.append(f"last exit {hb['last_exit_code']}")
+    if hb.get("last_error_class"):
+        parts.append(f"last error {hb['last_error_class']}")
+    return ", ".join(parts)
+
+
+def _classify_heartbeat(record, artifacts, cfg, now_s):
+    """The verdict for a worker with no readable transcript, from its live heartbeat when it has one."""
+    hb = record.get("heartbeat")
+    if not isinstance(hb, dict):
+        return "UNKNOWN", ["no readable transcript"]
+    note = heartbeat_note(hb, now_s)
+    if hb.get("mode") != "headless" or hb.get("state") not in BUSY_STATES:
+        # An interactive session outlives a turn that died, so its `working` proves nothing.
+        return "UNKNOWN", ["no readable transcript", note]
+    if artifacts:
+        return "PROGRESSING", artifacts + [note]
+    fails = _num(record.get("precheck_same_stage_fails"))
+    if fails >= cfg["precheck_fails"]:
+        return "UNKNOWN", ["no readable transcript", f"{fails} pre-check FAILs on the same stage", note]
+    return "LONG_BUT_HONEST", ["no commit, comment or READY in the window; no transcript to check for repetition", note]
+
+
 def classify(record, config, now):
     """(verdict, evidence) for one record. `evidence` is a list of short strings naming what decided it."""
     cfg = merge_config(config)
@@ -167,11 +203,6 @@ def classify(record, config, now):
         if ratio >= cfg["hard_x"]:
             return "OVERBUDGET", [f"cost {cost:g} is {ratio:.1f}x the median {median:g} (hard ceiling {cfg['hard_x']:g}x)"]
 
-    if not isinstance(transcript, dict) or transcript.get("unreadable"):
-        return "UNKNOWN", ["no readable transcript"]
-
-    evidence = []
-
     artifacts = []
     if record.get("ready"):
         artifacts.append("READY posted")
@@ -179,6 +210,9 @@ def classify(record, config, now):
         at = to_epoch(record.get(key))
         if at is not None and now_s is not None and now_s - at <= window_s:
             artifacts.append(f"{label} {int((now_s - at) // 60)} min ago")
+
+    if not isinstance(transcript, dict) or transcript.get("unreadable"):
+        return _classify_heartbeat(record, artifacts, cfg, now_s)
 
     repetition = []
     if _num(transcript.get("max_identical_calls")) >= cfg["repeat"]:
