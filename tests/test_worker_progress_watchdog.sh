@@ -58,12 +58,14 @@ commit_at "$T/wt-202" "2026-12-14T11:45:00Z"   # 202 committed inside the window
 # A progress_ladder.py in the repository must not be loaded in place of the script's own (#678).
 printf 'open(%s, "w").close()\nraise ImportError("the repository copy")\n' "'$T/decoy-loaded'" > "$REPO/progress_ladder.py"
 
+epoch() { jq -nr --arg t "$1" '$t | fromdateiso8601'; }   # not date -d: BSD date (macOS) has none
+
 # Transcripts: 101 through its worktree's claim record (a session id found in any project directory);
 # the rest in the project directory named after the worktree path. 303 has none.
 proj() { printf '%s/%s' "$T/projects" "$(printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g')"; }
 mkdir -p "$T/projects/elsewhere"
 cp "$FIX/looping.jsonl" "$T/projects/elsewhere/sess-101.jsonl"
-printf '101 %s sess-101\n' "$(( $(date -u -d 2026-12-14T10:00:00Z +%s) * 1000 ))" \
+printf '101 %s sess-101\n' "$(( $(epoch 2026-12-14T10:00:00Z) * 1000 ))" \
   > "$(git -C "$T/wt-101" rev-parse --absolute-git-dir)/autocoder-worker-state"
 for pair in 202:honest 404:saturated 505:honest; do
   n="${pair%%:*}"; d="$(proj "$(cd "$T/wt-$n" && pwd -P)")"
@@ -149,7 +151,7 @@ sleep 300 & OWNER=$!
 HB="$ROOT/plugins/autocoder/scripts/worker-heartbeat.sh"
 hb() { local n="$1"; shift; (cd "$T/wt-$n" && AUTOCODER_OWNER_PID="$OWNER" bash "$HB" set "$@"); }
 assert_eq "no heartbeat: the row says null" "null" "$(field "$(run --json --dry-run --issue 303)" 303 .heartbeat)"
-TURN="$(date -u -d "2026-12-14T11:48:00Z" +%s)"
+TURN="$(epoch 2026-12-14T11:48:00Z)"
 hb 303 working agent=codex issue=303 turn_started_at="$TURN" last_exit_code=1 last_error_class=other
 OUT="$(run --json --dry-run --issue 303)"
 assert_eq "headless codex: the row carries its state and turn age" \

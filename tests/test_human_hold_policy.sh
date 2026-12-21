@@ -35,7 +35,9 @@ export AUTOCODER_BOT_LOGIN="swarm-self"
 export AUTOCODER_RESUME_OWN_CLAIM=0
 WORK_JSON="$TMP/work.json"
 
-ago() { date -u -d "$1 days ago" +%Y-%m-%dT%H:%M:%SZ; }
+# jq, not date: BSD date (macOS) has no -d.
+ago() { jq -nr --argjson d "$1" '(now | floor) - $d * 86400 | todateiso8601'; }
+epoch() { jq -nr --arg t "$1" '$t | fromdateiso8601'; }
 
 config() {  # config <onHumanHold value>
   printf '{"issueSource": "file", "issueDir": "%s", "assignment": {"humanHolds": ["assignee"], "botLogins": ["my-swarm-bot"], "handoffLabel": "swarm-take", "onHumanHold": "%s"}}\n' \
@@ -185,10 +187,10 @@ J=$(jq -n --arg o "$OLD" --arg n "$NEW" '{comments: [
   {author: {login: "swarm-self"}, createdAt: $n, body: "bot"},
   {author: {login: "dave"}, createdAt: $n, body: "anyone?"}]}')
 assert_eq "lib: the holder's comment counts, a bot's and another person's do not" \
-  "$(date -u -d "$OLD" +%s)" "$(lt alice "$J")"
-assert_eq "lib: with no recorded holder, any person's touch counts" "$(date -u -d "$NEW" +%s)" "$(lt - "$J")"
+  "$(epoch "$OLD")" "$(lt alice "$J")"
+assert_eq "lib: with no recorded holder, any person's touch counts" "$(epoch "$NEW")" "$(lt - "$J")"
 J=$(jq -n --arg n "$NEW" '{events: [{event: "assigned", actor: {login: "manager"}, assignee: {login: "alice"}, createdAt: $n}]}')
-assert_eq "lib: an assignment to the holder counts" "$(date -u -d "$NEW" +%s)" "$(lt alice "$J")"
+assert_eq "lib: an assignment to the holder counts" "$(epoch "$NEW")" "$(lt alice "$J")"
 assert_eq "lib: nothing dated → none" none "$(lt alice '{"comments": []}')"
 
 echo ""
