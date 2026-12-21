@@ -322,12 +322,9 @@ If a dispatch does land on a busy worker, send a short correction to that pane
 immediately ("disregard my previous message, continue what you were doing")
 rather than leaving it to reconcile two conflicting instructions.
 
-**cmux equivalent** (no two-sample helper yet — capture twice by hand):
-```bash
-cmux read-screen --workspace <ref> --lines 40 > /tmp/s1; sleep 4
-cmux read-screen --workspace <ref> --lines 40 > /tmp/s2
-diff -q /tmp/s1 /tmp/s2 >/dev/null && echo IDLE || echo BUSY
-```
+**cmux** — `worker-idle --all` works here too (force with `--mux cmux`; needs `jq`). A
+"pane" is a workspace: pass `--pane workspace:<n>` or the workspace's UUID. The workspace
+you run it from is excluded.
 
 **herdr** — `worker-idle --all` works here too (auto-detects herdr; force with
 `--mux herdr`). It uses herdr's native `agent_status` as a BUSY fast path and keeps the

@@ -30,7 +30,7 @@
 #   worker-idle.sh --all --json
 #
 # Options:
-#   --mux tmux|herdr     multiplexer (default: auto-detect; tmux wins when both host panes)
+#   --mux tmux|cmux|herdr  multiplexer (default: mux_detect in mux-send-lib.sh)
 #   --settle-seconds N   gap between the two samples (default 4)
 #   --json               machine-readable output
 #
@@ -45,15 +45,30 @@
 # "working"` proves BUSY before any capture. Native status is never allowed to
 # prove IDLE on its own (a worker parked at a permission prompt reads "idle"
 # too); the settle-window comparison stays the load-bearing check.
+#
+# cmux: a "pane" is a WORKSPACE, named by ref (workspace:3) or UUID, as in the swarm
+# manifest's cmuxWorkspace and every `cmux send --workspace` a dispatch makes. Its
+# screen is what `cmux read-screen --workspace` shows, plus the workspace's titles.
+# Needs jq.
 
 set -e
+
+SOURCE_PATH="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE_PATH" ]; do
+  SOURCE_DIR="$(cd -P "$(dirname "$SOURCE_PATH")" && pwd)"
+  SOURCE_PATH="$(readlink "$SOURCE_PATH")"
+  case "$SOURCE_PATH" in /*) ;; *) SOURCE_PATH="$SOURCE_DIR/$SOURCE_PATH" ;; esac
+done
+SCRIPT_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
+# shellcheck source=mux-send-lib.sh
+source "$SCRIPT_DIR/mux-send-lib.sh"
 
 SETTLE_SECONDS="${AUTOCODER_IDLE_SETTLE_SECONDS:-4}"
 CAPTURE_LINES="${AUTOCODER_IDLE_CAPTURE_LINES:-40}"
 TARGET_PANE=""
 ALL=false
 JSON=false
-MUX="${AUTOCODER_MUX:-}"
+MUX=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -62,7 +77,7 @@ while [ $# -gt 0 ]; do
     --json) JSON=true; shift ;;
     --mux) MUX="$2"; shift 2 ;;
     --settle-seconds) SETTLE_SECONDS="$2"; shift 2 ;;
-    -h|--help) sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "worker-idle: unknown argument '$1'" >&2; exit 2 ;;
   esac
 done
@@ -72,27 +87,10 @@ if [ -z "$TARGET_PANE" ] && [ "$ALL" = false ]; then
   exit 2
 fi
 
-herdr_is_running() {
-  command -v herdr >/dev/null 2>&1 && herdr agent list >/dev/null 2>&1
-}
-
-# Auto-detect. The test harness pins tmux via AUTOCODER_TMUX_SOCKET; a live tmux
-# server with panes wins next (matches start-parallel-agents.sh precedence when
-# not launched from inside herdr); herdr is chosen when it is the only
-# multiplexer actually hosting anything.
-if [ -z "$MUX" ]; then
-  if [ -n "${AUTOCODER_TMUX_SOCKET:-}" ]; then
-    MUX="tmux"
-  elif [ "${HERDR_ENV:-}" = "1" ] && herdr_is_running; then
-    MUX="herdr"
-  elif command -v tmux >/dev/null 2>&1 && tmux list-panes -a >/dev/null 2>&1; then
-    MUX="tmux"
-  elif herdr_is_running; then
-    MUX="herdr"
-  else
-    MUX="tmux"
-  fi
-fi
+# No --mux: mux-send-lib.sh's shared order decides, so this looks at the panes the
+# start script and the watchdogs would. With no multiplexer at all, the tmux check
+# below reports it.
+[ -n "$MUX" ] || MUX="$(mux_detect)" || MUX="tmux"
 
 case "$MUX" in
   tmux)
@@ -100,7 +98,16 @@ case "$MUX" in
   herdr)
     herdr_is_running || { echo "worker-idle: herdr not running" >&2; exit 2; }
     command -v jq >/dev/null 2>&1 || { echo "worker-idle: herdr mode needs jq" >&2; exit 2; } ;;
-  *) echo "worker-idle: unsupported --mux '$MUX' (tmux|herdr)" >&2; exit 2 ;;
+  cmux)
+    cmux_is_running || { echo "worker-idle: cmux not running" >&2; exit 2; }
+    command -v jq >/dev/null 2>&1 || { echo "worker-idle: cmux mode needs jq" >&2; exit 2; }
+    # cmux also accepts a bare index, which counts per window: it could name our
+    # own workspace without the check below noticing. Take only refs and UUIDs.
+    if [ -n "$TARGET_PANE" ] && ! printf '%s' "$TARGET_PANE" | grep -qE \
+        '^(workspace:[0-9]+|[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12})$'; then
+      echo "worker-idle: '$TARGET_PANE' is not a cmux workspace (want workspace:<n> or its UUID)" >&2; exit 2
+    fi ;;
+  *) echo "worker-idle: unsupported --mux '$MUX' (tmux|cmux|herdr)" >&2; exit 2 ;;
 esac
 
 # All tmux access goes through this one wrapper so the test suite can point the
@@ -114,6 +121,13 @@ tmux_cmd() {
   fi
 }
 
+# Every cmux workspace in every window, as JSON carrying both refs and UUIDs.
+cmux_tree() {
+  run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" cmux --json --id-format both tree --all 2>/dev/null
+}
+
+lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+
 # Our own pane, so --all can skip it. $TMUX_PANE is set by tmux in every pane
 # it spawns and is the only trustworthy answer.
 #
@@ -123,7 +137,20 @@ tmux_cmd() {
 # which the script would then refuse to classify as "your own pane": a busy
 # worker silently exempted from monitoring, which is the same family of bug
 # this script exists to kill. No $TMUX means no self pane, so classify all.
-if [ "$MUX" = "herdr" ]; then
+#
+# SELF_PANE is a space-separated list: a cmux workspace has two names, its ref and
+# its UUID, and a dispatch may use either.
+if [ "$MUX" = "cmux" ]; then
+  CMUX_TREE="$(cmux_tree)" && printf '%s' "$CMUX_TREE" | jq -e '.windows | type == "array"' >/dev/null 2>&1 \
+    || { echo "worker-idle: cannot list cmux workspaces" >&2; exit 2; }
+  # cmux marks the calling terminal `here`. CMUX_WORKSPACE_ID covers a cmux that
+  # does not, and stays in the list even when the tree names no such workspace.
+  SELF_PANE="$(lower "${CMUX_WORKSPACE_ID:-} $(printf '%s' "$CMUX_TREE" | jq -r --arg w "${CMUX_WORKSPACE_ID:-}" '
+    .windows[].workspaces[]?
+    | select(any(.panes[]?.surfaces[]?; .here == true)
+             or ($w != "" and any(.id, .ref; (. // "" | ascii_downcase) == ($w | ascii_downcase))))
+    | (.id, .ref) // empty' 2>/dev/null | tr '\n' ' ')")"
+elif [ "$MUX" = "herdr" ]; then
   # Inside a herdr pane, `herdr pane current` answers for the calling pane.
   # Outside one it errors, which correctly leaves no self pane to exclude.
   SELF_PANE="$(herdr pane current 2>/dev/null | jq -r '.result.pane.pane_id // empty' 2>/dev/null || true)"
@@ -134,6 +161,12 @@ elif [ -n "${TMUX:-}" ]; then
 else
   SELF_PANE=""
 fi
+
+is_self_pane() {
+  local pane="$1"
+  [ "$MUX" != "cmux" ] || pane="$(lower "$pane")"
+  case " $SELF_PANE " in *" $pane "*) return 0 ;; *) return 1 ;; esac
+}
 
 # Patterns that PROVE a turn is in flight. Each is a thing the TUI only renders
 # while working:
@@ -148,6 +181,19 @@ BUSY_PATTERNS='\([0-9]+m [0-9]+s( |·)|\([0-9]+s( |·)|↓ *[0-9.]+k? tokens|esc
 IDLE_PATTERNS='IDLE_NO_WORK_AVAILABLE|Brewed for [0-9]+m'
 
 pane_snapshot() {
+  if [ "$MUX" = "cmux" ]; then
+    # A workspace that cannot be read prints nothing at all: its titles alone would
+    # never change, and would pass for an idle screen.
+    local screen
+    screen="$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" \
+      cmux read-screen --workspace "$1" --lines "$CAPTURE_LINES" 2>/dev/null)" || return 0
+    printf '%s\n' "$screen"
+    # Titles only. The rest of the tree (focus, selection) changes as the user clicks.
+    cmux_tree | jq -r --arg p "$(lower "$1")" '.windows[].workspaces[]?
+      | select(any(.id, .ref; (. // "" | ascii_downcase) == $p))
+      | (.title, .panes[]?.surfaces[]?.title) // empty' 2>/dev/null
+    return
+  fi
   if [ "$MUX" = "herdr" ]; then
     # Screen content plus the terminal title (carries the spinner) — same
     # composition as the tmux snapshot.
@@ -229,7 +275,7 @@ classify_pane() {
 json_escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
 
 if [ -n "$TARGET_PANE" ]; then
-  if [ "$TARGET_PANE" = "$SELF_PANE" ]; then
+  if is_self_pane "$TARGET_PANE"; then
     echo "worker-idle: $TARGET_PANE is this session's own pane — never dispatch to it" >&2
     exit 2
   fi
@@ -248,7 +294,9 @@ if [ -n "$TARGET_PANE" ]; then
 fi
 
 # --all
-if [ "$MUX" = "herdr" ]; then
+if [ "$MUX" = "cmux" ]; then
+  panes="$(printf '%s' "$CMUX_TREE" | jq -r '.windows[].workspaces[]? | .ref // .id // empty' 2>/dev/null || true)"
+elif [ "$MUX" = "herdr" ]; then
   panes="$(herdr agent list 2>/dev/null | jq -r '.result.agents[].pane_id' 2>/dev/null || true)"
 else
   panes="$(tmux_cmd list-panes -a -F '#{pane_id}' 2>/dev/null || true)"
@@ -262,7 +310,7 @@ any_idle=1
 [ "$JSON" = true ] && printf '['
 sep=""
 for pane in $panes; do
-  if [ "$pane" = "$SELF_PANE" ]; then
+  if is_self_pane "$pane"; then
     if [ "$JSON" = false ]; then
       printf '%-8s %-6s %s\n' "$pane" "SELF" "this session's own pane — excluded from dispatch"
     fi

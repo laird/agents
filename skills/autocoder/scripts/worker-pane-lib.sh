@@ -11,9 +11,8 @@
 #   pane_of_worktree <wt>    that worktree's pane for $MUX from any swarm manifest of the repository
 #                            (.autocoder/swarm/*.json: tmuxTarget, cmuxWorkspace or herdrPane); exit 1 when none
 #   list_worktrees           "<path>\t<branch>" per worktree (the branch empty when detached)
-#   pane_lib_detect_mux      sets MUX from the environment when it is empty: tmux under tmux or with
-#                            AUTOCODER_TMUX_SOCKET, else herdr or cmux when one is running, else tmux.
-#                            Needs mux-send-lib.sh sourced first (herdr_is_running, cmux_is_running).
+#   pane_lib_detect_mux      sets MUX when it is empty, to mux_detect's answer, or tmux when it has none.
+#                            Needs mux-send-lib.sh sourced first (mux_detect).
 
 list_worktrees() {
   git -C "$REPO" worktree list --porcelain 2>/dev/null | awk '
@@ -50,8 +49,5 @@ PY
 
 pane_lib_detect_mux() {
   [ -z "${MUX:-}" ] || return 0
-  if [ -n "${AUTOCODER_TMUX_SOCKET:-}" ] || [ -n "${TMUX:-}" ]; then MUX=tmux
-  elif herdr_is_running 2>/dev/null; then MUX=herdr
-  elif cmux_is_running 2>/dev/null; then MUX=cmux
-  else MUX=tmux; fi
+  MUX=$(mux_detect) || MUX=tmux
 }

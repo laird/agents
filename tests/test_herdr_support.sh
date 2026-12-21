@@ -185,7 +185,9 @@ PY
 done
 
 # Running inside a herdr pane (HERDR_ENV=1) prefers herdr over cmux.
-if grep -q 'HERDR_ENV' "$ROOT/plugins/autocoder/scripts/start-parallel-agents.sh"; then
+# The order lives in mux_detect (#684); test_mux_autodetect.sh covers its behaviour.
+if grep -q '$(mux_detect)' "$ROOT/plugins/autocoder/scripts/start-parallel-agents.sh" \
+   && sed -n '/^mux_detect()/,/^}/p' "$ROOT/plugins/autocoder/scripts/mux-send-lib.sh" | grep -q 'HERDR_ENV'; then
   pass "start-parallel-agents.sh prefers herdr when running inside a herdr pane"
 else
   fail "start-parallel-agents.sh ignores HERDR_ENV (inside-herdr runs would pick cmux/tmux)"

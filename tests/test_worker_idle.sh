@@ -31,10 +31,88 @@ assert_contains() {
   esac
 }
 
+# ── cmux (#684): runs first, since it needs no tmux. cmux is macOS only, so this
+#    is a stub. Its `tree --all --json` has the shape cmux's CLI source builds:
+#    windows > workspaces (id, ref, title) > panes > surfaces (title, here).
+if command -v jq >/dev/null 2>&1; then
+  C=$(mktemp -d)
+  SELF_ID=AAAAAAAA-0000-4000-8000-000000000001
+  IDLE_ID=AAAAAAAA-0000-4000-8000-000000000010
+  cat > "$C/cmux" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$CMUX_STUB/calls"
+tick() { local n; n=$(cat "$CMUX_STUB/$1" 2>/dev/null || echo 0); echo $((n + 1)) | tee "$CMUX_STUB/$1"; }
+case "$*" in
+  "tree --all") exit 0 ;;                       # cmux_is_running's probe
+  "--json --id-format both tree --all")
+    [ -z "$CMUX_TREE_FAIL" ] || exit 1
+    # focus moves between samples; that alone is not activity
+    jq -n --arg here "$CMUX_HERE" --arg t "$(tick tree)" '
+      def ws($n; $id; $title): {ref: "workspace:\($n)", id: "AAAAAAAA-0000-4000-8000-0000000000\($id)",
+        title: "ws\($n)", active: ($t | tonumber % 2 == 0),
+        panes: [{ref: "pane:\($n)", surfaces: [{ref: "surface:\($n)", title: $title, here: ($here == "\($n)")}]}]};
+      {windows: [{workspaces: [ws(1; "01"; "manager"), ws(10; "10"; "zsh"), ws(2; "02"; "zsh")]},
+                 {workspaces: [ws(3; "03"; "build \($t)"), ws(4; "04"; "gone")]}]}' ;;
+  "read-screen --workspace "*)
+    case "$3" in
+      workspace:2) printf 'compiling %s\n❯ \n' "$(tick screen)" ;;
+      workspace:4) echo "not_found" >&2; exit 1 ;;
+      *) printf 'IDLE_NO_WORK_AVAILABLE\n❯ \n' ;;
+    esac ;;
+  *) echo "unexpected: $*" >&2; exit 64 ;;
+esac
+STUB
+  chmod +x "$C/cmux"
+  cidle() { # <env ...> -- <worker-idle args>
+    local vars=()
+    while [ "$1" != "--" ]; do vars+=("$1"); shift; done; shift
+    env -u TMUX -u HERDR_ENV -u CMUX_WORKSPACE_ID -u CMUX_SURFACE_ID -u AUTOCODER_MUX -u AUTOCODER_TMUX_SOCKET \
+      PATH="$C:$PATH" CMUX_STUB="$C" AUTOCODER_IDLE_SETTLE_SECONDS=0.2 ${vars[@]+"${vars[@]}"} "$IDLE" "$@" 2>&1
+  }
+
+  OUT=$(cidle -- --mux cmux --pane workspace:10); RC=$?
+  assert_eq "cmux: a finished workspace is IDLE (exit 0)" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+  OUT=$(cidle -- --mux cmux --pane "$IDLE_ID"); RC=$?
+  assert_eq "cmux: a workspace can be named by UUID" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+  OUT=$(cidle -- --mux cmux --pane workspace:2); RC=$?
+  assert_eq "cmux: a changing screen is BUSY (exit 1)" "1" "$RC"
+  assert_contains "cmux: and says why" "content changed" "$OUT"
+  OUT=$(cidle -- --mux cmux --pane workspace:3); RC=$?
+  assert_eq "cmux: a changing title is BUSY" "1 BUSY" "$RC $(awk '{print $2}' <<< "$OUT")"
+  OUT=$(cidle -- --mux cmux --pane workspace:4)
+  assert_contains "cmux: an unreadable workspace is not IDLE" "UNKNOWN" "$OUT"
+
+  OUT=$(cidle CMUX_HERE=1 CMUX_WORKSPACE_ID=$SELF_ID -- --mux cmux --all); RC=$?
+  assert_eq "cmux: --all covers every window, minus our own" \
+    "workspace:1 SELF,workspace:10 IDLE,workspace:2 BUSY,workspace:3 BUSY,workspace:4 UNKNOWN" \
+    "$(awk '{print $1 " " $2}' <<< "$OUT" | paste -sd, -)"
+  assert_eq "cmux: --all exits 0 with an idle workspace" "0" "$RC"
+  OUT=$(cidle CMUX_HERE=1 -- --mux cmux --all --json)
+  assert_eq "cmux: --all --json is valid and leaves our own out" "workspace:10,workspace:2,workspace:3,workspace:4" \
+    "$(jq -r 'map(.pane) | join(",")' <<< "$OUT")"
+
+  # Our own workspace is refused under either name, however cmux tells us who we are.
+  for me in "CMUX_HERE=1" "CMUX_WORKSPACE_ID=$SELF_ID" "CMUX_WORKSPACE_ID=workspace:1"; do
+    for name in workspace:1 "$SELF_ID" "$(tr 'A-F' 'a-f' <<< "$SELF_ID")"; do
+      OUT=$(cidle "$me" -- --mux cmux --pane "$name"); RC=$?
+      assert_eq "cmux: own workspace refused ($me, $name)" "2 yes" \
+        "$RC $(grep -q 'own pane' <<< "$OUT" && echo yes || echo no)"
+    done
+  done
+  OUT=$(cidle CMUX_HERE=1 -- --mux cmux --pane 1); RC=$?
+  assert_eq "cmux: a bare index is refused, it could be our own" "2" "$RC"
+  OUT=$(cidle CMUX_TREE_FAIL=1 -- --mux cmux --pane workspace:10); RC=$?
+  assert_eq "cmux: cannot tell which is ours, so it refuses to judge" "2" "$RC"
+  assert_eq "cmux: it only ever reads" "" "$(grep -vE '^(tree --all|--json --id-format both tree --all|read-screen .*)$' "$C/calls")"
+  rm -rf "$C"
+else
+  echo "SKIP: jq not installed, cmux checks not run"
+fi
+
 if ! command -v tmux >/dev/null 2>&1; then
   echo "SKIP: tmux not installed"
-  echo "0 passed / 0 failed / 0 total"
-  exit 0
+  echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
+  [ "$FAIL" -eq 0 ]; exit
 fi
 
 SOCK="worker-idle-test-$$"

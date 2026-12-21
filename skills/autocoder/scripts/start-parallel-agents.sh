@@ -187,23 +187,17 @@ if [ "$MANAGER_ONLY" = true ]; then
 fi
 
 # Auto-detect multiplexer if not specified.
-# Prefer cmux/herdr only when actually running — see cmux_is_running() /
-# herdr_is_running(). A run launched from inside a herdr pane (HERDR_ENV=1)
-# prefers herdr, so the swarm lands in the multiplexer the user is looking at.
+# The order is mux_detect's (mux-send-lib.sh): the multiplexer this was launched
+# from first, so the swarm lands where the user is looking, then a running one.
 if [ -z "$MUX" ]; then
-  if [ "${HERDR_ENV:-}" = "1" ] && herdr_is_running; then
-    MUX="herdr"
-  elif cmux_is_running; then
-    MUX="cmux"
-  elif herdr_is_running; then
-    MUX="herdr"
-  elif command -v tmux &> /dev/null; then
-    MUX="tmux"
-    if command -v cmux &> /dev/null; then
-      echo "ℹ️  cmux installed but not running — falling back to tmux"
-    fi
-    if command -v herdr &> /dev/null; then
-      echo "ℹ️  herdr installed but not running — falling back to tmux"
+  if MUX=$(mux_detect); then
+    if [ "$MUX" = "tmux" ] && mux_detect_is_fallback; then
+      if command -v cmux &> /dev/null; then
+        echo "ℹ️  cmux installed but not running — falling back to tmux"
+      fi
+      if command -v herdr &> /dev/null; then
+        echo "ℹ️  herdr installed but not running — falling back to tmux"
+      fi
     fi
   else
     echo "❌ Error: No terminal multiplexer found." >&2

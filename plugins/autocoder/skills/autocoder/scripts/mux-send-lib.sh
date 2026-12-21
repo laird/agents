@@ -83,6 +83,38 @@ herdr_is_running() {
   run_with_timeout "$AUTOCODER_HERDR_PROBE_SECONDS" herdr workspace list >/dev/null 2>&1
 }
 
+# mux_detect — print the multiplexer to use when no --mux was given: tmux, cmux
+# or herdr. Returns 1, printing nothing, when none is available. This is the one
+# place that holds the order (#651), so every script that calls it drives the same
+# host through the same multiplexer. First match wins:
+#   1. AUTOCODER_MUX           the user's own choice, printed as it is; the caller
+#                              validates it as it would a --mux value
+#   2. AUTOCODER_TMUX_SOCKET   tmux (the test suite's throwaway server)
+#   3. HERDR_ENV=1 and herdr running: we are inside a herdr pane
+#   4. $TMUX                   tmux: we are inside a tmux client
+#   5. cmux running
+#   6. herdr running
+#   7. tmux installed
+# An explicit --mux always wins: a caller that has one does not call this.
+# Messages stay with the caller.
+mux_detect() {
+  if [ -n "${AUTOCODER_MUX:-}" ]; then printf '%s\n' "$AUTOCODER_MUX"
+  elif [ -n "${AUTOCODER_TMUX_SOCKET:-}" ]; then echo tmux
+  elif [ "${HERDR_ENV:-}" = "1" ] && herdr_is_running; then echo herdr
+  elif [ -n "${TMUX:-}" ]; then echo tmux
+  elif cmux_is_running; then echo cmux
+  elif herdr_is_running; then echo herdr
+  elif command -v tmux >/dev/null 2>&1; then echo tmux
+  else return 1; fi
+}
+
+# 0 when a `tmux` answer from mux_detect came from its last step, that is, when
+# cmux and herdr were both probed and neither is running. Only then is "installed
+# but not running" true; under steps 1, 2 and 4 nothing was probed.
+mux_detect_is_fallback() {
+  [ -z "${AUTOCODER_MUX:-}${AUTOCODER_TMUX_SOCKET:-}${TMUX:-}" ]
+}
+
 # Targets are herdr pane IDs (e.g. "w1:p1") — the root pane of the worker's
 # workspace. The enter is a separate send-keys call with a settle delay for
 # the same reason send_tmux_text_enter's is (see above): one burst reads as a
