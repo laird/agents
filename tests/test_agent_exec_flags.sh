@@ -40,7 +40,7 @@ expect() {  # expect <desc> <actual> <literal argv prefix>
 }
 
 echo "codex"
-unset AUTOCODER_CODEX_FLAGS AUTOCODER_DROID_FLAGS
+unset AUTOCODER_CODEX_FLAGS AUTOCODER_DROID_FLAGS AUTOCODER_CODEX_ISSUE_DIR
 GD=$(git -C "$TMP/repo" rev-parse --path-format=absolute --git-common-dir)
 expect "codex-autocoder default: approval-never before exec, workspace-write, git dir writable" "$(run codex codex-autocoder.sh review-blocked)" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$GD][-C]"
 expect "codex-monitor-workers default"             "$(run codex codex-monitor-workers.sh)"        "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$GD][/monitor-workers]"
@@ -87,10 +87,22 @@ expect "shell loop grants it as one argument" "$(run_in "$LINKED" codex codex-au
 eval "set -- $(source "$REPO_ROOT/plugins/autocoder/scripts/worker-launch-lib.sh"; codex_launch_cmd "$LINKED")"
 is "the interactive launch grants it too" "$#|$8|$9" "9|--add-dir|$MAIN_ISSUES"
 printf '{"issueSource":"file","issueDir":"%s"}' "$SHARED" > "$MAIN/.autocoder.json"
-is "a configured issueDir is the one granted" "$(issue_dir "$LINKED")" "$SHARED"
-rm -rf "$TMP/shared issues"
+is "an issueDir elsewhere is not granted on the config's word" "$(issue_dir "$LINKED" 2>/dev/null)" ""
+case "$(issue_dir "$LINKED" 2>&1 >/dev/null)" in *AUTOCODER_CODEX_ISSUE_DIR*) ok "and the warning says how to allow it" ;; *) fail "no warning for a refused issueDir" ;; esac
+is "the operator can allow it" "$(issue_dir "$LINKED" AUTOCODER_CODEX_ISSUE_DIR="$SHARED")" "$SHARED"
+is "allowing one directory allows no other" "$(issue_dir "$LINKED" AUTOCODER_CODEX_ISSUE_DIR="$TMP" 2>/dev/null)" ""
+printf '{"issueSource":"file","issueDir":"/"}' > "$MAIN/.autocoder.json"
+is "issueDir / is not granted" "$(issue_dir "$LINKED" 2>/dev/null)" ""
+printf '{"issueSource":"file"}' > "$MAIN/.autocoder.json"
+rmdir "$MAIN/.issues"; ln -s "$SHARED" "$MAIN/.issues"
+is "a symlinked .issues is not granted" "$(issue_dir "$LINKED" 2>/dev/null)" ""
+rm "$MAIN/.issues"
 is "a directory that does not exist is not" "$(issue_dir "$LINKED")" ""
-rm "$MAIN/.autocoder.json"
+mkdir "$MAIN/.issues"
+printf 'open("%s", "w").close()\nfrom os import nothing\n' "$TMP/hijacked" > "$LINKED/json.py"
+run_in "$LINKED" codex codex-autocoder.sh review-blocked >/dev/null
+[ ! -e "$TMP/hijacked" ] && ok "a json.py in the repository is not run by the launcher" || fail "the launcher imported the repository's json.py"
+rm "$LINKED/json.py" "$MAIN/.autocoder.json"
 is "with no config, ISSUE_SOURCE=file and ISSUE_DIR_PATH decide" "$(issue_dir "$LINKED" ISSUE_SOURCE=file ISSUE_DIR_PATH="$MAIN_ISSUES")" "$MAIN_ISSUES"
 
 # The Codex installer symlinks the wrappers into the target repo's scripts/.

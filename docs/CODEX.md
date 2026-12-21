@@ -130,6 +130,10 @@ With the file issue backend, both launch paths add one more grant: the issue
 directory, when it lies outside the worktree. A linked worktree shares the main
 checkout's `.issues/`, and without the grant every claim fails with `could not be
 claimed; another worker may own it` (#652).
+Only the main checkout's own `.issues/` is granted automatically. If
+`.autocoder.json` names another `issueDir`, set `AUTOCODER_CODEX_ISSUE_DIR` to that
+directory to allow it. The file can come from the repository, so it does not get to
+choose what the sandbox may write.
 
 To choose your own flags, set `AUTOCODER_CODEX_FLAGS`. It replaces the default
 and is split on whitespace. An approval flag in it (`--ask-for-approval`, `-a`)

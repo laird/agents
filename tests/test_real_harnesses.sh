@@ -61,9 +61,13 @@ LIMIT="${AUTOCODER_HARNESS_TIMEOUT:-600}"
 ROOT_PARENT="${AUTOCODER_HARNESS_ROOT:-$REAL_HOME/.cache/autocoder}"
 mkdir -p "$ROOT_PARENT" && ROOT=$(mktemp -d "$ROOT_PARENT/harness.XXXXXX") && ROOT=$(cd "$ROOT" && pwd -P) || exit 1
 PIDS=""
+# Each harness job passes the TERM on to its agent (see one), so wait for them: the tree
+# must not go while an agent still writes in it.
 cleanup() {
   local p
+  trap '' INT TERM
   for p in $PIDS; do kill "$p" 2>/dev/null; done
+  for p in $PIDS; do wait "$p" 2>/dev/null; done
   if [ "${AUTOCODER_HARNESS_KEEP:-0}" = 1 ]; then echo "Kept: $ROOT"; else rm -rf "$ROOT"; fi
 }
 trap cleanup EXIT
@@ -73,7 +77,8 @@ trap 'exit 130' INT TERM
 # must not reach the harness. Login and config-dir variables stay.
 unset ISSUE_SOURCE ISSUE_BACKEND ISSUE_DIR_PATH AUTOCODER_WORK_JSON AUTOCODER_NEXT_FIX_FILE AUTOCODER_WORKER \
       AUTOCODER_MANAGER AUTOCODER_OWNER_PID INTEGRATION_BRANCH CLAUDECODE CLAUDE_CODE_ENTRYPOINT CLAUDE_CODE_SESSION_ID \
-      CLAUDE_CODE_TASK_LIST_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SSE_PORT
+      CLAUDE_CODE_TASK_LIST_ID CLAUDE_CODE_CHILD_SESSION CLAUDE_CODE_SSE_PORT \
+      GH_TOKEN GITHUB_TOKEN GH_CONFIG_DIR SSH_AUTH_SOCK
 unset $(git rev-parse --local-env-vars 2>/dev/null)
 
 # shellcheck source=../plugins/autocoder/scripts/worker-launch-lib.sh
@@ -120,11 +125,12 @@ harness_argv() {
 make_home() {
   local d
   mkdir -p "$D/home" "$D/state"
-  for d in .claude .codex .grok .gemini .factory .pi .config/grok .config/omarchy; do
+  for d in .claude .codex .grok .gemini .factory .pi .config/grok; do
     [ -d "$REAL_HOME/$d" ] || continue
     mkdir -p "$D/home/$(dirname "$d")"; ln -s "$REAL_HOME/$d" "$D/home/$d"
   done
-  # Claude keeps its first-run state beside ~/.claude. A copy: no login token lives in it.
+  # Claude keeps its first-run state beside ~/.claude. A copy, deleted after
+  # the run even with KEEP: it can hold an API key or MCP server secrets.
   [ ! -f "$REAL_HOME/.claude.json" ] || (umask 077; cp "$REAL_HOME/.claude.json" "$D/home/.claude.json")
 }
 
@@ -209,9 +215,15 @@ if kept != text:
 PY
 }
 
+# after_run <harness>: undo what a run leaves outside its project, however it ended.
+after_run() {
+  rm -f "$D/home/.claude.json"
+  [ "$1" != grok ] || forget_grok_trust "$D"
+}
+
 # one <harness>: run it and write "<status>|<version>|<notes>" to $D/report.
 one() {
-  local h="$1" bin version rc start problems beat said
+  local h="$1" bin version rc start problems beat said agent
   D="$ROOT/$h"; mkdir -p "$D"
   bin=$(binary_for "$h")
   if [ -z "$bin" ]; then echo "not-installed|-|" > "$D/report"; return; fi
@@ -224,9 +236,14 @@ one() {
   cd "$D/wt" || return
   harness_argv "$h" "$bin" "$D/wt" "$(prompt_text)" || { echo "fail|$version|no launch command" > "$D/report"; return; }
   start=$(date +%s)
-  quota_probe_run "$LIMIT" "${ARGV[@]}" > "$D/output" 2>&1; rc=$?
+  # In the background, so a TERM is handled at once: the agent runs in a session of its own
+  # and only quota_probe_run, told by pid, will end it.
+  quota_probe_run "$LIMIT" "${ARGV[@]}" > "$D/output" 2>&1 & agent=$!
+  trap 'pkill -TERM -P "$agent" 2>/dev/null; kill "$agent" 2>/dev/null; wait "$agent" 2>/dev/null; after_run "$h"; exit 143' TERM
+  wait "$agent"; rc=$?
+  trap - TERM
   problems=$(verify | paste -sd';' - | sed 's/;/; /g')
-  [ "$h" != grok ] || forget_grok_trust "$D"
+  after_run "$h"
   case "$rc" in
     0) ;;
     124) problems="timed out after ${LIMIT}s${problems:+; $problems}" ;;
