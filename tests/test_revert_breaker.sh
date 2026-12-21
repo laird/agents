@@ -185,6 +185,12 @@ git init -q "$TMP/bare-repo"
 ( cd "$TMP/bare-repo" && unset ISSUE_SOURCE && bash "$BREAKER" --active >/dev/null 2>&1; echo "rc=$?" ) > "$TMP/unconf.out"
 eq "unconfigured: --active says closed" "rc=1" "$(cat "$TMP/unconf.out")"
 [ -e "$TMP/bare-repo/.autocoder.json" ] && bad "unconfigured: no .autocoder.json written" || ok "unconfigured: no .autocoder.json written"
+# A null issueSource is unconfigured too, and the file is left as it was (#680).
+echo '{"issueSource": null}' > "$TMP/bare-repo/.autocoder.json"
+( cd "$TMP/bare-repo" && env -u ISSUE_SOURCE bash "$BREAKER" --active; echo "rc=$?" ) > "$TMP/null.out" 2>"$TMP/null.err"
+eq "null issueSource: --active says closed" "rc=1" "$(cat "$TMP/null.out")"
+eq "null issueSource: the issue layer is not loaded" "" "$(cat "$TMP/null.err")"
+eq "null issueSource: config unchanged" '{"issueSource": null}' "$(cat "$TMP/bare-repo/.autocoder.json")"
 
 # ── the sentinel runs the breaker after every revert ─────────────────────────
 sed -n '/^finish_revert()/,/^}/p' "$SCRIPTS/main-sentinel.sh" | grep -q 'revert-breaker.sh' \

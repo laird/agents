@@ -25,11 +25,12 @@ _ic_JSON="${_ic_MAIN_WORKTREE}/.autocoder.json"
 # Both take the path and values as arguments, never pasted into the program: a
 # checkout path may contain a quote. -I keeps the current directory off Python's
 # import path, so a json.py in the repository is never run (#672).
-_ic_get() {  # _ic_get <key>: its value, or nothing if unset or unreadable
+_ic_get() {  # _ic_get <key>: its value, or nothing if unset, null or unreadable
   python3 -I -c '
 import json, sys
 try:
-    print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
+    value = json.load(open(sys.argv[1])).get(sys.argv[2])
+    print("" if value is None else value)   # null is unset, not the text "None" (#680)
 except Exception:
     print("")
 ' "$_ic_JSON" "$1" 2>/dev/null

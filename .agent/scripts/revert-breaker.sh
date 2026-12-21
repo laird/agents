@@ -114,7 +114,7 @@ rb_load_issues() {
   src=$(python3 -I -c '
 import json, sys
 try:
-    print(json.load(open(sys.argv[1])).get("issueSource", ""))
+    print(json.load(open(sys.argv[1])).get("issueSource") or "")   # null is unset (#680)
 except Exception:
     print("")' "$TOP/.autocoder.json")
   [ -n "$src" ] || [ -n "${ISSUE_SOURCE:-}" ] || return 1
