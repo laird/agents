@@ -363,7 +363,7 @@ $handoff
         run_step restart restart_with_fix "$wt" "$pane" "$n" || true
       fi
       [ -n "$problems" ] || event progress-refreshed "$n" "$wt" verdict="$verdict"
-      finish restarted "$wt, opening with '$FIX_CMD $n' (a shell-loop worker resumes the claim through its loop)"
+      finish restarted "$wt, a fresh session on the same claim"
       ;;
 
     restaff)
