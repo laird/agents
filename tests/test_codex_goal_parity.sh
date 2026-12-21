@@ -117,6 +117,22 @@ case "$PKG_GOAL" in
   *) fail "a lib with no commands/ does not fall back to the repo's fix.md: $PKG_GOAL" ;;
 esac
 
+# 7. An installed plugin (<ver>/scripts beside <ver>/commands) names its own fix.md,
+#    ahead of the repo's copy, and lands with the merge-launch.sh it ships.
+mkdir -p "$TMP/inst/scripts" "$TMP/inst/commands"
+cp "$SCRIPTS"/*.sh "$TMP/inst/scripts/"
+cp "$FIX_MD" "$TMP/inst/commands/fix.md"
+INST_GOAL=$(goal_from "$TMP/inst/scripts")
+rm -f "$probe_cache"
+case "$INST_GOAL" in
+  *"'$TMP/inst/commands/fix.md'"*) pass "an installed plugin names its own commands/fix.md" ;;
+  *) fail "an installed plugin does not name its own commands/fix.md: $INST_GOAL" ;;
+esac
+case "$INST_GOAL" in
+  *"bash '$TMP/inst/scripts/$LAND' --own-issue"*) pass "an installed plugin lands with its shipped $LAND" ;;
+  *) fail "an installed plugin does not land with its shipped $LAND: $INST_GOAL" ;;
+esac
+
 echo ""
 if [ "$FAILS" -gt 0 ]; then
   echo "test_codex_goal_parity: $FAILS failure(s)"
