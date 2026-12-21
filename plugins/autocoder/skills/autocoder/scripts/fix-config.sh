@@ -231,9 +231,9 @@ fi
 
 # Load from .autocoder.json if present and not already set via env
 if [ -f ".autocoder.json" ] && command -v python3 >/dev/null 2>&1; then
-  _JSON_MANAGER=$(python3 -c "import json,sys; d=json.load(open('.autocoder.json')); print(d.get('managerModel',''))" 2>/dev/null || echo "")
-  _JSON_WORKER=$(python3 -c "import json,sys; d=json.load(open('.autocoder.json')); print(d.get('workerModel',''))" 2>/dev/null || echo "")
-  _JSON_FAST=$(python3 -c "import json,sys; d=json.load(open('.autocoder.json')); print(d.get('fastModel',''))" 2>/dev/null || echo "")
+  _JSON_MANAGER=$(python3 -I -c "import json,sys; d=json.load(open('.autocoder.json')); print(d.get('managerModel',''))" 2>/dev/null || echo "")
+  _JSON_WORKER=$(python3 -I -c "import json,sys; d=json.load(open('.autocoder.json')); print(d.get('workerModel',''))" 2>/dev/null || echo "")
+  _JSON_FAST=$(python3 -I -c "import json,sys; d=json.load(open('.autocoder.json')); print(d.get('fastModel',''))" 2>/dev/null || echo "")
   MANAGER_MODEL="${MANAGER_MODEL:-${_JSON_MANAGER:-$_DEFAULT_MANAGER_MODEL}}"
   WORKER_MODEL="${WORKER_MODEL:-${_JSON_WORKER:-$_DEFAULT_WORKER_MODEL}}"
   FAST_MODEL="${FAST_MODEL:-${_JSON_FAST:-$_DEFAULT_FAST_MODEL}}"
@@ -356,7 +356,7 @@ ALL_OPEN_JSON="${TMPDIR:-/tmp}/all-open-issues.json"  # TMPDIR keeps a test run 
 issue_list --state open --limit 100 > "$ALL_OPEN_JSON"
 
 # Find issues without any priority label (P0-P3), excluding issues already being worked on
-UNPRIORITIZED=$(cat "$ALL_OPEN_JSON" | python3 -c "
+UNPRIORITIZED=$(cat "$ALL_OPEN_JSON" | python3 -I -c "
 import json, sys
 issues = json.load(sys.stdin)
 unprioritized = [i for i in issues

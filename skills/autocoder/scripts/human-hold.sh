@@ -396,11 +396,11 @@ _hh_run() {   # _hh_run <mode> [issue-json]
   # Only a configured policy needs the swarm's login, so a repo without one never calls gh.
   if { [ "$1" = held ] || [ "$1" = last-touch ]; } && [ -f "$cfg" ] && grep -q '"assignment"' "$cfg" 2>/dev/null; then _hh_self_login; fi
   if [ "$#" -lt 2 ]; then
-    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -c "$_HH_PY" "$1" </dev/null
+    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -I -c "$_HH_PY" "$1" </dev/null
   elif [ "$2" = "-" ]; then
-    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -c "$_HH_PY" "$1"
+    HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -I -c "$_HH_PY" "$1"
   else
-    printf '%s' "$2" | HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -c "$_HH_PY" "$1"
+    printf '%s' "$2" | HH_CONFIG="$cfg" HH_SELF="$_HH_SELF" HH_SKIP="${HH_SKIP:-}" python3 -I -c "$_HH_PY" "$1"
   fi
 }
 

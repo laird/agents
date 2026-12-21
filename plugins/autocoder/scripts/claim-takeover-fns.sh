@@ -82,7 +82,7 @@ _ct_owner_alive() {
 
 claims_abandoned() {
   local json="$1" n="$2" now_ms="${3:-}" grace_ms host claims ms id start age pid out="" seen=0
-  [ -n "$now_ms" ] || now_ms=$(python3 -c 'import time; print(int(time.time() * 1000))')
+  [ -n "$now_ms" ] || now_ms=$(python3 -I -c 'import time; print(int(time.time() * 1000))')
   grace_ms=$(( ${AUTOCODER_CLAIM_GRACE_S:-7200} * 1000 ))
   host=$(hostname 2>/dev/null || echo host)
 

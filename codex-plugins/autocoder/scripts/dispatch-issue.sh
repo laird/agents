@@ -109,7 +109,7 @@ if [ "$FORCE" != 1 ]; then
   # Another host's issue (#611): `claims.foreignHostLabels` in the main worktree's
   # .autocoder.json. Refused by name, like a blocking label.
   FOREIGN=$("$SCRIPT_DIR/foreign-host-labels.sh" "$MAIN/.autocoder.json")
-  why=$(printf '%s' "$json" | ISSUE="$ISSUE" BRANCH="$BRANCH" BRANCH_ISSUE="$BRANCH_ISSUE" FOREIGN="${FOREIGN:-[]}" python3 -c '
+  why=$(printf '%s' "$json" | ISSUE="$ISSUE" BRANCH="$BRANCH" BRANCH_ISSUE="$BRANCH_ISSUE" FOREIGN="${FOREIGN:-[]}" python3 -I -c '
 import json, os, sys
 d = json.load(sys.stdin)
 labels = {(l.get("name") if isinstance(l, dict) else l) for l in d.get("labels") or []}

@@ -141,7 +141,7 @@ Set \`sweepReleasesHumanClaims\` to \`false\` (the default) to keep such labels.
   fi
 
   # The current claim's markers, one per line: "<id> <epoch-ms> <start-or-empty>".
-  markers=$(printf '%s' "$issue_json" | python3 -c '
+  markers=$(printf '%s' "$issue_json" | python3 -I -c '
 import json, re, sys
 try:
     issue = json.load(sys.stdin)

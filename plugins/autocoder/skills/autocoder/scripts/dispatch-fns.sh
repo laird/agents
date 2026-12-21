@@ -59,7 +59,7 @@ dispatch_ttl() {
 dispatch_read() {
   local f="$1"
   [ -f "$f" ] || return 1
-  TTL="$(dispatch_ttl)" python3 - "$f" <<'PY'
+  TTL="$(dispatch_ttl)" python3 -I - "$f" <<'PY'
 import json, os, sys
 from datetime import datetime, timezone
 try:
@@ -79,7 +79,7 @@ dispatch_write() {
   local dir="$1" name="$2" issue="$3" by="$4" note="$5" tmp
   mkdir -p "$dir" || return 1
   tmp=$(mktemp "$dir/.${name}.XXXXXX") || return 1
-  ISSUE="$issue" BY="$by" NOTE="$note" python3 - "$tmp" <<'PY' || { rm -f "${tmp:?}"; return 1; }
+  ISSUE="$issue" BY="$by" NOTE="$note" python3 -I - "$tmp" <<'PY' || { rm -f "${tmp:?}"; return 1; }
 import json, os, sys
 from datetime import datetime, timezone
 json.dump({"issue": int(os.environ["ISSUE"]), "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

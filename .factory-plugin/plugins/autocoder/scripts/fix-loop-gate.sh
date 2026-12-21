@@ -228,7 +228,7 @@ if [ -f "${SCRIPT_DIR}/dispatch-fns.sh" ]; then
 fi
 
 # ── 1. Snapshot all open issues ──────────────────────────────────────────
-GATE_START_MS="$(python3 -c 'import time; print(int(time.time() * 1000))')"
+GATE_START_MS="$(python3 -I -c 'import time; print(int(time.time() * 1000))')"
 ALL_JSON="$(mktemp)"; WORKING_JSON=""
 # A claim taken below and not yet handed off (#204): see release_pending_claim.
 PENDING_CLAIM=""; PENDING_FRESH=1; PENDING_EXCLUDE=""
@@ -287,7 +287,7 @@ classify() {
   # Note: heredoc IS python stdin; the issues JSON must come via env var
   # (heredoc overrides any `< file` redirect, so we use ALL_JSON_PATH).
   ALL_JSON_PATH="$ALL_JSON" CLAIMED_BY_BRANCH="$CLAIMED_BY_BRANCH" TRAIN_READY_LABELS="$TRAIN_READY_LABELS" DISPATCHED_ELSEWHERE="$DISPATCHED_ELSEWHERE" FOREIGN_HOST_LABELS="$FOREIGN_HOST_LABELS" \
-    CLAIM_TIERS_DIR="$SCRIPT_DIR" TIERS_CONFIG="${MAIN_WT:-.}/.autocoder.json" python3 - <<'PY'
+    CLAIM_TIERS_DIR="$SCRIPT_DIR" TIERS_CONFIG="${MAIN_WT:-.}/.autocoder.json" python3 -I - <<'PY'
 import json, os, random, sys
 sys.path.insert(0, os.environ["CLAIM_TIERS_DIR"])
 try:
@@ -481,7 +481,7 @@ _claim_json_file() {
 
 claim_comment_wins() {
   local n="$1" now_ms issue_json json_file rc
-  now_ms="$(python3 -c 'import time; print(int(time.time() * 1000))')"
+  now_ms="$(python3 -I -c 'import time; print(int(time.time() * 1000))')"
   issue_comment "$n" --body "🔒 claim $WORKER_ID $now_ms $OWNER_EXTRA" 2>/dev/null || return 0
   CLAIM_MS="$now_ms"   # recorded with the claim, so a resume can prove it is still ours (#182)
   issue_json="$(issue_get "$n" 2>/dev/null)" || return 0
@@ -490,7 +490,7 @@ claim_comment_wins() {
   rc=0
   ME="$WORKER_ID" NOW_MS="$now_ms" \
     WINDOW_MS="$((CLAIM_WINDOW_S * 1000))" EXCLUDE="${CLAIM_EXCLUDE:-}" \
-    ISSUE_JSON_FILE="$json_file" python3 - <<'PY' && rc=0 || rc=$?
+    ISSUE_JSON_FILE="$json_file" python3 -I - <<'PY' && rc=0 || rc=$?
 import json, os, re, sys
 
 excluded = set()
@@ -541,7 +541,7 @@ own_claim_is_live() {
   rc=0
   ME="$WORKER_ID" FRESH="$PENDING_FRESH" EXCLUDE="$PENDING_EXCLUDE" \
     ISSUE_JSON_FILE="$json_file" \
-    OLDEST_MS="$((GATE_START_MS - CLAIM_WINDOW_S * 1000))" python3 - <<'PY' && rc=0 || rc=$?
+    OLDEST_MS="$((GATE_START_MS - CLAIM_WINDOW_S * 1000))" python3 -I - <<'PY' && rc=0 || rc=$?
 import json, os, re, sys
 
 excluded = set()

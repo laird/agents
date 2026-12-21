@@ -56,7 +56,7 @@ case "${1:-}" in
     dest="$(plan_path)"
     tmp="$(mktemp "${dest}.XXXXXX")"
     trap 'rm -f "$tmp"' EXIT
-    WT="$(this_worktree)" python3 -c '
+    WT="$(this_worktree)" python3 -I -c '
 import json, os, sys
 plan = json.loads(sys.stdin.read())
 if not isinstance(plan, dict):
@@ -70,7 +70,7 @@ print(json.dumps(plan, separators=(",", ":")))
     ;;
   check)
     file="${2:-$(plan_path)}"
-    owner="$(python3 -c '
+    owner="$(python3 -I -c '
 import json, sys
 try:
     plan = json.load(open(sys.argv[1]))

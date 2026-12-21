@@ -404,33 +404,33 @@ PY
 touches_of() {
   # Through stdin, not the environment: one variable is capped at 128 KB.
   if [ "$1" = - ]; then
-    T_JSON=- python3 -c "$_TOUCHES_PY" of
+    T_JSON=- python3 -I -c "$_TOUCHES_PY" of
   else
-    printf '%s' "$1" | T_JSON=- python3 -c "$_TOUCHES_PY" of
+    printf '%s' "$1" | T_JSON=- python3 -I -c "$_TOUCHES_PY" of
   fi
 }
 
 areas_overlap() {
-  T_A="$1" T_B="$2" python3 -c "$_TOUCHES_PY" overlap
+  T_A="$1" T_B="$2" python3 -I -c "$_TOUCHES_PY" overlap
 }
 
 touches_order() {
-  T_MODE="$1" T_CANDS="$2" T_OPEN="$3" T_WORKING="$4" T_HOT="${T_HOT:-}" python3 -c "$_TOUCHES_PY" order
+  T_MODE="$1" T_CANDS="$2" T_OPEN="$3" T_WORKING="$4" T_HOT="${T_HOT:-}" python3 -I -c "$_TOUCHES_PY" order
 }
 
 touches_update() {
-  printf '%s' "$1" | T_DECLARE="$2" T_CHANGED="$3" python3 -c "$_TOUCHES_PY" update
+  printf '%s' "$1" | T_DECLARE="$2" T_CHANGED="$3" python3 -I -c "$_TOUCHES_PY" update
 }
 
 touches_mode() {
-  T_CONFIG="${1:-}" python3 -c "$_TOUCHES_PY" mode
+  T_CONFIG="${1:-}" python3 -I -c "$_TOUCHES_PY" mode
 }
 
 touches_hot_files() {
   local events
   events="${AUTOCODER_MERGE_EVENTS:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/merge-events.jsonl}"
   [ -f "$events" ] || return 0
-  T_CONFIG="${1:-}" T_REPO="${2:-}" T_EVENTS="$events" python3 -c "$_TOUCHES_PY" hot
+  T_CONFIG="${1:-}" T_REPO="${2:-}" T_EVENTS="$events" python3 -I -c "$_TOUCHES_PY" hot
 }
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then

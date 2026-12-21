@@ -67,4 +67,4 @@ elif [ "$SCAN_RC" -ne 0 ]; then
 fi
 printf '%s\n' "$CLAIMS" | awk '$1 ~ /^[0-9]+$/ {print $1}' \
     | sort -un \
-    | python3 -c 'import sys,json; print(json.dumps([int(n) for n in sys.stdin.read().split()]))'
+    | python3 -I -c 'import sys,json; print(json.dumps([int(n) for n in sys.stdin.read().split()]))'
