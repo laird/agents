@@ -130,7 +130,9 @@ checkout's `.issues/`, and without the grant every claim fails with `could not b
 claimed; another worker may own it` (#652).
 Only the main checkout's own `.issues/` is granted automatically. If
 `.autocoder.json` names another `issueDir`, set `AUTOCODER_CODEX_ISSUE_DIR` to that
-directory to allow it (`start-parallel --issue-dir` sets it for the swarm). The file can come from the repository, so it does not get to
+directory to allow it, or start the swarm with `--issue-dir`. That records the
+directory in `~/.local/state/autocoder/codex-issue-dirs`, so workers you restart or
+add later get it too; delete the line there to withdraw it. The file can come from the repository, so it does not get to
 choose what the sandbox may write.
 
 To choose your own flags, set `AUTOCODER_CODEX_FLAGS`. It replaces the default

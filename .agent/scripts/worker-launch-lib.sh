@@ -242,7 +242,7 @@ claude_launch_args() {
 # so without these the worker loop there would never see the opt-in.
 claude_env_exports() {
   local v
-  for v in AUTOCODER_CLAUDE_PERMISSION_MODE AUTOCODER_WORKER_MODEL AUTOCODER_MANAGER_MODEL WORKER_MODEL MANAGER_MODEL AUTOCODER_CODEX_ISSUE_DIR; do
+  for v in AUTOCODER_CLAUDE_PERMISSION_MODE AUTOCODER_WORKER_MODEL AUTOCODER_MANAGER_MODEL WORKER_MODEL MANAGER_MODEL; do
     [ -n "${!v:-}" ] && printf 'export %s=%q\n' "$v" "${!v}"
   done
   return 0

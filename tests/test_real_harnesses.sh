@@ -68,6 +68,7 @@ cleanup() {
   trap '' INT TERM
   for p in $PIDS; do kill "$p" 2>/dev/null; done
   for p in $PIDS; do wait "$p" 2>/dev/null; done
+  rm -f "$ROOT"/*/home/.claude.json   # also when a job ended before its own after_run
   if [ "${AUTOCODER_HARNESS_KEEP:-0}" = 1 ]; then echo "Kept: $ROOT"; else rm -rf "$ROOT"; fi
 }
 trap cleanup EXIT
