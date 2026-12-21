@@ -96,6 +96,12 @@ allow "$MAIN" "$SHARED"; allow "$MAIN" "$SHARED"
 is "a recorded approval grants it with no variable set" "$(issue_dir "$LINKED")" "$SHARED"
 is "and is recorded once" "$(wc -l < "$XDG_STATE_HOME/autocoder/codex-issue-dirs" | tr -d ' ')" 1
 rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"; allow "$TMP/repo" "$SHARED"
+ln -s "$SHARED" "$MAIN/planted"; ln -s "$MAIN" "$TMP/alias"
+allow "$MAIN" "$MAIN/planted" 2>/dev/null; allow "$MAIN" "$TMP/alias/planted" 2>/dev/null
+is "a link planted in the checkout does not get its target approved" "$(issue_dir "$LINKED" 2>/dev/null)" ""
+ln -s "$SHARED" "$TMP/own link"; allow "$MAIN" "$TMP/own link"
+is "the operator's own link outside the checkout does" "$(issue_dir "$LINKED")" "$SHARED"
+rm "$MAIN/planted" "$TMP/alias" "$TMP/own link" "$XDG_STATE_HOME/autocoder/codex-issue-dirs"; allow "$TMP/repo" "$SHARED"
 is "an approval for another project does not count" "$(issue_dir "$LINKED" 2>/dev/null)" ""
 rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
 printf '{"issueSource":"file","issueDir":"../shared issues"}' > "$MAIN/.autocoder.json"
