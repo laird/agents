@@ -15,11 +15,9 @@ RUNTIME_TARGET_DIR="$TARGET_REPO/scripts"
 RUNTIME_SCRIPTS=(
   droid-autocoder.sh
   droid-fix-loop.sh
-  droid-manage-workers.sh
   droid-manage-workers-loop.sh
   droid-monitor-workers.sh
   droid-monitor-loop.sh
-  droid-stop-loop.sh
 )
 
 if [ ! -d "$TARGET_REPO" ]; then

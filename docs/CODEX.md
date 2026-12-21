@@ -40,11 +40,9 @@ Codex marketplace install:
 
 - `scripts/codex-autocoder.sh` - run one Codex autocoder pass
 - `scripts/codex-fix-loop.sh` - repeat autocoder passes using shell control
-- `scripts/codex-manage-workers.sh` - one manager pass for worker coordination
 - `scripts/codex-manage-workers-loop.sh` - repeat manager coordination
 - `scripts/codex-monitor-workers.sh` - inspect Codex worker status
 - `scripts/codex-monitor-loop.sh` - repeat worker monitoring
-- `scripts/codex-stop-loop.sh` - stop Codex loop scripts
 - `scripts/start-parallel-codex.sh` - backward-compatible Codex swarm launcher (defaults to tmux, supports cmux)
 - `plugins/autocoder/scripts/start-parallel-agents.sh --agent codex` - shared multi-platform swarm launcher
 
@@ -162,8 +160,11 @@ The manager loop dispatches specific issue numbers to idle Codex worker worktree
 
 ### Stop running loops
 
+From the worktree's root, create the stop file the running loop watches:
+
 ```bash
-bash scripts/codex-stop-loop.sh all
+touch .codex/loops/fix-loop.stop       # ends scripts/codex-fix-loop.sh
+touch .codex/loops/monitor-loop.stop   # ends scripts/codex-monitor-loop.sh
 ```
 
 ### Start a parallel Codex swarm

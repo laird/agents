@@ -56,11 +56,9 @@ Droid support is additive. It does not replace or reinterpret:
 scripts/
 ├── droid-autocoder.sh           # Run one Droid autocoder pass
 ├── droid-fix-loop.sh            # Repeat autocoder passes using shell control
-├── droid-manage-workers.sh      # One manager pass for worker coordination
 ├── droid-manage-workers-loop.sh # Repeat manager coordination
 ├── droid-monitor-workers.sh     # Inspect Droid worker status
 ├── droid-monitor-loop.sh        # Repeat worker monitoring
-├── droid-stop-loop.sh           # Stop Droid loop scripts
 ├── droid-start-parallel.sh      # Start a tmux/cmux-based Droid worker swarm
 ├── droid-shell-aliases.sh       # Shell aliases for swarm startup
 └── install-droid.sh             # Install Droid skills, droids, and aliases
@@ -176,9 +174,6 @@ bash scripts/droid-monitor-loop.sh 15
 # Monitor worker status once
 bash scripts/droid-monitor-workers.sh
 
-# Stop running loops
-bash scripts/droid-stop-loop.sh all
-
 # Start a parallel Droid swarm
 bash scripts/droid-start-parallel.sh tmux 3
 ```
@@ -270,9 +265,7 @@ bash scripts/droid-monitor-workers.sh
 
 ### Stop Running Loops
 
-```bash
-bash scripts/droid-stop-loop.sh all
-```
+Press Ctrl-C in the loop's terminal, or kill its process.
 
 ## Design Notes
 

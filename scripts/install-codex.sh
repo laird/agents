@@ -16,11 +16,9 @@ RUNTIME_TARGET_DIR="$TARGET_REPO/scripts"
 RUNTIME_SCRIPTS=(
   codex-autocoder.sh
   codex-fix-loop.sh
-  codex-manage-workers.sh
   codex-manage-workers-loop.sh
   codex-monitor-workers.sh
   codex-monitor-loop.sh
-  codex-stop-loop.sh
 )
 
 if [ ! -d "$TARGET_REPO" ]; then
