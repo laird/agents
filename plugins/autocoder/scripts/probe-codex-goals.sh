@@ -12,9 +12,15 @@ fi
 
 VERSION=$(codex --version 2>/dev/null | tr ' ' '-') || VERSION=""
 # No version, no cache (#666): every failing `codex --version` would share one file.
+# XDG says to ignore a relative XDG_CACHE_HOME; with no usable base, cache nothing.
+CACHE_BASE="${XDG_CACHE_HOME:-}"
+case "$CACHE_BASE" in
+  /*) ;;
+  *) CACHE_BASE="${HOME:+$HOME/.cache}" ;;
+esac
 CACHE_FILE=""
-if [ -n "$VERSION" ]; then
-  CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/autocoder"
+if [ -n "$VERSION" ] && [ -n "$CACHE_BASE" ]; then
+  CACHE_DIR="$CACHE_BASE/autocoder"
   if mkdir -p "$CACHE_DIR" 2>/dev/null; then
     CACHE_FILE="$CACHE_DIR/codex-goals-probe-${VERSION//\//-}"
   fi

@@ -80,6 +80,18 @@ rm -rf "$CACHE_DIR"; mkdir -p "$XDG_CACHE_HOME"; : > "$CACHE_DIR"   # a file whe
 stub_codex "$V" true
 check "unusable cache dir: still answers" "$(probe)" 0
 
+# 7. No HOME and no XDG_CACHE_HOME (cron, env -i): answers without an unbound-variable error.
+stub_codex "$V" true
+out=$(env -u HOME -u XDG_CACHE_HOME PATH="$TMP/bin:$PATH" bash "$PROBE" 2>&1; echo "rc=$?")
+check "no HOME: answers 0 with no error" "$out" "rc=0"
+
+# 8. A relative XDG_CACHE_HOME is ignored (XDG spec); HOME's cache is used instead.
+mkdir -p "$TMP/home" "$TMP/cwd"
+stub_codex "$V" true
+( cd "$TMP/cwd" && XDG_CACHE_HOME=relcache HOME="$TMP/home" PATH="$TMP/bin:$PATH" bash "$PROBE" ) >/dev/null 2>&1
+check "relative XDG_CACHE_HOME: nothing under the cwd" "$([ -e "$TMP/cwd/relcache" ] && echo yes || echo no)" no
+check "relative XDG_CACHE_HOME: HOME cache used" "$(cat "$TMP/home/.cache/autocoder/codex-goals-probe-codex-cli-0.0.0-test-666-$$" 2>/dev/null)" 0
+
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]
