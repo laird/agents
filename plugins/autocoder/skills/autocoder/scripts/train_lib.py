@@ -626,6 +626,68 @@ def landing_proof(cfg: Config, tip, ref=None, siblings=()) -> str:
     return ""
 
 
+def _merged_commit(cfg: Config, ours, theirs):
+    """An unreferenced commit merging <theirs> into <ours>, or "" when they do not merge cleanly."""
+    keep_ours = [x for d in cfg.regenerated_drivers for x in ("-c", f"merge.{d}.driver=true")]
+    merged = git(cfg.repo, *keep_ours, "merge-tree", "--write-tree", "--no-messages", ours, theirs)
+    if merged.returncode != 0:
+        return ""
+    made = git(cfg.repo, "-c", "user.name=merge-train", "-c", "user.email=merge-train@localhost", "commit-tree",
+               merged.stdout.split("\n")[0].strip(), "-p", ours, "-p", theirs, "-m", "landing proof probe")
+    return made.stdout.strip() if made.returncode == 0 else ""
+
+
+def _changes_a_plain_path(cfg: Config, ref, tip) -> bool:
+    """True when <tip> changes, since its merge base with <ref>, a path no custom merge driver owns."""
+    base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
+    if not base:
+        return False
+    own = [p for p in git(cfg.repo, "diff", "--name-only", "--no-renames", "-z", base, tip).stdout.split("\0") if p]
+    drivers = merge_driver_attrs(cfg, ref, own)
+    return any(drivers.get(p, "") in BUILTIN_MERGE_DRIVERS for p in own)
+
+
+def carried_proof(cfg: Config, tip, ref=None, others=(), siblings=()) -> str:
+    """How <ref> carries <tip> TOGETHER WITH one or more of <others>; "" when that is not shown (#681).
+
+    landing_proof judges a tip alone, so a line the tip added and another branch then rewrote reads as missing
+    work: the base of a two-branch stack was left open and queued after both had landed in one squash commit.
+
+    `stack (carried by <sha>: <proof>)`   <tip> is in the history of another tip that landing_proof finds in <ref>.
+    `merged with <shas>: <proof>`         <tip> merges cleanly with other tips (a sibling stacked on an earlier
+                version of it, or two siblings stacked on it), and landing_proof finds that merge in <ref>.
+                Git's own merge decides whose line wins, so every line of <tip> that survives it must be in <ref>.
+                <tip> must change a path no custom merge driver owns: driver-owned differences are ignored, so
+                a tip with nothing else would have no evidence of its own.
+
+    <others> need not have been in the same landing: the proof is always of content <ref> holds. <siblings>, the
+    tips KNOWN to be in this landing, is what a duplicate-add proof of the carrying tip needs (#545)."""
+    ref = ref or cfg.ref
+    contains = lambda a, b: git(cfg.repo, "merge-base", "--is-ancestor", a, b).returncode == 0
+    others = [o for o in dict.fromkeys(others) if o and o != tip]
+    above = [o for o in others if contains(tip, o)]
+    for o in above:
+        # A tip inside <o>'s own history added the same runs by definition: it is no evidence for <o>.
+        proof = landing_proof(cfg, o, ref, [s for s in siblings if s and not contains(s, o)])
+        if proof:
+            return f"stack (carried by {o[:10]}: {proof})"
+    beside = [o for o in others if not contains(o, tip)]
+    if not beside or not _changes_a_plain_path(cfg, ref, tip):
+        return ""
+    # One at a time first, so a sibling that did not land cannot hide one that did; then all of them together.
+    for group in [[o] for o in beside if o not in above] + ([beside] if len(beside) > 1 else []):
+        whole, used = tip, []
+        for o in group:
+            merged = _merged_commit(cfg, whole, o)
+            if merged:
+                whole = merged
+                used.append(o[:10])
+        proof = landing_proof(cfg, whole, ref) if used else ""
+        if proof:
+            return f"merged with {', '.join(used)}: {proof}"
+    return ""
+
+
 def lines_present_in_conflicted_paths(cfg: Config, ref, tip, ref_tree, merged_tree, conflicted):
     """The plain paths whose re-merge conflict is an ADJACENT edit, not missing work, and the driver-owned
     paths set aside to judge them.

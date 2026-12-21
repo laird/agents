@@ -431,6 +431,89 @@ def test_landing_proof_reads_a_folded_duplicate_addition_as_landed(fx):
     assert T.landing_proof(cfg, "origin/feature/d", None, ["origin/feature/a"]) == ""
 
 
+def _tip(fx, name):
+    return sh("git", "rev-parse", f"origin/{name}", cwd=fx.work).stdout.strip()
+
+
+LINES = [f"line {i}\n" for i in range(12)]
+
+
+def _page(**edits):
+    """The twelve-line page with `l<i>` replaced."""
+    return "".join(edits.get(f"l{i}", ln.rstrip("\n")) + "\n" for i, ln in enumerate(LINES))
+
+
+def test_carried_proof_proves_a_stacks_base_by_its_landed_tip(fx):
+    """#681: the stack's tip rewrote the line its base added, and both landed in one squash commit. The base's
+    line is not in master, so alone it proves nothing; the landed tip carries it."""
+    cfg = fx.cfg()
+    fx.commit_on("master", {"p.txt": _page()})
+    fx.branch("feature/base", {"p.txt": _page(l5="base wrote this")})
+    fx.branch("feature/top", {"p.txt": _page(l5="top rewrote it")}, base="feature/base")
+    base, top = _tip(fx, "feature/base"), _tip(fx, "feature/top")
+    assert T.carried_proof(cfg, base, others=[top]) == ""   # nothing has landed yet
+    fx.land("feature/top", how="squash")
+    assert T.landing_proof(cfg, base, None, [top]) == ""
+    assert T.carried_proof(cfg, base, others=[top]) == f"stack (carried by {top[:10]}: content)"
+    assert T.carried_proof(cfg, base) == "" and T.carried_proof(cfg, base, others=[base]) == ""
+    # the proof is one-way: a landed base says nothing about a tip above it
+    fx.branch("feature/higher", {"new.txt": "x\n"}, base="feature/top")
+    assert T.carried_proof(cfg, _tip(fx, "feature/higher"), others=[base, top]) == ""
+
+
+def test_carried_proof_merges_a_sibling_stacked_on_an_earlier_version(fx):
+    """#681: `top` was cut before `base` got its second commit, so it does not contain base's tip."""
+    cfg = fx.cfg()
+    fx.commit_on("master", {"p.txt": _page()})
+    fx.branch("feature/base", {"p.txt": _page(l2="base wrote this")})
+    fx.branch("feature/top", {"p.txt": _page(l2="top rewrote it")}, base="feature/base")
+    fx.commit_on("feature/base", {"p.txt": _page(l2="base wrote this", l9="base, second commit")})
+    base, top = _tip(fx, "feature/base"), _tip(fx, "feature/top")
+    fx.land("feature/top", how="squash")
+    assert T.carried_proof(cfg, base, others=[top]) == ""   # its second commit is not there
+    fx.commit_on("master", {"p.txt": _page(l2="top rewrote it", l9="base, second commit")})
+    assert T.landing_proof(cfg, base, None, [top]) == ""
+    assert T.carried_proof(cfg, base, others=[top]) == f"merged with {top[:10]}: content"
+
+
+def test_carried_proof_merges_two_siblings_that_each_rewrote_part_of_the_base(fx):
+    """#681: neither sibling is provable alone (the other rewrote a line it carries); the three together are."""
+    cfg = fx.cfg()
+    fx.commit_on("master", {"p.txt": _page()})
+    fx.branch("feature/base", {"p.txt": _page(l1="base 1", l10="base 10")})
+    fx.branch("feature/a", {"p.txt": _page(l1="a rewrote 1", l10="base 10")}, base="feature/base")
+    fx.branch("feature/b", {"p.txt": _page(l1="base 1", l10="b rewrote 10")}, base="feature/base")
+    fx.commit_on("master", {"p.txt": _page(l1="a rewrote 1", l10="b rewrote 10")}, "squash of the train")
+    tips = [_tip(fx, f"feature/{n}") for n in ("base", "a", "b")]
+    for t in tips:
+        others = [o for o in tips if o != t]
+        assert T.landing_proof(cfg, t, None, others) == ""
+        proof = T.carried_proof(cfg, t, others=others)
+        assert proof.startswith("merged with ") and proof.endswith(": content"), proof
+
+
+def test_carried_proof_never_proves_a_member_whose_work_is_missing(fx):
+    """A landed sibling lends nothing to a member that merges cleanly beside it but is not in master, nor to one
+    that conflicts with it, nor to one that changed only a driver-owned path."""
+    cfg = fx.cfg()
+    sh("git", "config", "merge.theirs.driver", "cp %B %A", cwd=fx.work)
+    attrs = (fx.work / ".gitattributes").read_text() if (fx.work / ".gitattributes").exists() else ""
+    fx.commit_on("master", {".gitattributes": attrs + "gen.txt merge=theirs\n", "p.txt": _page(), "gen.txt": "g\n"})
+    fx.branch("feature/landed", {"p.txt": _page(l5="landed")})
+    fx.branch("feature/file", {"other.txt": "x\n"})
+    fx.branch("feature/line", {"p.txt": _page(l10="missing")})
+    fx.branch("feature/clash", {"p.txt": _page(l5="clash")})
+    fx.branch("feature/gen", {"gen.txt": "mine\n"})
+    fx.land("feature/landed", how="squash")
+    names = ("landed", "file", "line", "clash", "gen")
+    tips = {n: _tip(fx, f"feature/{n}") for n in names}
+    assert T.landing_proof(cfg, tips["landed"]) == "patch"
+    for n in names[1:]:
+        others = [t for o, t in tips.items() if o != n]
+        assert T.landing_proof(cfg, tips[n], None, others) == "", n
+        assert T.carried_proof(cfg, tips[n], None, others, others) == "", n
+
+
 def test_landing_gap_names_a_duplicate_readd_beside_a_driver_owned_difference(fx):
     """#545: a re-merge that only re-adds lines master holds, beside a driver-owned file the re-merge rewrites,
     is not proven (neither every path driver-owned nor every path a duplicate), but landing_gap says what it

@@ -63,6 +63,78 @@ def test_a_squash_landing_that_lacks_a_members_work_leaves_that_member_open_and_
     assert str(first["issue"]) == str(issues[1]) and first["state"] in ("queue", "launched")
 
 
+def _stack(fx):
+    """Two members: m1 is stacked on m0 and rewrites the line m0 added."""
+    sh("git", "checkout", "-q", "-B", "master", "origin/master", cwd=fx.work)
+    base = fx.member(0, extra={"README.md": "base\nm0 wrote this\n"})
+    top = fx.member(1)
+    sh("git", "checkout", "-q", "-B", "feature/m1", "origin/feature/m0", cwd=fx.work)
+    (fx.work / "README.md").write_text("base\nm1 rewrote it\n")
+    sh("git", "commit", "-qam", "m1 on m0", cwd=fx.work)
+    sh("git", "push", "-q", "-f", "origin", "feature/m1", cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    return [base, top]
+
+
+def test_a_stacks_base_is_closed_when_the_tip_rewrote_its_line(fx):
+    """#681: the base of a landed stack was left open and queued because its line was no longer in master."""
+    issues = _stack(fx)
+    top = tips(fx, 2)[1]
+    (fx.state / "squash").write_text("")
+    code, cyc = fx.run()
+    assert code == 0 and len(fx.gates()) == 1
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 2
+    assert f"landing proof: stack (carried by {top[:10]}: " in fx.comments(issues[0])
+    assert T.plan_queue(fx.rc().cfg) == []
+
+
+def test_a_dead_cycles_stack_base_is_closed_by_the_landed_tip(fx):
+    """#681: the reconcile of a cycle that died after its landing proves the base the same way."""
+    issues = _stack(fx)
+    both = tips(fx, 2)
+    sh("git", "merge", "-q", "--squash", "origin/feature/m1", cwd=fx.work)
+    sh("git", "commit", "-qm", "squash of the train", cwd=fx.work)
+    sh("git", "push", "-q", "origin", "master", cwd=fx.work)
+    state = R.State(fx.rc())
+    state.dir.mkdir(parents=True, exist_ok=True)
+    state.save_cycle({"started": R.now_iso(), "limit": 8, "sets": [], "trainBranches": [], "members": [
+        {"issue": str(i), "branch": f"feature/m{n}", "tip": both[n], "status": "gating", "note": ""} for n, i in enumerate(issues)]})
+    fx.run()
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 2 and fx.gates() == []
+
+
+def test_a_member_with_no_proof_is_called_unproven(fx):
+    issues = fx.members(2)
+    (fx.state / "squash").write_text("")
+    (fx.state / "squash-omit").write_text("files/m1.txt\n")
+    logs = []
+    R.Cycle(fx.rc(), log=logs.append).run()
+    line = next(ln for ln in logs if "the gate says landed but" in ln)
+    assert f"#{issues[1]} is unproven in " in line and "left in the queue" in line
+
+
+def test_a_member_another_landing_already_carried_is_closed_not_queued_again(fx, monkeypatch):
+    """#681: the landed commit does not hold m1, but master does by the time the train closes out."""
+    issues = fx.members(2)
+    m1 = tips(fx, 2)[1]
+    (fx.state / "squash").write_text("")
+    (fx.state / "squash-omit").write_text("files/m1.txt\n")
+    real = R.Cycle.publish
+
+    def publish(self, train, members, landed, log_path):
+        sh("git", "fetch", "-q", "origin", cwd=fx.work)
+        sh("git", "checkout", "-q", "-B", "master", "origin/master", cwd=fx.work)
+        sh("git", "merge", "-q", "--no-ff", "-m", "another landing of m1", m1, cwd=fx.work)
+        sh("git", "push", "-q", "origin", "master", cwd=fx.work)
+        return real(self, train, members, landed, log_path)
+
+    monkeypatch.setattr(R.Cycle, "publish", publish)
+    fx.run()
+    sha = sh("git", "rev-parse", "origin/master", cwd=fx.work).stdout.strip()
+    assert [fx.state_of(i) for i in issues] == ["CLOSED"] * 2
+    assert f"landed on `master` as `{sha[:10]}`" in fx.comments(issues[1])
+
+
 def _labels_of(fx, issue):
     data = json.loads(T.tracker(fx.rc().cfg, "issue_get", str(issue)).stdout)
     return {lb["name"] if isinstance(lb, dict) else lb for lb in data.get("labels") or []}

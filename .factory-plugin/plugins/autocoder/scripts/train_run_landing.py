@@ -33,6 +33,7 @@ class Landing:
             return set()
         keep, done = [], set()
         rows = [r for r in rows if isinstance(r, dict) and r.get("tip") and r.get("issue") and r.get("branch")]
+        tips = [r["tip"] for r in rows]
         saved, self.record = self.record, {"members": []}
         try:
             for i, r in enumerate(rows):
@@ -41,7 +42,7 @@ class Landing:
                         continue
                 except (TypeError, ValueError):
                     continue
-                proof = T.landing_proof(self.cfg, r["tip"])
+                proof = T.landing_proof(self.cfg, r["tip"]) or T.carried_proof(self.cfg, r["tip"], others=tips)
                 if not proof:
                     keep.append(r)
                     continue
@@ -105,21 +106,29 @@ class Landing:
             self.say.report(f"{train}: landed on a RED `{c.integration}` (`{red_base.group(0)[:200]}`): the file(s) that failed on the integrated tree fail on `{c.ref}` alone too, so that red is the integration branch's, not this train's; it was red before this landing and is red after it. Open or cite its issue and fix it forward.")
         # Each member's siblings are the other members' tips: a duplicate-add proof needs one of them to have added
         # the run the re-merge adds again (#545).
-        proofs = {m["issue"]: T.landing_proof(c, m["tip"], landed, [o["tip"] for o in members if o is not m]) for m in members}
+        proofs, elsewhere = {}, {}
+        for m in members:
+            others = [o["tip"] for o in members if o is not m]
+            # A later member may have rewritten this one's lines (#681): then it is proven through that member.
+            proofs[m["issue"]] = T.landing_proof(c, m["tip"], landed, others) or T.carried_proof(c, m["tip"], landed, others, others)
+            if not proofs[m["issue"]] and T.git(c.repo, "merge-base", "--is-ancestor", m["tip"], c.ref).returncode == 0:
+                # Not this landing's, but already in the branch by another one: close it out, never queue it again.
+                proofs[m["issue"]], elsewhere[m["issue"]] = "ancestor", self.landing_commit(m["tip"])
         unlanded = [m for m in members if not proofs[m["issue"]]]
         for m in members:
             if m in unlanded:
                 continue
-            self._close_out(m, landed, train, proofs[m["issue"]])
+            sha, exact = elsewhere.get(m["issue"], (landed, True))
+            self._close_out(m, sha, train, proofs[m["issue"]], landed_is_this=exact)
         if unlanded:
             named = []
             for m in unlanded:
                 gap = T.landing_gap(c, m["tip"], landed)
                 named.append(f"#{m['issue']}" + (f" ({gap})" if gap else ""))
             missing = ", ".join(named)
-            self.log(f"{train}: the gate says landed but {missing} is not in {c.ref}: not closed, left in the queue")
-            self._set_status(unlanded, "requeued", "not found in the integration branch after the gate; nothing closed")
-            self.say.report(f"{train}: landed `{landed[:10]}` but {missing} is not in the integration branch; nothing closed for them.")
+            self.log(f"{train}: the gate says landed but {missing} is unproven in {landed[:10]}: not closed, left in the queue")
+            self._set_status(unlanded, "requeued", "unproven in the landed commit after the gate; nothing closed")
+            self.say.report(f"{train}: landed `{landed[:10]}` but {missing} is unproven in it (no proof that it carries that work); nothing closed for them.")
         else:
             self.say.report(f"{train}: landed `{landed[:10]}`: {' '.join('#' + m['issue'] for m in members)}")
         T.git(c.repo, "push", "-q", c.remote, "--delete", train)
