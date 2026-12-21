@@ -76,6 +76,9 @@ ag = open(sys.argv[2]).read()
 subs = [
     (".agent/shared/", "autocoder:references/"),
     ("$HOME/.agent/plugins/cache", "$HOME/.claude/plugins/cache"),
+    # Antigravity's script tree need not ship fix-loop-gate.sh, so its resolver
+    # probes issue-fns.sh alone (tests/test_script_dir_resolver.sh case 2).
+    ('if [ -f "$d/issue-fns.sh" ]; then echo "$d"', 'if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"'),
     ("GEMINI.md", "CLAUDE.md"),
     ('fix-config.sh" --platform gemini --out', 'fix-config.sh" --out'),
     ("using the platform's question tool", "using AskUserQuestion"),
