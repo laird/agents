@@ -26,7 +26,9 @@
 #   grok    `grok usage` needs Grok's background service, which a headless host may
 #           not run, and no other command reports the balance. A spent one shows in
 #           a pane ("402 Payment Required: … usage balance exhausted"), where
-#           quota-failover sees and records it.
+#           quota-failover sees and records it. The message has no reset time, so
+#           it counts for AUTOCODER_QUOTA_UNKNOWN_COOLDOWN_S (6 h), then grok is
+#           tried again.
 #   gemini, droid, pi  No usage command: installed and logged in only.
 # Exhaustion recorded by quota-failover (any repo on this host) wins over all of it.
 #

@@ -124,6 +124,13 @@ printf '%s\n' "$CLAUDE_WEEKLY" | exhausted grok \
 printf '%s\n' "$GROK_LIMIT" | exhausted grok && ok "grok credit strings are quota" || bad "grok credit strings are quota"
 printf '%s\n' "Error: API error (status 402 Payment Required): Grok Build usage balance exhausted" | exhausted grok \
   && ok "a spent grok balance is quota" || bad "a spent grok balance is quota"
+for width in 80 38 25; do   # as a pane that narrow draws it
+  printf '%s\n' "Error: API error (status 402 Payment Required): Grok Build usage balance exhausted" \
+    | fold -w "$width" | sed '2,$s/^/  /' | exhausted grok \
+    && ok "a spent grok balance wrapped at $width columns is quota" || bad "a spent grok balance wrapped at $width columns is quota"
+done
+printf 'the balance check passed\nusage: grok build\n' | exhausted grok \
+  && bad "the same words in another order are not quota" || ok "the same words in another order are not quota"
 printf '%s\n' "$GROK_LIMIT" | exhausted codex \
   && bad "grok text is not a codex hit" || ok "grok text is not a codex hit"
 printf '%s\n' "$CODEX_LIMIT" | exhausted codex && ok "codex rate-limit strings are quota" || bad "codex rate-limit strings are quota"

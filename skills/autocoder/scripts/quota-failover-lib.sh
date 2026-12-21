@@ -222,6 +222,12 @@ def exhausted(kind, raw):
     for pat in PATTERNS.get(kind, []):
         if re.search(pat, body, re.I):
             return True
+    if kind == "grok":
+        # grok's messages are wider than a worker's pane, and the pane text is as drawn:
+        # wrapped, even inside a word. Its patterns are plain phrases, so compare without
+        # white space (or a box border) (#669).
+        flat = re.sub(r"[\s│┃]+", "", body).lower()
+        return any(pat.replace(" ", "") in flat for pat in PATTERNS[kind])
     return False
 
 def zone_for(name):
