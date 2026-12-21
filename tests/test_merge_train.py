@@ -531,6 +531,28 @@ def test_carried_proof_takes_no_line_count_for_a_missing_hunk(fx, edit, stacked)
     assert T.landing_proof(cfg, m) == "" and T.carried_proof(cfg, m, others=[landed]) == ""
 
 
+@pytest.mark.parametrize("stacked", [False, True])
+def test_carried_proof_does_not_revive_a_reverted_landing(fx, stacked):
+    """#681 review: `later` was cut from a master that held m's landing, and master then reverted it. Judged from
+    later's merge base, m changes nothing and the revert looks like master's own edit."""
+    cfg = fx.cfg()
+    fx.commit_on("master", {"p.txt": _page()})
+    fx.branch("feature/m", {"p.txt": _page(l1="m 1")})
+    fx.commit_on("feature/m", {"p.txt": _page(l1="m 1", l5="m 5")})
+    fx.land("feature/m", how="squash")
+    fx.branch("feature/later", {"later.txt": "1\n"})
+    if stacked:   # later also merged m's branch
+        sh("git", "checkout", "-q", "feature/later", cwd=fx.work)
+        sh("git", "merge", "-q", "--no-ff", "-m", "merge m", "origin/feature/m", cwd=fx.work)
+        sh("git", "push", "-q", "origin", "feature/later", cwd=fx.work)
+        sh("git", "checkout", "-q", "master", cwd=fx.work)
+    fx.commit_on("master", {"p.txt": _page()}, "revert m")
+    fx.land("feature/later", how="squash")
+    m, later = _tip(fx, "feature/m"), _tip(fx, "feature/later")
+    assert T.landing_proof(cfg, later) in ("patch", "content")
+    assert T.landing_proof(cfg, m) == "" and T.carried_proof(cfg, m, others=[later]) == ""
+
+
 def test_carried_proof_refuses_a_driver_only_base_the_tip_landed_without(fx):
     """#681 review: the tip landed without its base, and the only path that differs is the driver-owned one the
     tip's proof ignores: the base's entire work."""

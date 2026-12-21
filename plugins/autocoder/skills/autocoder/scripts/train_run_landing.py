@@ -133,7 +133,7 @@ class Landing:
             self._set_status(unlanded, "requeued", "unproven in the landed commit after the gate; nothing closed")
             self.say.report(f"{train}: landed `{landed[:10]}` but {missing} is unproven in it (no proof that it carries that work); nothing closed for them.")
         else:
-            self.say.report(f"{train}: landed `{landed[:10]}`: {' '.join('#' + m['issue'] for m in here)}")
+            self.say.report(f"{train}: landed `{landed[:10]}`: {' '.join('#' + m['issue'] for m in here) or 'nothing of its members (each was already there)'}")
         T.git(c.repo, "push", "-q", c.remote, "--delete", train)
         self.landed_hook(train, here, unlanded, landed)
 
