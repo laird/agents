@@ -185,3 +185,13 @@ def test_runner_fails_when_a_suite_fails(tmp_path):
     assert "1 passed, 1 failed" in result.stdout, (
         "runner stopped at the failure or skipped the passing suite: " + result.stdout
     )
+
+
+def test_ci_checks_macos_portability():
+    """macOS regressions are only visible on macOS (#652), so the job must exist
+    and run the conformance and stop-hook tests with the system bash 3.2."""
+    code = _workflow_code()
+    assert re.search(r"runs-on:\s*macos-latest", code), "no CI job runs on macOS"
+    job = code[code.index("macos-portability:"):]
+    for needed in ("/bin/bash -n", "test_adapter_conformance", "test_stop_hook_portable"):
+        assert needed in job, f"the macOS job no longer runs {needed}"

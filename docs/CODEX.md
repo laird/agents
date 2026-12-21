@@ -124,13 +124,19 @@ cannot claim in a linked worktree. The interactive swarm launch
 (`start-parallel` with Codex `/goal` support) ignores `AUTOCODER_CODEX_FLAGS`
 and always grants the git dir.
 
+With the file issue backend, both launch paths add one more grant: the issue
+directory, when it lies outside the worktree. A linked worktree shares the main
+checkout's `.issues/`, and without the grant every claim fails with `could not be
+claimed; another worker may own it` (#652).
+
 To choose your own flags, set `AUTOCODER_CODEX_FLAGS`. It replaces the default
 and is split on whitespace. An approval flag in it (`--ask-for-approval`, `-a`)
 is moved before `exec`. The `--add-dir` grants are still appended,
 unless your flags already contain `--add-dir` or turn the sandbox off
 (`--sandbox danger-full-access`, or the bypass flag). Set it to an empty string
 to pass no flags at all, so `~/.codex/config.toml` decides. In a linked
-worktree, that file must then make both git dirs writable itself
+worktree, that file must then make both git dirs, and the file backend's issue
+directory, writable itself
 (`writable_roots` under `[sandbox_workspace_write]`):
 
 ```bash
