@@ -341,6 +341,31 @@ HERDR_STUB_MODE=running HERDR_ARGV_CAPTURE="$CAPTURE" PATH="$STUB_DIR:$PATH" \
 assert_contains "empty pane: helper falls back to typing the launch command" \
   "pane send-text w1:p1 claude --model m" "$(cat "$CAPTURE")"
 
+# 9i. The launch command is split as shell words (#663). A %q-quoted path with a
+# space (the Codex --add-dir git dirs, #649) must reach `herdr agent start` as one
+# argument, and %q backslashes (claude_launch_args, #283) must not survive.
+WORDS_OUT="$STUB_DIR/launch-words"
+SPACED_GIT="$STUB_DIR/my project/.git"
+LAUNCH=$(printf 'codex --ask-for-approval never --add-dir %q --add-dir %q' "$SPACED_GIT" "$SPACED_GIT/worktrees/wt 1")
+bash -c "source '$LIB'
+start_herdr_agent() { shift 3; printf '%s\n' \"\$@\" > '$WORDS_OUT'; return 0; }
+launch_herdr_agent wt1-proj codex w1:p1 \"\$1\"" _ "$LAUNCH" >/dev/null \
+  || fail "launch_herdr_agent exited non-zero on a spaced --add-dir"
+EXPECT=$(printf '%s\n' --ask-for-approval never --add-dir "$SPACED_GIT" --add-dir "$SPACED_GIT/worktrees/wt 1")
+if [ "$(cat "$WORDS_OUT" 2>/dev/null)" = "$EXPECT" ]; then
+  pass "spaced --add-dir paths reach herdr agent start as single arguments"
+else
+  fail "spaced --add-dir split or mangled; herdr got: $(tr '\n' '|' < "$WORDS_OUT" 2>/dev/null)"
+fi
+LAUNCH=$(printf 'claude --model %q --append-system-prompt %q' "sonnet" "work the issue's plan")
+bash -c "source '$LIB'
+start_herdr_agent() { shift 3; printf '%s\n' \"\$@\" > '$WORDS_OUT'; return 0; }
+launch_herdr_agent wt1-proj claude w1:p1 \"\$1\"" _ "$LAUNCH" >/dev/null
+EXPECT=$(printf '%s\n' --model sonnet --append-system-prompt "work the issue's plan")
+[ "$(cat "$WORDS_OUT" 2>/dev/null)" = "$EXPECT" ] \
+  && pass "%q-quoted words lose their quoting and keep their spaces" \
+  || fail "%q-quoted words mangled; herdr got: $(tr '\n' '|' < "$WORDS_OUT" 2>/dev/null)"
+
 # ── 10. Under herdr, claude workers are interactive (fix-loop), not claude -p ─
 # The headless `claude -p` worker loop is undetectable by herdr, so the mux
 # argument must flip claude to an interactive launch there — and must NOT

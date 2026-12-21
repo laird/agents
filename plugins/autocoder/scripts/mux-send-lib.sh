@@ -163,12 +163,23 @@ AUTOCODER_HERDR_OCCUPANCY_DELAY="${AUTOCODER_HERDR_OCCUPANCY_DELAY:-3}"
 #      shell as the last resort (works, but stays anonymous in the UI).
 launch_herdr_agent() {
   local name="$1" kind="$2" pane="$3" launch_cmd="$4"
-  local -a argv
-  read -r -a argv <<< "$launch_cmd"
-  # The launch command was built for a shell (claude_launch_args %q-quotes, #283),
-  # but here it is split without one: drop the quoting backslashes. Launch words
-  # are validated plain words, so a literal backslash never belongs in them.
-  argv=("${argv[@]//\\/}")
+  local -a argv=()
+  # The launch command was built for a shell: claude_launch_args %q-quotes its
+  # words (#283) and the Codex launch %q-quotes its --add-dir paths (#649). Split
+  # it the way that shell would, so a quoted path with a space stays one word
+  # (#663). Without python3, fall back to whitespace splitting with the quoting
+  # backslashes dropped, which is right whenever no word contains a space.
+  # (A read -d '' loop, not mapfile -d: the scripts stay portable to bash 3.2.)
+  local word
+  while IFS= read -r -d '' word; do argv+=("$word"); done < <(
+    printf '%s' "$launch_cmd" | python3 -c '
+import shlex, sys
+for w in shlex.split(sys.stdin.read()):
+    sys.stdout.write(w + "\0")' 2>/dev/null)
+  if [ ${#argv[@]} -eq 0 ]; then
+    read -r -a argv <<< "$launch_cmd"
+    argv=("${argv[@]//\\/}")
+  fi
 
   if start_herdr_agent "$name" "$kind" "$pane" "${argv[@]:1}"; then
     echo "   ✓ Registered herdr agent '$name'"
