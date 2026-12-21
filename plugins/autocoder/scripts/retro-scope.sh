@@ -63,7 +63,7 @@ read_input() {
 # The issue list as a JSON array of numbers, for the python filters below.
 issues_json() {
   printf '%s' "$ISSUES" | tr ',' ' ' | tr -s ' \t\n' '\n' | sed 's/^#//' \
-    | grep -E '^[0-9]+$' | python3 -c 'import json,sys; print(json.dumps(sorted({int(l) for l in sys.stdin})))'
+    | grep -E '^[0-9]+$' | python3 -I -c 'import json,sys; print(json.dumps(sorted({int(l) for l in sys.stdin})))'
 }
 
 case "$CMD" in
@@ -90,7 +90,7 @@ case "$CMD" in
   history)
     need_issues
     keep=$(issues_json)
-    read_input | python3 -c '
+    read_input | python3 -I -c '
 import json, re, sys
 keep = set(json.loads(sys.argv[1]))
 text = sys.stdin.read()
@@ -120,7 +120,7 @@ sys.stdout.write("\n---\n\n".join(out))
       fi
       [ -n "$REPO" ] || { echo "retro-scope: cannot tell this repo's id; pass --repo or --any-repo" >&2; exit 2; }
     fi
-    read_input | python3 -c '
+    read_input | python3 -I -c '
 import json, sys
 keep = set(json.loads(sys.argv[1]))
 repo = sys.argv[2]

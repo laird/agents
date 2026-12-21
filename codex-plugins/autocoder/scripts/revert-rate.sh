@@ -55,7 +55,7 @@ LOG_ARGS=(log --no-merges
 [ -n "$SINCE" ] && LOG_ARGS+=("--since=$SINCE")
 LOG=$(git "${LOG_ARGS[@]}" "$REF" --) || { echo "revert-rate: git log failed on '$REF'" >&2; exit 1; }
 
-printf '%s' "$LOG" | python3 -c '
+printf '%s' "$LOG" | python3 -I -c '
 import json, re, sys
 last, since, ref, as_json = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
 # --issues (#492): None counts every issue; a set counts only those.

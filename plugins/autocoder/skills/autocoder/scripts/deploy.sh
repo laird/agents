@@ -87,7 +87,7 @@ CONFIG="${AUTOCODER_CONFIG:-${MAIN_WT:-$TOP}/.autocoder.json}"
 # configured; 3 when --env was omitted and no single environment has a deploy command.
 # A function, not a heredoc inside $(...): bash 3.2 misparses quotes in one.
 env_rows() {
-  python3 - "$CONFIG" "$ENVIRONMENT" <<'PY'
+  python3 -I - "$CONFIG" "$ENVIRONMENT" <<'PY'
 import json, os, sys
 path, name = sys.argv[1], sys.argv[2]
 try:

@@ -59,7 +59,7 @@ TOP=$(printf '%s\n' "$_rb_wts" | sed -n '1s/^worktree //p')
 
 # Prints "off", or "<window> <threshold> <minReverts>". Exit 2 on a bad setting.
 rb_config() {
-  python3 - "$TOP/.autocoder.json" <<'PY'
+  python3 -I - "$TOP/.autocoder.json" <<'PY'
 import json, sys
 cfg = {"window": 20, "threshold": 0.15, "minReverts": 2}
 try:
@@ -97,7 +97,7 @@ PY
 rb_open_issue() {
   local rows
   rows=$(AUTOCODER_REQUIRED_LABEL="" issue_list --state all --label "$LABEL") || return 1
-  printf '%s' "$rows" | python3 -c '
+  printf '%s' "$rows" | python3 -I -c '
 import json, sys
 rows = json.load(sys.stdin)
 for r in rows:
@@ -111,7 +111,7 @@ for r in rows:
 # .autocoder.json. Returns 1 when there is no tracker to read.
 rb_load_issues() {
   local src
-  src=$(python3 -c '
+  src=$(python3 -I -c '
 import json, sys
 try:
     print(json.load(open(sys.argv[1])).get("issueSource", ""))
@@ -146,7 +146,7 @@ check)
   [ -n "$REF" ] && RATE_ARGS+=(--ref "$REF")
   J=$(bash "${_RB_DIR}/revert-rate.sh" "${RATE_ARGS[@]}") \
     || { echo "revert-breaker: could not compute the revert rate" >&2; exit 1; }
-  VERDICT=$(python3 -c '
+  VERDICT=$(python3 -I -c '
 import json, sys
 j = json.loads(sys.argv[1]); t = float(sys.argv[2]); m = int(sys.argv[3])
 rate = j.get("rate")
@@ -192,7 +192,7 @@ Set \`\"revertBreaker\": \"off\"\` in \`.autocoder.json\` to disable the breaker
   OUT=$(issue_create --title "Revert breaker: ${REVERTS} of ${LANDED} landed issues reverted, landing switched to pr mode" \
       --body "$BODY" --label "$LABEL" --label needs-approval) \
     || { echo "revert-breaker: could not file the breaker issue" >&2; exit 1; }
-  NUM=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["number"])' 2>/dev/null)
+  NUM=$(printf '%s' "$OUT" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["number"])' 2>/dev/null)
   echo "🚨 Revert breaker tripped: ${SUMMARY_LINE}. Opened #${NUM:-?}; landing uses pr mode until it is closed."
   exit 0 ;;
 
@@ -222,7 +222,7 @@ The revert circuit breaker${BREAKER:+ (#${BREAKER})} is open and no \`gh\` is av
   fi
   URL=$("$GH" pr view "$FEATURE" --json url,state --jq 'select(.state == "OPEN") | .url' 2>/dev/null)
   if [ -z "$URL" ]; then
-    TITLE=$(issue_get "$ISSUE" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin).get("title",""))' 2>/dev/null)
+    TITLE=$(issue_get "$ISSUE" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("title",""))' 2>/dev/null)
     REF_LINE="Issue #${ISSUE}"
     [ "${ISSUE_SOURCE:-}" = github ] && REF_LINE="Closes #${ISSUE}"
     PR_BODY="${REF_LINE}

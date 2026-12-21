@@ -95,7 +95,7 @@ load_environments() {
       "!"*) echo "❌ ${CONFIG}: ${name#!}" >&2; return 1 ;;
     esac
     ENV_NAME+=("$name"); ENV_REF+=("$ref"); ENV_REQUIRES+=("$req"); ENV_TEST+=("$test"); ENV_AUTO+=("$auto")
-  done < <(python3 - "$CONFIG" <<'PY'
+  done < <(python3 -I - "$CONFIG" <<'PY'
 import json, os, sys
 path = sys.argv[1]
 if not os.path.exists(path):

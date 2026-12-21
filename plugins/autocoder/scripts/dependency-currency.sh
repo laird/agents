@@ -188,7 +188,7 @@ run_tool() {
     return 0   # empty output and exit 0: nothing is outdated
   fi
   local perr="$TMP/$source.parse"
-  python3 -c "$PARSE" "$eco" "$source" "$out" "${extra[@]}" 2> "$perr" \
+  python3 -I -c "$PARSE" "$eco" "$source" "$out" "${extra[@]}" 2> "$perr" \
     || skip "$source" "$(reason_of "$perr")"
 }
 
@@ -263,7 +263,7 @@ fi
 
 # pip
 if [ -f pyproject.toml ] || compgen -G 'requirements*.txt' >/dev/null; then
-  mapfile -t DECLARED < <(python3 -c "$PY_NAMES" 2> "$TMP/py-names.err")
+  mapfile -t DECLARED < <(python3 -I -c "$PY_NAMES" 2> "$TMP/py-names.err")
   if [ "${#DECLARED[@]}" -eq 0 ]; then
     if [ -s "$TMP/py-names.err" ]; then
       skip pip "$(reason_of "$TMP/py-names.err")"

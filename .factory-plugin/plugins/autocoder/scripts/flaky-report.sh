@@ -29,7 +29,7 @@ case "$DAYS" in ''|*[!0-9]*) echo "flaky-report: --days takes a whole number" >&
 
 # shellcheck source=merge-events-lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/merge-events-lib.sh"
-python3 - "$(merge_events_file)" "$DAYS" "$REPO" "$JSON" <<'PY'
+python3 -I - "$(merge_events_file)" "$DAYS" "$REPO" "$JSON" <<'PY'
 import datetime, json, sys
 path, days, repo, as_json = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4] == "1"
 cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)

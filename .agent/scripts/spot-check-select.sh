@@ -121,7 +121,7 @@ if [ -z "$_cfg_json" ]; then
   fi
 fi
 if [ -n "$_cfg_json" ]; then
-  if ! _cfg=$(printf '%s' "$_cfg_json" | python3 -c '
+  if ! _cfg=$(printf '%s' "$_cfg_json" | python3 -I -c '
 import json, sys
 sc = json.load(sys.stdin).get("spotCheck") or {}
 if not isinstance(sc, dict):

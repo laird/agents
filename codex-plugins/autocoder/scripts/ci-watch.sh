@@ -106,7 +106,7 @@ last_check="$now"
 state_save
 
 RUNS=$(ghc run list --commit "$SHA" --branch "$INTEGRATION" --limit 100 --json databaseId,conclusion,name,status 2>/dev/null) || exit 0
-VERDICT=$(printf '%s' "$RUNS" | python3 -c '
+VERDICT=$(printf '%s' "$RUNS" | python3 -I -c '
 import json, sys
 try:
     runs = json.load(sys.stdin)
@@ -135,7 +135,7 @@ find_ci_issue() {
   # Not the claim queue: a test-failure issue that is held or has an open dependency still
   # counts (#466, #473).
   rows=$(issue_list_open_labelled test-failure 2>/dev/null) || return 1
-  printf '%s' "$rows" | python3 -c '
+  printf '%s' "$rows" | python3 -I -c '
 import json, sys
 t = sys.argv[1]
 try:
@@ -164,7 +164,7 @@ failure_report() {
   while IFS=$'\t' read -r id name; do
     [ -n "$id" ] || continue
     printf -- '- workflow `%s` (run %s)\n' "$name" "$id"
-    ghc run view "$id" --json jobs 2>/dev/null | python3 -c '
+    ghc run view "$id" --json jobs 2>/dev/null | python3 -I -c '
 import json, re, sys
 RED = {"failure", "timed_out", "startup_failure"}
 def clean(v):
@@ -180,7 +180,7 @@ for j in jobs:
     for s in j.get("steps", []) or []:
         if (s.get("conclusion") or "") in RED:
             print("    - failed step: `%s`" % clean(s.get("name", "?")))' || true
-  done < <(printf '%s' "$RUNS" | python3 -c '
+  done < <(printf '%s' "$RUNS" | python3 -I -c '
 import json, re, sys
 RED = {"failure", "timed_out", "startup_failure"}
 def clean(v):

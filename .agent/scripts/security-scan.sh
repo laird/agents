@@ -267,7 +267,7 @@ if wanted osv-scanner; then
 fi
 
 # ── Map every collected result to finding lines ──────────────────────────────
-python3 - "$WORK" <<'PY'
+python3 -I - "$WORK" <<'PY'
 import glob, json, os, re, sys
 
 work = sys.argv[1]
