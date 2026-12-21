@@ -13,6 +13,7 @@ This directory contains general helper scripts for the repository.
 - **`start-parallel-codex.sh`**: Backward-compatible Codex swarm launcher that defaults to tmux and delegates to the shared parallel starter.
 - **`codex-shell-aliases.sh`**: Shell alias snippet for `startct`, `startcc`, `joinct`, and `joincc`.
 - **`install-codex.sh`**: Install Codex skills, shared parallel-agent command symlinks, and shell alias sourcing.
+- **`grok-fix-loop.sh`**: Run the shared headless loop (`worker-loop.sh`) with Grok: a fresh `grok -p` per claimed issue, no model call while idle.
 - **`droid-autocoder.sh`**: Run one Droid autocoder pass using `droid exec`.
 - **`droid-fix-loop.sh`**: Repeat Droid autocoder passes with shell-managed sleep/stop behavior.
 - **`droid-manage-workers.sh`**: Run one Droid manager pass to inspect worker status and blocked issues.

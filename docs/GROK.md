@@ -55,6 +55,23 @@ an enabled plugin, and `plugins/autocoder/settings.json` already defines the
 same Stop hook, so a second file would run the hook twice on Claude Code.
 Grok does not read `settings.json`. Its loops use `scheduler_create` instead.
 
+### Headless loop
+
+`scripts/grok-fix-loop.sh` (also in the installed plugin's `scripts/`) runs
+`worker-loop.sh --agent grok`. Each tick runs the gate in shell, so an idle tick makes
+no model call. Claimed work runs in a fresh session per issue:
+
+```bash
+grok -p "/fix N" --trust --always-approve --background-wait-timeout 7200 \
+  --output-format streaming-messages-json
+```
+
+`--model` (or `AUTOCODER_WORKER_MODEL`) adds `-m`. Grok stops background work 10
+minutes after its last turn by default, which would cut off a long test suite, so the
+loop allows two hours (`AUTOCODER_GROK_BACKGROUND_S`). Control files are
+`.autocoder/loops/grok-fix-loop.{stop,pause,dispatch,status}` in the worktree. A swarm
+pane still starts the interactive TUI (see Swarm launch).
+
 ## Where the scripts are
 
 An installed plugin is copied to `~/.grok/installed-plugins/<name>-<hash>/`.
