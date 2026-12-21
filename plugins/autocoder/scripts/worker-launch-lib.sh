@@ -7,8 +7,16 @@
 #
 # Usage:
 #   source "$(dirname "$0")/worker-launch-lib.sh"
-#   resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" ["$MUX"]
+#   resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" ["$MUX"] ["$TARGET_DIR"]
 #   # -> sets globals AGENT_LAUNCH_CMD and WORKER_CMD
+#
+# $AGENTS_REPO_ROOT is the plugin's tree, used only to find scripts. The fourth
+# argument is the project the agents will work on: the target repository or one
+# of its worktrees (default: the current directory). Anything that belongs to
+# that project, such as the git dir Codex must be allowed to write, is resolved
+# from it, never from the plugin tree, which is a different repository (or no
+# repository at all under an installed plugin) whenever autocoder works on
+# another project (#649).
 #
 # The optional third argument is the multiplexer in use. herdr is the only
 # value that changes the result: its UI lists a pane as a named, interactive
@@ -50,6 +58,56 @@ _wll_script() {
     printf '%s/%s' "$WORKER_LAUNCH_LIB_DIR" "$name"
   else
     printf '%s/scripts/%s' "$repo_root" "$name"
+  fi
+}
+
+# _wll_plugin_script <name> <repo_root>: like _wll_script, for a script that ships
+# only in the plugin's scripts tree (start-issue-work.sh, merge-to-integration.sh),
+# so its fallback is the checkout's plugins/autocoder/scripts, not scripts/.
+_wll_plugin_script() {
+  local name="$1" repo_root="$2"
+  if [ -f "$WORKER_LAUNCH_LIB_DIR/$name" ]; then
+    printf '%s/%s' "$WORKER_LAUNCH_LIB_DIR" "$name"
+  else
+    printf '%s/plugins/autocoder/scripts/%s' "$repo_root" "$name"
+  fi
+}
+
+# codex_launch_cmd <worktree>: the interactive Codex launch for an agent working in
+# <worktree> (#647, #649). workspace-write lets Codex write the worktree but not
+# its git dirs, so git cannot create a branch or commit there. Two grants:
+#   --add-dir <common git dir>   objects, refs and config, shared by every worktree
+#   --add-dir <worktree git dir> <common>/worktrees/<name>/ (HEAD, index) of a
+#                                linked worktree. Codex keeps that dir read-only
+#                                even inside a granted common dir; only granting
+#                                it by its own path makes it writable (codex-cli
+#                                0.179; a grant of <common>/worktrees is not enough).
+# Each path is %q-quoted: the command is typed into a shell.
+codex_launch_cmd() {
+  local wt="$1" cmd="codex --ask-for-approval never" common="" own="" fns
+  fns="$(_wll_script agent-git-dir-fns.sh "")"
+  # shellcheck source=agent-git-dir-fns.sh
+  if [ -f "$fns" ] && source "$fns" && common=$(agent_common_git_dir "$wt"); then
+    cmd="$cmd --add-dir $(printf '%q' "$common")"
+    own=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || own=""
+    if [ -n "$own" ] && [ "$own" != "$common" ]; then
+      cmd="$cmd --add-dir $(printf '%q' "$own")"
+    fi
+  else
+    echo "⚠️  Cannot resolve the git dir of $wt; launching codex without --add-dir, so git may be unable to write the index in a linked worktree" >&2
+  fi
+  printf '%s' "$cmd"
+}
+
+# worker_launch_cmd_for <worktree>: the AGENT_LAUNCH_CMD for the worker that runs
+# in <worktree>, after resolve_worker_launch. Only an interactive Codex launch
+# depends on the worktree (codex_launch_cmd); every other agent's is the same
+# for all workers.
+worker_launch_cmd_for() {
+  if [ "${WORKER_LAUNCH_AGENT:-}" = "codex" ] && [ "${WORKER_LAUNCH_MODE:-}" = "interactive" ]; then
+    codex_launch_cmd "$1"
+  else
+    printf '%s' "$AGENT_LAUNCH_CMD"
   fi
 }
 
@@ -173,7 +231,9 @@ resolve_worker_launch() {
   local agent="$1"
   local repo_root="$2"
   local mux="${3:-}"
+  local target_dir="${4:-$PWD}"
 
+  WORKER_LAUNCH_AGENT="$agent"
   AGENT_LAUNCH_CMD=""
   WORKER_CMD=""
   WORKER_LAUNCH_MODE="shell"
@@ -240,21 +300,18 @@ resolve_worker_launch() {
         # is --ask-for-approval never, which is the same idea: do not stop for a
         # tool-approval prompt. The shell-loop fallback sets the same flag on
         # `codex exec` (CODEX_FLAGS_DEFAULT in codex-autocoder.sh).
-        # workspace-write can write the worktree cwd but not a linked worktree's
-        # git dir, so git commit cannot create index.lock. --add-dir makes this
-        # repo's common git dir writable (index, objects, and worktree metadata).
-        # The command is typed into a shell, so the dir is quoted (#647).
-        local git_common="" git_dir_fns
-        git_dir_fns="$(_wll_script agent-git-dir-fns.sh "$repo_root")"
-        # shellcheck source=agent-git-dir-fns.sh
-        [ -f "$git_dir_fns" ] && source "$git_dir_fns" && git_common=$(agent_common_git_dir "$repo_root") || git_common=""
-        if [ -n "$git_common" ]; then
-          AGENT_LAUNCH_CMD="codex --ask-for-approval never --add-dir $(printf '%q' "$git_common")"
-        else
-          echo "⚠️  Cannot resolve the git dir of $repo_root; launching codex without --add-dir, so git may be unable to write the index in a linked worktree" >&2
-          AGENT_LAUNCH_CMD="codex --ask-for-approval never"
-        fi
-        WORKER_CMD="/goal Work the issue queue repeatedly. For each issue N, before editing files, run: bash '$repo_root/plugins/autocoder/scripts/start-issue-work.sh' N. This helper is mandatory because it claims the issue, switches to the issue branch (feature/issue-N unless .autocoder.json branch.pattern says otherwise), and posts the Implementation Started marker peers use to validate the lock. If it fails, do not work that issue; choose another claimable issue. Then fix the issue, run the repo tests, commit, and land with merge-to-integration.sh so the gate merges onto the integration branch. Do not open a pull request. Remove the working label only when the issue is handed off or complete, and repeat until the queue is empty or you are paused."
+        # The git dirs Codex may write are those of the TARGET project, not the
+        # plugin tree's (#649); codex_launch_cmd explains the grants. A launcher
+        # that starts workers in other worktrees asks worker_launch_cmd_for.
+        AGENT_LAUNCH_CMD="$(codex_launch_cmd "$target_dir")"
+        # The /goal names scripts by absolute path. They ship beside this lib in a
+        # checkout, an installed plugin and every platform package; the
+        # agents-repo path ($repo_root/plugins/autocoder/scripts) exists only in a
+        # checkout of this repository (#649).
+        local start_work merge_gate
+        start_work="$(_wll_plugin_script start-issue-work.sh "$repo_root")"
+        merge_gate="$(_wll_plugin_script merge-to-integration.sh "$repo_root")"
+        WORKER_CMD="/goal Work the issue queue repeatedly. For each issue N, before editing files, run: bash '$start_work' N. This helper is mandatory because it claims the issue, switches to the issue branch (feature/issue-N unless .autocoder.json branch.pattern says otherwise), and posts the Implementation Started marker peers use to validate the lock. If it fails, do not work that issue; choose another claimable issue. Then fix the issue, run the repo tests, commit, and land with bash '$merge_gate' so the gate merges onto the integration branch. Do not open a pull request. Remove the working label only when the issue is handed off or complete, and repeat until the queue is empty or you are paused."
         WORKER_LAUNCH_MODE="interactive"
         WORKER_COMMAND_MODE="agent-input"
         MANAGER_LAUNCH_CMD="$AGENT_LAUNCH_CMD"

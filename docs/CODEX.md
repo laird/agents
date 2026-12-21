@@ -101,7 +101,15 @@ index and branch metadata in the main repository's git dir
 (`<main>/.git/worktrees/<name>/`), outside the worktree, and `workspace-write`
 cannot write there. Without `--add-dir`, `git checkout -b` and `git commit` fail,
 so a worker cannot create its issue branch. The interactive launch
-(`worker-launch-lib.sh`) passes the same flag.
+(`worker-launch-lib.sh`) passes the same flag for the git dir of the project
+the swarm works on (the directory you launch from), not the autocoder plugin's
+own tree. For a worker in a linked worktree it also passes `--add-dir` for that
+worktree's own git dir (`<main>/.git/worktrees/<name>/`, where `HEAD` and the
+index live): Codex keeps that dir read-only even inside a granted common git
+dir, so without it `git switch -c` fails with "Unable to create .../HEAD.lock:
+Read-only file system". Its `/goal` names `start-issue-work.sh` and
+`merge-to-integration.sh` by the path they ship at, so it works from an
+installed plugin as well as from a checkout of this repository.
 
 This widens the sandbox: Codex can then write the whole git dir, including
 `.git/hooks/` and `.git/config`, and a hook or a config setting such as

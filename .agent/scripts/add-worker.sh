@@ -104,9 +104,8 @@ ensure_statusline --quiet
 source "$SCRIPT_DIR/issue-source-lib.sh"
 # shellcheck source=swarm-manifest-lib.sh
 source "$SCRIPT_DIR/swarm-manifest-lib.sh"
-resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" || exit 1
-
 PROJECT_ROOT=$(resolve_main_worktree)
+resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PROJECT_ROOT" || exit 1
 # Remember this swarm root for reboot recovery (#275): on a tmux host nothing
 # else names it after a reboot. Best effort.
 # shellcheck source=reboot-lib.sh
@@ -241,7 +240,7 @@ if [ "$MUX" = "tmux" ]; then
   tmux select-layout -t "$AGENTS_WINDOW" even-horizontal
 
   if [ -n "$AGENT_LAUNCH_CMD" ]; then
-    tmux send-keys -t "$PANE_ID" "$AGENT_LAUNCH_CMD" C-m
+    tmux send-keys -t "$PANE_ID" "$(worker_launch_cmd_for "$WORKER_DIR")" C-m
     sleep 5
   fi
 
@@ -308,7 +307,7 @@ elif [ "$MUX" = "cmux" ]; then
   fi
 
   if [ -n "$AGENT_LAUNCH_CMD" ]; then
-    cmux send --workspace "$WS_REF" "$AGENT_LAUNCH_CMD" >/dev/null
+    cmux send --workspace "$WS_REF" "$(worker_launch_cmd_for "$WORKER_DIR")" >/dev/null
     cmux send-key --workspace "$WS_REF" enter >/dev/null
     sleep 5
   fi
@@ -363,9 +362,9 @@ elif [ "$MUX" = "herdr" ]; then
     if [ "$WORKER_LAUNCH_MODE" = "interactive" ]; then
       # Register as a named herdr agent so the new worker gets its own entry
       # in the agent list, like the workers created at swarm start.
-      launch_herdr_agent "$(herdr_agent_name "wt${WORKER_NUM}-${PROJECT_NAME}")" "$AGENT" "$PANE_ID" "$AGENT_LAUNCH_CMD"
+      launch_herdr_agent "$(herdr_agent_name "wt${WORKER_NUM}-${PROJECT_NAME}")" "$AGENT" "$PANE_ID" "$(worker_launch_cmd_for "$WORKER_DIR")"
     else
-      send_herdr_command "$PANE_ID" "$AGENT_LAUNCH_CMD"
+      send_herdr_command "$PANE_ID" "$(worker_launch_cmd_for "$WORKER_DIR")"
       sleep 5
     fi
   fi

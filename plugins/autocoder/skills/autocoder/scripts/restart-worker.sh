@@ -155,7 +155,7 @@ source "$SCRIPT_DIR/worker-launch-lib.sh"
 
 # Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
 ensure_statusline --quiet
-resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" || exit 1
+resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$WORKTREE" || exit 1
 
 # Quota failover passes the resume slash command. A shell-loop agent (pi,
 # droid, codex without goals) resumes through that loop instead; typing a

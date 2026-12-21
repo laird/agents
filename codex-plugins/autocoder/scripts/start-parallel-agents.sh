@@ -333,7 +333,7 @@ case "$AGENT" in
     ;;
 esac
 
-resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" || exit 1
+resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1
 if [ "$AGENT" = "codex" ]; then
   if [ "$WORKER_COMMAND_MODE" = "agent-input" ]; then
     echo "✅ Codex /goal available — using native goal loop"
@@ -594,6 +594,7 @@ if [ "$MUX" = "tmux" ]; then
   # hardcoded ":0" target fail with "can't find window: 0".
   AGENTS_WINDOW=$(tmux new-session -d -s "$SESSION_NAME" -n "agents" -P -F '#{window_id}')
   WORKER_TARGETS=()
+  WORKER_DIRS=()   # each worker's directory, for its launch command (#649)
   WORKER_JSONS=()
 
   # First pane (leftmost) - worker 1 in wt-1
@@ -616,6 +617,7 @@ if [ "$MUX" = "tmux" ]; then
     send_tmux_command "$PANE_ID" "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
     while IFS= read -r _cl; do send_tmux_command "$PANE_ID" "$_cl"; done < <(claude_env_exports)
   fi
+  WORKER_DIRS+=("$WORKER_DIR")
   WORKER_JSONS+=("$(manifest_worker_json 1 "$WORKER_DIR" "$WORKER_LAUNCH_MODE" "$WORKER_COMMAND_MODE" false "$PANE_ID" "" "$WORKER_STATE")")
 
   # Create panes for remaining workers
@@ -639,6 +641,7 @@ if [ "$MUX" = "tmux" ]; then
       send_tmux_command "$PANE_ID" "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
       while IFS= read -r _cl; do send_tmux_command "$PANE_ID" "$_cl"; done < <(claude_env_exports)
     fi
+    WORKER_DIRS+=("$WORKER_DIR")
     WORKER_JSONS+=("$(manifest_worker_json "$i" "$WORKER_DIR" "$WORKER_LAUNCH_MODE" "$WORKER_COMMAND_MODE" false "$PANE_ID" "" "$WORKER_STATE")")
   done
 
@@ -653,7 +656,7 @@ if [ "$MUX" = "tmux" ]; then
     echo "   Starting worker $((i+1))/$NUM_AGENTS..."
     target="${WORKER_TARGETS[$i]}"
     if [ "$WORKER_LAUNCH_MODE" = "interactive" ] && [ -n "$AGENT_LAUNCH_CMD" ]; then
-      send_tmux_command "$target" "$AGENT_LAUNCH_CMD"
+      send_tmux_command "$target" "$(worker_launch_cmd_for "${WORKER_DIRS[$i]}")"
       sleep 5
       WORKER_JSONS[$i]="$(echo "${WORKER_JSONS[$i]}" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
     fi
@@ -849,7 +852,7 @@ elif [ "$MUX" = "cmux" ]; then
     # Launch agent
     if [ "$WORKER_LAUNCH_MODE" = "interactive" ] && [ -n "$AGENT_LAUNCH_CMD" ]; then
       echo "   Starting $AGENT in worker $i..."
-      send_cmux_command "$WS_REF" "$AGENT_LAUNCH_CMD"
+      send_cmux_command "$WS_REF" "$(worker_launch_cmd_for "$WORKER_DIR")"
       sleep 5
       WORKER_JSONS[$((i-1))]="$(echo "${WORKER_JSONS[$((i-1))]}" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
     fi
@@ -1048,7 +1051,7 @@ elif [ "$MUX" = "herdr" ]; then
     # so no sleep heuristics are needed before prompting it.
     if [ "$WORKER_LAUNCH_MODE" = "interactive" ] && [ -n "$AGENT_LAUNCH_CMD" ]; then
       echo "   Starting $AGENT in worker $i..."
-      launch_herdr_agent "$(herdr_agent_name "wt${i}-${PROJECT_NAME}")" "$AGENT" "$PANE_ID" "$AGENT_LAUNCH_CMD"
+      launch_herdr_agent "$(herdr_agent_name "wt${i}-${PROJECT_NAME}")" "$AGENT" "$PANE_ID" "$(worker_launch_cmd_for "$WORKER_DIR")"
       WORKER_JSONS[$((i-1))]="$(echo "${WORKER_JSONS[$((i-1))]}" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
     fi
 

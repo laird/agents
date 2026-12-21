@@ -1357,7 +1357,7 @@ resolve_manager_launch() {
   # shellcheck source=worker-launch-lib.sh
   source "$SCRIPT_DIR/worker-launch-lib.sh"
   choose_manager_agent
-  resolve_worker_launch "$AGENT_NAME" "$AGENTS_REPO_ROOT" "$MUX" >/dev/null || return 1
+  resolve_worker_launch "$AGENT_NAME" "$AGENTS_REPO_ROOT" "$MUX" "$PROJECT_ROOT" >/dev/null || return 1
   # Sentinel wakes are UNATTENDED: for claude, force argv mode on every mux
   # (R2-F2). worker-launch-lib switches herdr to agent-input for UI reasons
   # (clickable agent list), but text sent after spawn can be eaten by the

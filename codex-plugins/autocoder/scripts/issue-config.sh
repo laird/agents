@@ -19,7 +19,7 @@ _ic_INHERITED_SOURCE="${ISSUE_SOURCE:-}"
 # first lets git run to completion undisturbed; the -m1 filter then runs
 # against a static string with no live producer to race against.
 _ic_WORKTREE_LIST=$(git worktree list --porcelain 2>/dev/null)
-_ic_MAIN_WORKTREE=$(printf '%s\n' "$_ic_WORKTREE_LIST" | grep -m1 "^worktree" | cut -d' ' -f2)
+_ic_MAIN_WORKTREE=$(printf '%s\n' "$_ic_WORKTREE_LIST" | sed -n '1s/^worktree //p')   # whole path: it may contain spaces (#649)
 _ic_JSON="${_ic_MAIN_WORKTREE}/.autocoder.json"
 
 # ── 1. Read cached config ──────────────────────────────────────────────────

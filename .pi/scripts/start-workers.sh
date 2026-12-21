@@ -104,7 +104,7 @@ if [ -n "$MUX" ] && [ "$MUX" != "$MANIFEST_MUX" ]; then
 fi
 AGENT="${AGENT:-$MANIFEST_AGENT}"
 MUX="${MUX:-$MANIFEST_MUX}"
-resolve_worker_launch "$MANIFEST_AGENT" "$AGENTS_REPO_ROOT" "$MUX" || exit 1
+resolve_worker_launch "$MANIFEST_AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$MAIN_WORKTREE" || exit 1
 
 mkdir -p "$(dirname "$LOCK_PATH")"
 exec 9>"$LOCK_PATH"

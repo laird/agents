@@ -124,7 +124,7 @@ exit 0
 SH
 chmod +x "$TMP/bin/codex"
 rm -f /tmp/codex-goals-probe-codex-cli-0.0.0-test-goals
-PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$REPO"
+PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$REPO" "" "$REPO"
 assert_eq "$WORKER_LAUNCH_MODE" "interactive" "Codex with goal support launches interactively"
 assert_eq "$WORKER_COMMAND_MODE" "agent-input" "Codex with goal support receives agent input"
 git_common=$(git -C "$REPO" rev-parse --path-format=absolute --git-common-dir)
@@ -132,10 +132,84 @@ assert_eq "$AGENT_LAUNCH_CMD" "codex --ask-for-approval never --add-dir $git_com
 # A git dir with a space survives the shell the command is typed into (#647).
 SPACED="$TMP/spaced repo"; git init -q "$SPACED"
 mkdir -p "$SPACED/plugins/autocoder/scripts"
-PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$SPACED"
+PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$REPO" "" "$SPACED"
 eval "set -- $AGENT_LAUNCH_CMD"
 assert_eq "$#|$4|$5" "5|--add-dir|$(git -C "$SPACED" rev-parse --path-format=absolute --git-common-dir)" "Codex launch quotes a git dir containing a space"
-PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$REPO"
+
+# #649: the git dir is the TARGET project's, never the plugin tree's. The plugin
+# tree here is an installed-plugin layout (a copy of the scripts, no checkout,
+# not a git repository); the target is a linked worktree, in a path with a space,
+# of a different repository. --add-dir must name that repository's common git
+# dir, and the /goal must name the scripts that ship beside the lib.
+CACHE="$TMP/cache/plugin-marketplace/autocoder/9.9.9"
+mkdir -p "$CACHE"
+cp -R "$SCRIPT_DIR" "$CACHE/scripts"
+TARGET="$TMP/target project"
+git init -q "$TARGET"
+git -C "$TARGET" -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C "$TARGET" worktree add -q "$TMP/target wt-1" -b wt1
+TARGET_COMMON=$(cd "$TARGET/.git" && pwd -P)
+TARGET_OWN=$(git -C "$TMP/target wt-1" rev-parse --absolute-git-dir)
+INSTALLED_CASE=$(cd "$TMP/target wt-1" && PATH="$TMP/bin:$PATH" bash -c '
+  source "$1/scripts/worker-launch-lib.sh"
+  resolve_worker_launch codex "$1" "" "$2" 2>&1 >/dev/null
+  printf "%s\n%s\n" "$AGENT_LAUNCH_CMD" "$WORKER_CMD"
+  # No fourth argument: the current directory is the target.
+  resolve_worker_launch codex "$1" 2>/dev/null
+  printf "%s\n" "$AGENT_LAUNCH_CMD"
+  # A launcher that starts the worker in another worktree asks for its own line.
+  resolve_worker_launch codex "$1" "" "$3" 2>/dev/null
+  printf "%s\n%s\n" "$AGENT_LAUNCH_CMD" "$(worker_launch_cmd_for "$2")"
+' _ "$CACHE" "$TMP/target wt-1" "$TARGET")
+LAUNCH_LINE=$(sed -n 1p <<< "$INSTALLED_CASE")
+GOAL_LINE=$(sed -n 2p <<< "$INSTALLED_CASE")
+DEFAULT_LINE=$(sed -n 3p <<< "$INSTALLED_CASE")
+MAIN_LINE=$(sed -n 4p <<< "$INSTALLED_CASE")
+PER_WORKER_LINE=$(sed -n 5p <<< "$INSTALLED_CASE")
+# A linked worktree gets two grants: the common git dir, and its own
+# <common>/worktrees/<name>/, which Codex keeps read-only otherwise.
+eval "set -- $LAUNCH_LINE"
+assert_eq "$#|$4|$5|$6|$7" "7|--add-dir|$TARGET_COMMON|--add-dir|$TARGET_OWN" "Codex grants the target linked worktree's common and own git dirs, not the plugin tree's"
+eval "set -- $DEFAULT_LINE"
+assert_eq "$#|$5|$7" "7|$TARGET_COMMON|$TARGET_OWN" "Codex --add-dir defaults to the current directory's project"
+# The main worktree's own git dir IS the common dir: one grant.
+eval "set -- $MAIN_LINE"
+assert_eq "$#|$5" "5|$TARGET_COMMON" "Codex launch in the main worktree grants the common git dir once"
+eval "set -- $PER_WORKER_LINE"
+assert_eq "$#|$5|$7" "7|$TARGET_COMMON|$TARGET_OWN" "worker_launch_cmd_for gives a worker in a linked worktree its own git dir"
+case "$(resolve_worker_launch gemini "$REPO"; worker_launch_cmd_for "$TMP/target wt-1")" in
+  "gemini --sandbox=false -y") ;;
+  *) echo "FAIL: worker_launch_cmd_for changes a non-Codex launch" >&2; exit 1 ;;
+esac
+case "$GOAL_LINE" in
+  *"bash '$CACHE/scripts/start-issue-work.sh' N"*) ;;
+  *) echo "FAIL: installed-plugin /goal does not name the shipped start-issue-work.sh: $GOAL_LINE" >&2; exit 1 ;;
+esac
+case "$GOAL_LINE" in
+  *"bash '$CACHE/scripts/merge-to-integration.sh'"*) ;;
+  *) echo "FAIL: installed-plugin /goal does not name the shipped merge-to-integration.sh: $GOAL_LINE" >&2; exit 1 ;;
+esac
+case "$GOAL_LINE" in
+  *plugins/autocoder/scripts*) echo "FAIL: installed-plugin /goal names the agents-repo checkout path: $GOAL_LINE" >&2; exit 1 ;;
+esac
+[ -f "$CACHE/scripts/start-issue-work.sh" ] || { echo "FAIL: start-issue-work.sh does not ship beside worker-launch-lib.sh" >&2; exit 1; }
+# A target that is not a git checkout warns and leaves --add-dir out.
+mkdir -p "$TMP/not-a-repo"
+NOGIT_ERR=$(PATH="$TMP/bin:$PATH" GIT_CEILING_DIRECTORIES="$TMP" bash -c 'source "$1"; resolve_worker_launch codex "$2" "" "$3" 2>&1 >/dev/null; printf "|%s" "$AGENT_LAUNCH_CMD"' _ "$SCRIPT_DIR/worker-launch-lib.sh" "$REPO" "$TMP/not-a-repo")
+case "$NOGIT_ERR" in
+  *"Cannot resolve the git dir of $TMP/not-a-repo"*"|codex --ask-for-approval never") ;;
+  *) echo "FAIL: a non-git target should warn and omit --add-dir: $NOGIT_ERR" >&2; exit 1 ;;
+esac
+
+# Every platform package ships the scripts the /goal names next to its lib.
+ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+while IFS= read -r lib; do
+  d=$(dirname "$lib")
+  for s in start-issue-work.sh merge-to-integration.sh agent-git-dir-fns.sh; do
+    [ -f "$d/$s" ] || { echo "FAIL: ${d#$ROOT_DIR/} has worker-launch-lib.sh but no $s" >&2; exit 1; }
+  done
+done < <(find "$ROOT_DIR" -name worker-launch-lib.sh -not -path '*/.git/*' -not -path '*/node_modules/*')
+PATH="$TMP/bin:$PATH" resolve_worker_launch codex "$REPO" "" "$REPO"
 case "$WORKER_CMD$MANAGER_CMD" in
   *'gh pr create'*|*'close or PR'*) echo "FAIL: Codex goal tells the swarm to open a PR" >&2; exit 1 ;;
 esac

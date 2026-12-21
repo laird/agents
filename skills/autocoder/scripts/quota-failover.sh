@@ -326,7 +326,7 @@ plan_worker_switch() {
   # The swarm the worker belongs to (#475), so restart-worker reads its manifest.
   local sess=()
   [ -n "$session" ] && sess=(--session "$session")
-  if resolve_worker_launch "$agent" "$AGENTS_REPO_ROOT" "$mux" >/dev/null; then
+  if resolve_worker_launch "$agent" "$AGENTS_REPO_ROOT" "$mux" "$wt" >/dev/null; then
     if [ "$WORKER_COMMAND_MODE" = "agent-input" ]; then
       prompt=$(worker_resume_prompt "$agent" "$issue")
     fi
@@ -452,7 +452,7 @@ launch_manager_pane() {
 switch_manager() {
   local from="$1" to="$2" mux="$3" old="$4" root="$5" session="$6" manifest="$7" name="$8"
   SWITCH_AGENT="$to"
-  if ! resolve_worker_launch "$to" "$AGENTS_REPO_ROOT" "$mux" >/dev/null; then
+  if ! resolve_worker_launch "$to" "$AGENTS_REPO_ROOT" "$mux" "$root" >/dev/null; then
     quota_log "FAIL manager: could not resolve launch for $to"
     return 1
   fi
