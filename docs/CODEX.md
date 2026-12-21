@@ -39,7 +39,7 @@ Codex marketplace install:
 ### Runtime Scripts
 
 - `scripts/codex-autocoder.sh` - run one Codex autocoder pass
-- `scripts/codex-fix-loop.sh` - repeat autocoder passes using shell control
+- `scripts/codex-fix-loop.sh` - the headless worker loop (`worker-loop.sh --agent codex`)
 - `scripts/codex-manage-workers-loop.sh` - repeat manager coordination
 - `scripts/codex-monitor-workers.sh` - inspect Codex worker status
 - `scripts/codex-monitor-loop.sh` - repeat worker monitoring
@@ -143,6 +143,18 @@ AUTOCODER_CODEX_FLAGS="" bash scripts/codex-fix-loop.sh   # use config.toml
 ```bash
 bash scripts/codex-fix-loop.sh
 ```
+
+This is `worker-loop.sh --agent codex`. Each tick runs the fix-loop gate in shell, so
+a tick with no work to do makes no model call. When the gate claims an issue, the loop
+puts the worktree on the issue's branch and runs one fresh `codex exec` for it. A
+failed pass backs off, from 60 s up to the `--sleep` minutes (default 4).
+`--issue N` runs that issue once and stops. `--model` picks the Codex model.
+
+Control the loop with files in `.autocoder/loops/` in the worktree:
+`codex-fix-loop.stop` ends it after the current pass, `codex-fix-loop.pause` skips
+ticks while it exists, and `codex-fix-loop.dispatch` holds an issue number to run
+next. The loop writes its state to `codex-fix-loop.status`. The old
+`.codex/loops/fix-loop.*` files are no longer read.
 
 ### Monitor worker status once
 

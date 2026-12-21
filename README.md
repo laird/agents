@@ -122,8 +122,8 @@ bash scripts/start-parallel-codex.sh 3
 There is no `scripts/codex-stop-loop.sh`. While a loop is running, stop it by creating the stop file it watches (each loop deletes that file on startup). Paths are relative to the git toplevel:
 
 ```bash
-touch .codex/loops/fix-loop.stop       # ends scripts/codex-fix-loop.sh
-touch .codex/loops/monitor-loop.stop   # ends scripts/codex-monitor-loop.sh
+touch .autocoder/loops/codex-fix-loop.stop   # ends scripts/codex-fix-loop.sh
+touch .codex/loops/monitor-loop.stop         # ends scripts/codex-monitor-loop.sh
 ```
 
 The fix loop checks during its sleep. The monitor loop checks at the start of the next interval, so a stop file created during `sleep` waits out the current interval. Ctrl-C stops a loop in the foreground.

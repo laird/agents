@@ -4,7 +4,7 @@ This directory contains general helper scripts for the repository.
 
 - **`watchdog-fix.sh`**: A script to restart the `/fix` workflow if it crashes (moved here from `.agent/scripts` in some contexts, but check `.agent/scripts` for the Antigravity-specific version).
 - **`codex-autocoder.sh`**: Run one Codex autocoder pass using the repo's new Codex skill packaging.
-- **`codex-fix-loop.sh`**: Repeat Codex autocoder passes with shell-managed sleep/stop behavior.
+- **`codex-fix-loop.sh`**: The headless Codex worker loop: `worker-loop.sh --agent codex` (state files in `.autocoder/loops/`).
 - **`codex-manage-workers-loop.sh`**: Repeat Codex manager passes in a loop.
 - **`codex-monitor-workers.sh`**: Inspect Codex worker sessions and summarize the GitHub work queue.
 - **`codex-monitor-loop.sh`**: Repeat Codex worker monitoring on an interval.
