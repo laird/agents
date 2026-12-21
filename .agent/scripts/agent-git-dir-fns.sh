@@ -48,20 +48,31 @@ agent_git_dir() {
 }
 
 # agent_issue_dir <repo>: print the file backend's issue directory when it lies
-# outside <repo>, else nothing. A linked worktree shares the main checkout's
-# .issues/, which Codex's sandbox leaves read-only, so a worker there could not
-# claim, comment on or close an issue (#652). Same lookup as issue-config.sh: the main
-# checkout's .autocoder.json first, then ISSUE_SOURCE / ISSUE_DIR_PATH.
+# outside <repo> and may be granted to a sandboxed agent, else nothing. A linked
+# worktree shares the main checkout's .issues/, which Codex's sandbox leaves
+# read-only, so a worker there could not claim, comment on or close an issue (#652).
+# The location is looked up as issue-config.sh does it: the main checkout's
+# .autocoder.json, then ISSUE_SOURCE / ISSUE_DIR_PATH.
+#
+# Only <main checkout>/.issues itself is granted without asking. .autocoder.json can
+# come from the repository, or be edited by an agent working in the main checkout, so
+# an issueDir of / or $HOME (or a symlinked .issues) must not widen the sandbox. Any
+# other directory needs AUTOCODER_CODEX_ISSUE_DIR=<that directory> from the operator.
+# python3 -I: this runs outside the sandbox, usually inside the repository, and a
+# json.py there must not be imported.
 agent_issue_dir() {
-  local repo="$1" top main dir
+  local repo="$1" top main dir allowed
   top=$(cd "$repo" 2>/dev/null && pwd -P) || return 0
   main=$(git -C "$repo" worktree list --porcelain 2>/dev/null) || return 0
   main=$(printf '%s\n' "$main" | sed -n '1s/^worktree //p')
-  dir=$(python3 -c '
+  main=$(cd "$main" 2>/dev/null && pwd -P) || return 0
+  dir=$(python3 -I -c '
 import json, os, sys
 try:
     conf = json.load(open(os.path.join(sys.argv[1], ".autocoder.json")))
 except (OSError, ValueError):
+    conf = {}
+if not isinstance(conf, dict):
     conf = {}
 source = conf.get("issueSource") or ""
 if source == "file":
@@ -71,7 +82,16 @@ elif not source and os.environ.get("ISSUE_SOURCE") == "file":
 ' "$main" 2>/dev/null) || return 0
   case "$dir" in /*) ;; *) return 0 ;; esac
   dir=$(cd "$dir" 2>/dev/null && pwd -P) || return 0
-  case "$dir/" in "$top"/*) ;; *) printf '%s\n' "$dir" ;; esac
+  case "$dir/" in "$top"/*) return 0 ;; esac
+  if [ "$dir" != "$main/.issues" ]; then
+    allowed=""
+    [ -z "${AUTOCODER_CODEX_ISSUE_DIR:-}" ] || allowed=$(cd "$AUTOCODER_CODEX_ISSUE_DIR" 2>/dev/null && pwd -P) || allowed=""
+    if [ "$dir" != "$allowed" ]; then
+      echo "⚠️  Not granting Codex the issue directory $dir: it is not $main/.issues. Codex cannot claim issues there unless you set AUTOCODER_CODEX_ISSUE_DIR to it." >&2
+      return 0
+    fi
+  fi
+  printf '%s\n' "$dir"
 }
 
 # agent_codex_exec_flags <repo>: fill two arrays for `codex exec` run on <repo>,
