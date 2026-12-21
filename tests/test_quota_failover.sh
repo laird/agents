@@ -23,7 +23,6 @@ source "$LIB"
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
-export XDG_CACHE_HOME="$T/cache"   # probe-codex-goals.sh's verdict cache (#666)
 mkdir -p "$T/bin" "$T/home" "$T/panes"
 export HOME="$T/home"
 
