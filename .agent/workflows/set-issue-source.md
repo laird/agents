@@ -46,7 +46,7 @@ CURRENT=$(python3 -c "
 import json, os
 path = '$AUTOCODER_JSON'
 d = json.load(open(path)) if os.path.exists(path) else {}
-print(d.get('issueSource', 'not configured'))
+print(d.get('issueSource') or 'not configured')
 ")
 echo "Current issue source: $CURRENT"
 ```

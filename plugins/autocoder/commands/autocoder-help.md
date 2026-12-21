@@ -7,7 +7,7 @@ Start by examining the environment to give contextual guidance:
 ISSUE_SOURCE=$(python3 -c "
 import json, os
 d = json.load(open('.autocoder.json')) if os.path.exists('.autocoder.json') else {}
-print(d.get('issueSource', 'not configured'))
+print(d.get('issueSource') or 'not configured')
 " 2>/dev/null || echo "not configured")
 
 # Installed agent CLIs
