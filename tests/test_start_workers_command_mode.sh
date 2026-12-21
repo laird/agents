@@ -71,20 +71,31 @@ for flag in true false; do
 done
 
 # A restart relaunches the pane for the flag as it is now, and records that kind.
+restart() {  # restart <agent> [args]: prints the exit code
+  local agent="$1"; shift
+  ( cd "$TMP/repo" && AUTOCODER_AGENT_READY_TIMEOUT=1 bash "$SCRIPTS/restart-worker.sh" --worktree "$TMP/repo" \
+      --session s1 --agent "$agent" --mux tmux --pane s1:1.1 "$@" ) > "$TMP/out" 2>&1
+  echo $?
+}
 setup shell; goals true
-: > "$TMP/tmux.log"
-( cd "$TMP/repo" && AUTOCODER_AGENT_READY_TIMEOUT=1 bash "$SCRIPTS/restart-worker.sh" --worktree "$TMP/repo" \
-    --session s1 --agent codex --mux tmux --pane s1:1.1 ) > "$TMP/out" 2>&1
-check "restart: succeeds" "$?" 0
+check "restart: succeeds" "$(restart codex)" 0
 check "restart: records the new kind" "$(jq -r '.workers[0].commandMode' "$MF")" agent-input
 goals false
 check "started after a restart and a second flag change" "$(start)" "0 started"
 check "...gets the command for the pane as restarted" "$(sent)" goal
 
+# A quota failover relaunches under another agent; the mode belongs to the swarm's own agent.
+setup shell claude
+check "failover to another agent: succeeds" "$(restart grok --prompt "/fix 12")" 0
+check "failover to another agent: mode left alone" "$(jq -r '.workers[0].commandMode' "$MF")" shell
+
 # A hand-started worker (swarm-register.sh records commandMode fix-loop) is still resent its command.
 setup fix-loop grok
 check "hand-started worker: started" "$(start)" "0 started"
 check "hand-started worker: gets /fix-loop" "$(sent)" fix-loop
+setup fix-loop codex; goals true
+check "hand-started codex worker: started" "$(start)" "0 started"
+check "hand-started codex worker: the goals flag decides" "$(sent)" goal
 
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"

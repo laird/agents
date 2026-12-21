@@ -414,8 +414,10 @@ else
 fi
 
 # The relaunched pane may take the other kind of command than the old one did (Codex's goals
-# flag, #668); start-workers.sh sends what the manifest records.
-if [ -n "$WORKER_NUM" ]; then
+# flag, #668); start-workers.sh sends what the manifest records. Readers pair commandMode with
+# the manifest's swarm-wide agent and mux, so a failover to another agent leaves it alone.
+if [ -n "$WORKER_NUM" ] \
+   && [ "$(manifest_get "$MANIFEST_PATH" 'm.get("agent")')/$(manifest_get "$MANIFEST_PATH" 'm.get("mux")')" = "$AGENT/$MUX" ]; then
   manifest_set_worker_field "$MANIFEST_PATH" "$WORKER_NUM" commandMode "$WORKER_COMMAND_MODE" \
     || echo "   ⚠️  Could not record the worker's command mode in the manifest" >&2
 fi
