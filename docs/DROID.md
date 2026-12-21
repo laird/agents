@@ -271,14 +271,16 @@ bash scripts/droid-monitor-workers.sh
 ### Stop Running Loops
 
 ```bash
-bash scripts/droid-stop-loop.sh all
+touch .autocoder/loops/droid-fix-loop.stop   # ends the fix loop after its current pass
 ```
+
+Stop `droid-monitor-loop.sh` with Ctrl-C.
 
 ## Design Notes
 
 - Droid uses `droid exec --auto high` for headless autonomous operation: `droid exec` cannot ask for permission and is read-only by default, and a fix pass must edit, commit and push. Nothing passes `--skip-permissions-unsafe`. Set `AUTOCODER_DROID_FLAGS` to replace `--auto high` (split on whitespace), or to an empty string to pass no flags (#286).
 - Loop behavior is implemented with shell scripts (same approach as Codex), not with Droid-specific hook mechanisms.
-- Workers run `bash scripts/droid-fix-loop.sh`.
+- Workers run `bash scripts/droid-fix-loop.sh`, which is `worker-loop.sh --agent droid`. Each tick checks for work in shell, so an idle worker makes no model call. Control files in the worktree: `.autocoder/loops/droid-fix-loop.stop` ends the loop after the current pass, `.pause` skips ticks while it exists, and `.dispatch` holds an issue number to run next.
 - Managers run `bash scripts/droid-manage-workers-loop.sh`.
 - Both coordinate through GitHub issue state and labels, parallel to the Claude, Gemini, and Codex flows.
 - Shared scripts remain shared. New Droid scripts only cover runtime gaps.

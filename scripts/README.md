@@ -14,7 +14,8 @@ This directory contains general helper scripts for the repository.
 - **`codex-shell-aliases.sh`**: Shell alias snippet for `startct`, `startcc`, `joinct`, and `joincc`.
 - **`install-codex.sh`**: Install Codex skills, shared parallel-agent command symlinks, and shell alias sourcing.
 - **`droid-autocoder.sh`**: Run one Droid autocoder pass using `droid exec`.
-- **`droid-fix-loop.sh`**: Repeat Droid autocoder passes with shell-managed sleep/stop behavior.
+- **`droid-fix-loop.sh`**: Run the shared headless loop (`worker-loop.sh`) with Droid: a fresh `droid exec` per claimed issue, no model call while idle.
+- **`pi-fix-loop.sh`**: The same loop with Pi: a fresh `pi -p` per claimed issue.
 - **`droid-manage-workers.sh`**: Run one Droid manager pass to inspect worker status and blocked issues.
 - **`droid-manage-workers-loop.sh`**: Repeat Droid manager passes in a loop.
 - **`droid-monitor-workers.sh`**: Inspect Droid worker sessions and summarize the GitHub work queue.

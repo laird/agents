@@ -1,18 +1,23 @@
 #!/bin/bash
-# Run the Pi autocoder workflow repeatedly.
+# pi-fix-loop.sh — the headless Pi worker loop: worker-loop.sh with the pi adapter
+# (worker-loop-adapters/pi.sh, #656).
 #
-# A fresh `pi -p` process per pass is the point: each issue starts from an
-# empty context rather than inheriting the previous issue's investigation, so a
-# long-running worker cannot slowly fill its window and start truncating its
-# own history. Same reason claude-worker-loop.sh exists.
+# Each tick runs fix-loop-gate.sh in shell, so an idle tick makes no model call; claimed
+# work runs in a fresh `pi -p` per issue, so no issue inherits the last one's context.
+# Stop, pause, dispatch and backoff are described in worker-loop.sh
+# (.autocoder/loops/pi-fix-loop.*).
+#
+# Usage: bash pi-fix-loop.sh [--sleep MINUTES] [--model MODEL]
+#                            [--max-iterations N] [--issue N]
+# PI_LOOP_SLEEP (seconds, this script's old setting) still sets the idle sleep, rounded
+# up to whole minutes, unless --sleep or IDLE_SLEEP_MINUTES does.
 set -euo pipefail
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-SLEEP_SECONDS="${PI_LOOP_SLEEP:-900}"
-
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ -z "${IDLE_SLEEP_MINUTES:-}" ] && [[ "${PI_LOOP_SLEEP:-}" =~ ^[0-9]+$ ]]; then
+  export IDLE_SLEEP_MINUTES=$(( (10#$PI_LOOP_SLEEP + 59) / 60 ))
+fi
+# A package ships worker-loop.sh beside this file; in the repo it is in the plugin tree.
+LOOP="$SCRIPT_DIR/worker-loop.sh"
+[ -f "$LOOP" ] || LOOP="$SCRIPT_DIR/../plugins/autocoder/scripts/worker-loop.sh"
 echo "PI_FIX_LOOP_STARTED"
-while true; do
-  # Fail-soft: one bad pass (rate limit, transient tool error) must not end the
-  # worker. The loop is the durable thing; a pass is not.
-  bash "$SCRIPT_DIR/pi-autocoder.sh" fix || echo "⚠️  pi fix pass failed; retrying after ${SLEEP_SECONDS}s" >&2
-  sleep "$SLEEP_SECONDS"
-done
+exec bash "$LOOP" --agent pi "$@"

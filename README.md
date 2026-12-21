@@ -146,7 +146,7 @@ bash scripts/droid-monitor-loop.sh 15
 bash scripts/droid-start-parallel.sh tmux 3
 ```
 
-There is no `scripts/droid-stop-loop.sh`. `scripts/droid-fix-loop.sh` and `scripts/droid-monitor-loop.sh` repeat until the process exits, so stop them with Ctrl-C or by killing the process. Install and command reference: [docs/DROID.md](docs/DROID.md) and [docs/DROID-INSTALL.md](docs/DROID-INSTALL.md). Aliases: [scripts/droid-shell-aliases.sh](scripts/droid-shell-aliases.sh).
+There is no `scripts/droid-stop-loop.sh`. End `scripts/droid-fix-loop.sh` after its current pass with `touch .autocoder/loops/droid-fix-loop.stop`. `scripts/droid-monitor-loop.sh` repeats until the process exits, so stop it with Ctrl-C or by killing the process. Install and command reference: [docs/DROID.md](docs/DROID.md) and [docs/DROID-INSTALL.md](docs/DROID-INSTALL.md). Aliases: [scripts/droid-shell-aliases.sh](scripts/droid-shell-aliases.sh).
 
 ### Antigravity and Gemini CLI
 
