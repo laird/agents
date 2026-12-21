@@ -285,12 +285,12 @@ export MANAGER_MODEL WORKER_MODEL FAST_MODEL
 # Claim, selection and branch setup live in claim-issue.sh (#289). It works the
 # issue named in /fix's argument, or picks the highest-priority claimable one;
 # takes the lock (dependency refusal, #182 resume, remote-branch and start-marker
-# locks, claim-then-verify); pulls the branch this worktree is on and creates or switches to
-# feature/issue-<N> from it (recorded as PARENT_BRANCH); and posts the work-started comment.
+# locks, claim-then-verify); creates or switches to feature/issue-<N> from
+# origin/$INTEGRATION_BRANCH; and posts the work-started comment.
 # It hands its variables back in a file of printf-%q lines. Exit codes: see
 # "Claim exit codes" below this block.
 CLAIM_ENV=$(mktemp "${TMPDIR:-/tmp}/autocoder-claim.XXXXXX")
-INTEGRATION_BRANCH="${INTEGRATION_BRANCH:-}" "${SCRIPT_DIR}/claim-issue.sh" --base parent --out "$CLAIM_ENV" "${1:-}"
+INTEGRATION_BRANCH="${INTEGRATION_BRANCH:-}" "${SCRIPT_DIR}/claim-issue.sh" --out "$CLAIM_ENV" "${1:-}"
 CLAIM_RC=$?
 source "$CLAIM_ENV"; rm -f "$CLAIM_ENV"
 [ "$CLAIM_RC" -eq 0 ] || exit "$CLAIM_RC"
@@ -365,7 +365,7 @@ echo ""
 
 **Claim exit codes (`claim-issue.sh`).** The block above stops with the script's exit code; read the output to see which case you are in.
 
-- **0, claimed:** you hold the `working` lock, the worktree is on `feature/issue-$ISSUE_NUM`, and the work-started comment is posted. The block has set `ISSUE_NUM`, `ISSUE_TITLE`, `ISSUE_BODY`, `ISSUE_PRIORITY`, `RESUMING`, `FIX_BRANCH`, `INTEGRATION_BRANCH`, `PARENT_BRANCH` (the branch you started from; the landing section merges back into it); set the same values in every later block. `RESUMING=true` means this worktree resumed its own claim (#182): re-read the comments and `git log origin/$INTEGRATION_BRANCH..HEAD` and do not redo finished work.
+- **0, claimed:** you hold the `working` lock, the worktree is on `feature/issue-$ISSUE_NUM`, and the work-started comment is posted. The block has set `ISSUE_NUM`, `ISSUE_TITLE`, `ISSUE_BODY`, `ISSUE_PRIORITY`, `RESUMING`, `FIX_BRANCH`, `INTEGRATION_BRANCH`; set the same values in every later block. `RESUMING=true` means this worktree resumed its own claim (#182): re-read the comments and `git log origin/$INTEGRATION_BRANCH..HEAD` and do not redo finished work.
 - **0 with `IDLE_NO_WORK_AVAILABLE`:** nothing is claimable. Stop; there is no issue to work.
 - **0 with `CLAIM_STATUS=closed`:** the issue you named is already closed (#449). Nothing was written; stop.
 - **1, refused or failed:** the message says why (issue not found, dependencies still open, another agent's remote branch or start marker, a lost claim race, a fetch or branch failure). Any lock this run took has been released, and a lock held by another agent is left alone. Do not work the issue.
@@ -650,7 +650,7 @@ Never split finished work. There is no protocol for that, and improvising one
 risks losing verified work or leaving the claim half-released.
 
 ```bash
-SIZE_LINE=$(bash "${SCRIPT_DIR}/render-review-digest.sh" --size-only --base "${PARENT_BRANCH}")
+SIZE_LINE=$(bash "${SCRIPT_DIR}/render-review-digest.sh" --size-only --base "origin/${INTEGRATION_BRANCH}")
 echo "Review size: $SIZE_LINE"
 case "$SIZE_LINE" in
   *over=yes*) issue_update "${REVIEW_ISSUE:-$ISSUE_NUM}" --add-label "needs-review-focus" 2>/dev/null || true ;;
@@ -680,6 +680,19 @@ Analyze the issue and determine if it's simple or complex:
 - Requires design/architecture
 - Keywords: "implement", "system", "management", "integration", "~30 failures"
 
+**Conflict hotspots** (check before you start):
+- If your change has to edit a file other workers keep editing (it conflicted recently, or another open
+  branch touches it: `git diff --name-only origin/<integration>...origin/feature/*`), keep your edit there
+  as **small and additive** as you can. Put new logic in a **new file or module** and hook it in with a
+  one-line registration or import, rather than growing the shared file's central functions.
+- If the file has no seam to add to (one giant dispatch, render or route function that every feature must
+  edit), say so in a comment on the issue and suggest a decomposition, so the manager can file it (see
+  monitor-workers Step 5d). Don't do a large split of a shared file as a side effect of an unrelated issue.
+- **Always rebase onto the integration branch immediately before launching the merge**, resolve any
+  conflicts yourself keeping both sides' behaviour, and re-run the full test suite. A conflict reported
+  by the merge job means rebase again and re-launch. It is not a `needs-clarification` question for the
+  human. Escalate only if the same conflict returns twice.
+
 **Rebase early and often (#222).** Do not branch once and integrate only at the end:
 while you work, the integration branch moves, and every sibling landing adds conflict
 risk that surfaces all at once in the merge job. After each commit, and whenever the
@@ -687,7 +700,7 @@ integration branch has moved while you are between steps, rebase and resolve any
 conflict while it is small and the context is fresh:
 
 ```bash
-git fetch -q origin "$PARENT_BRANCH" && git rebase "origin/${PARENT_BRANCH}" \
+git fetch -q origin "$INTEGRATION_BRANCH" && git rebase "origin/${INTEGRATION_BRANCH}" \
   || { git diff --name-only --diff-filter=U; echo "resolve, git rebase --continue, re-run the targeted tests"; }
 ```
 
@@ -820,10 +833,9 @@ work and set four variables. Run its commit block first, then this one:
 : "${LAND_TITLE:?set LAND_TITLE in the flow's commit block first}"
 
 # Trial rebase (#222): rebase before the review check, then review the rebased HEAD.
-TRIAL_BASE="${PARENT_BRANCH:?PARENT_BRANCH unset — re-run the branch setup block above}"
-git fetch -q origin "$PARENT_BRANCH" 2>/dev/null && TRIAL_BASE="origin/${PARENT_BRANCH}"
-if ! git rebase "$TRIAL_BASE"; then
-  echo "⚠️  Rebase of #${LAND_NUM} onto $TRIAL_BASE conflicts in:"; git diff --name-only --diff-filter=U
+git fetch -q origin "${INTEGRATION_BRANCH:?INTEGRATION_BRANCH unset — re-run the configuration block above}"
+if ! git rebase "origin/${INTEGRATION_BRANCH}"; then
+  echo "⚠️  Rebase of #${LAND_NUM} onto origin/${INTEGRATION_BRANCH} conflicts in:"; git diff --name-only --diff-filter=U
   echo "   Resolve keeping both sides' behaviour, git rebase --continue, re-test, then re-run this block."
   exit 2
 fi
@@ -836,16 +848,8 @@ if ! grep -qx "Reviewed-HEAD: $(git rev-parse HEAD)" "$REVIEW_FILE" 2>/dev/null 
   exit 1
 fi
 
-# Render the close comment NOW, while HEAD is still the feature branch: after the
-# merge below the diff is gone. A body with unfilled slots is never published (#196).
-CLOSE_DIGEST=$(bash "${SCRIPT_DIR}/render-review-digest.sh" --issue "$LAND_NUM" \
-  --base "$PARENT_BRANCH" --sections "${DIGEST_SECTIONS:?write the Review Digest sections file first}") \
-  || { echo "❌ Review digest for #${LAND_NUM} has unfilled slots or no Verification evidence (a "$ command" line and its result) — fix $DIGEST_SECTIONS and re-run (the renderer's stderr says which)"; exit 1; }
-
 # Landing mode by diff risk (#165): a diff touching a `risk.high` glob lands as a PR.
-git fetch -q 2>/dev/null || true   # judge the diff against the remote parent, not a stale local copy
-LANDING_BASE=$(git rev-parse --abbrev-ref "${PARENT_BRANCH}@{upstream}" 2>/dev/null || echo "$PARENT_BRANCH")
-LANDING_MODE=$(bash "${SCRIPT_DIR}/landing-mode.sh" --mode "$MERGE_MODE" --base "$LANDING_BASE") \
+LANDING_MODE=$(bash "${SCRIPT_DIR}/landing-mode.sh" --mode "$MERGE_MODE" --base "origin/${INTEGRATION_BRANCH}") \
   || { echo "❌ Cannot choose a landing mode for #${LAND_NUM} — fix the \"risk\" setting in .autocoder.json and re-run this block"; exit 1; }
 
 # Publish: git push, else the GitHub API. PUSH_OK means it landed; never --dry-run (#26).
@@ -876,10 +880,10 @@ if [ "$LANDING_MODE" = "pr" ]; then
   # Create a pull request and stop. The body is the review digest (see
   # "Review Digest" above); a body with unfilled slots is never published.
   DIGEST=$(bash "${SCRIPT_DIR}/render-review-digest.sh" --issue "$LAND_NUM" \
-    --base "$PARENT_BRANCH" --sections "${DIGEST_SECTIONS:?write the Review Digest sections file first}" --pr) \
+    --base "origin/${INTEGRATION_BRANCH}" --sections "${DIGEST_SECTIONS:?write the Review Digest sections file first}" --pr) \
     || { echo "❌ Review digest for #${LAND_NUM} has unfilled slots or no Verification evidence (a "$ command" line and its result) — fix $DIGEST_SECTIONS and re-run (the renderer's stderr says which)"; exit 1; }
   gh pr create \
-    --base "$PARENT_BRANCH" \
+    --base "$INTEGRATION_BRANCH" \
     --head "$LAND_BRANCH" \
     --title "#${LAND_NUM}: ${LAND_TITLE}" \
     --body "${DIGEST}
@@ -903,91 +907,34 @@ $(cat "$REVIEW_FILE")
     "${LAND_BODY:0:150}" \
     "Awaiting code review."
 else
-  # Auto-merge: switch back to parent branch and merge
-  git checkout "$PARENT_BRANCH"
-  git merge --no-ff "$LAND_BRANCH"
-
-  # Push parent branch. Fall back to the GitHub API if the git transport is
-  # blocked, and record whether the work ACTUALLY LANDED.
-  MERGE_PUSH_OK=false
-  if git push; then
-    MERGE_PUSH_OK=true
-  else
-    echo "⚠️  git push failed — trying the GitHub API fallback..."
-    if python3 "${SCRIPT_DIR}/api-push.py" HEAD --target "$PARENT_BRANCH" \
-         --base "origin/${PARENT_BRANCH}"; then
-      MERGE_PUSH_OK=true
-    fi
-  fi
-
-  if [ "$MERGE_PUSH_OK" != true ]; then
-    # Nothing landed. Do NOT close, do NOT release the lock (see #26).
-    issue_comment "$LAND_NUM" --body "⚠️ **Publication failed — issue left open**
-
-Both \`git push\` and the GitHub API fallback failed, so the merge has NOT landed
-on \`${PARENT_BRANCH}\`. The issue stays open and keeps its \`working\` label." 2>/dev/null || true
-    echo "❌ Could not publish to ${PARENT_BRANCH} — issue #${LAND_NUM} left OPEN"
+  # Launch detached (#1693); the job owns the issue: `merging`, verify-shipped.sh (#35), close.
+  SUMMARY_FILE=$(mktemp "${AUTOCODER_TMP:-/tmp}/autocoder-merge-${LAND_NUM}.summary.XXXXXX")
+  # The close comment is the review digest (see "Review Digest" above); a body
+  # with unfilled slots is never handed to the merge job.
+  bash "${SCRIPT_DIR}/render-review-digest.sh" --issue "$LAND_NUM" \
+    --base "origin/${INTEGRATION_BRANCH}" --sections "${DIGEST_SECTIONS:?write the Review Digest sections file first}" > "$SUMMARY_FILE" \
+    || { echo "❌ Review digest for #${LAND_NUM} has unfilled slots or no Verification evidence (a "$ command" line and its result) — fix $DIGEST_SECTIONS and re-run (the renderer's stderr says which)"; exit 1; }
+  cat "$REVIEW_FILE" >> "$SUMMARY_FILE"   # review outcome goes in the close comment
+  if ! "${SCRIPT_DIR}/merge-launch.sh" \
+    --feature "$LAND_BRANCH" \
+    --issue "$LAND_NUM" \
+    --integration "$INTEGRATION_BRANCH" \
+    --test-cmd "$TEST_COMMAND" \
+    --summary-file "$SUMMARY_FILE" \
+    --own-issue; then
+    echo "❌ Merge job did not launch for issue #${LAND_NUM} — keeping the 'working' label; fix the launch error and retry."
     exit 1
   fi
 
-  # Clean up feature branch (local and remote)
-  git branch -d "$LAND_BRANCH"
-  git push origin --delete "$LAND_BRANCH" 2>/dev/null || true
-
-  # ── Ship gate (issue #35) ───────────────────────────────────────────────
-  # #26's PUSH_OK guard answers "did the push succeed?". It cannot answer "did
-  # this reach the branch that ships?" A worker branching from a feature line
-  # pushes fine, merges fine, tests fine — and closes the issue while the
-  # shipping branch is untouched. Every signal is green and the tracker is wrong.
-  #
-  # NOTE: checking ancestry of $INTEGRATION_BRANCH does NOT work. When the swarm's
-  # integration branch is itself a feature line, a commit merged into it IS an
-  # ancestor of it, so the check passes and the issue closes — which is the bug.
-  # Ship is measured against the branch that actually ships. (The PR merge mode
-  # above needs no gate here: it never closes the issue itself — it hands off to
-  # `awaiting-integration` and lets the merge close it.)
-  LANDED_COMMIT=$(git rev-parse HEAD)
-  if "${SCRIPT_DIR}/verify-shipped.sh" "$LANDED_COMMIT"; then
-    # Genuinely shipped — safe to close.
-    issue_update "$LAND_NUM" --remove-label "working" 2>/dev/null || true
-    if issue_close "$LAND_NUM" --comment "✅ **Issue Resolved**
-
-${CLOSE_DIGEST}
-
-$(cat "$REVIEW_FILE")
-
-**Branch**: \`${LAND_BRANCH}\` (merged and deleted)
-
-🤖 Auto-resolved by autonomous fix workflow"; then
-      # Merge mode samples closed work for later human review (#197). This merge put the
-      # integration branch first, so the change is measured from the first parent.
-      bash "${SCRIPT_DIR}/spot-check-select.sh" --issue "$LAND_NUM" --sha "$LANDED_COMMIT" \
-        --base "$LANDED_COMMIT^1" --apply || true
-    fi
-  else
-    # Real work, really pushed, but NOT on the shipping branch. Closing here
-    # would assert "shipped" falsely. Leave the issue OPEN, keep the lock
-    # released, and record exactly what must merge for this to ship.
-    SHIP_BRANCH_NAME="${CLAUDE_CODE_SHIP_BRANCH:-$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name 2>/dev/null || echo main)}"
-    issue_update "$LAND_NUM" --remove-label "working" 2>/dev/null || true
-    issue_update "$LAND_NUM" --add-label "awaiting-integration" 2>/dev/null || true
-    issue_comment "$LAND_NUM" --body "⏳ **Fix complete, not yet shipped — leaving this issue OPEN**
-
-The work is done, committed, and merged to \`${INTEGRATION_BRANCH}\` as \`${LANDED_COMMIT}\`. It has **not** reached \`${SHIP_BRANCH_NAME}\`, so closing would assert something false.
-
-**To ship**: \`${INTEGRATION_BRANCH}\` must merge to \`${SHIP_BRANCH_NAME}\`.
-
-Labelled \`awaiting-integration\` so it is findable rather than silently reopened as new work.
-
-🤖 Ship gate (issue #35)"
-    echo "⏳ Issue #$LAND_NUM left OPEN — merged to $INTEGRATION_BRANCH but not on the shipping branch"
-  fi
+  # No label write here. The job performed the hand-off ('working' → 'merging')
+  # as its first act and retires 'merging' when it closes, parks, or escalates.
 
   "${SCRIPT_DIR}/append-to-history.sh" --history-file "HISTORY.md" --backend auto \
     "Fix #${LAND_NUM}: ${LAND_TITLE}" \
-    "Resolved on ${LAND_BRANCH}. Merged to ${PARENT_BRANCH}." \
+    "Resolved on ${LAND_BRANCH}. Handed off to the merge job for ${INTEGRATION_BRANCH}." \
     "${LAND_BODY:0:150}" \
-    "All tests passing. Branch merged and deleted."
+    "Tests passing on the branch. The merge job gates the integrated tree and closes the issue when it lands."
+  echo "🚀 Issue #${LAND_NUM} handed off to the merge job (log path printed by merge-launch.sh); the job closes, parks, or escalates the issue itself"
 fi
 ```
 
@@ -1011,7 +958,8 @@ Before attempting to work on an issue, assess whether it can be handled autonomo
 | `future` | Idea for future consideration, not ready for implementation | "Expose data via MCP server", research spikes, long-term ideas |
 | `decomposed` | Complex issue broken into sub-tasks (automatically applied, not blocking) | Parent issue tracking sub-task completion |
 | `subtask` | Part of a larger decomposed issue (informational, not blocking) | Individual actionable task from decomposition |
-| `awaiting-integration` | Applied automatically when a PR is opened in `pr` merge mode. Suppresses the issue from the claimable queue so the loop does not redo finished work while review is pending. Not a human-judgement gate, so `/review-blocked` ignores it. | Merging the PR closes the issue and retires the label. If a PR is closed **without** merging, the label stays and the issue is invisible to the loop: `reconcile-issue-labels.sh` lists every open issue whose label nothing is waiting on any more (no open PR, no merge job, nothing landed), and `--apply` removes it. |
+| `merging` | Applied by the merge job itself (`merge-launch.sh --own-issue`) as its first act while a detached merge is in flight; never by a worker. Suppresses the issue from the claimable queue. Not a human-judgement gate, so `/review-blocked` ignores it. | The job retires it when it closes, parks, or escalates the issue; the post-merge sentinel re-queues the issue if the job dies without reporting. |
+| `awaiting-integration` | Applied automatically when a PR is opened in `pr` merge mode, and by the merge job when the work landed on the integration branch but may not be closed yet: the published tree was not the gated tree (disjoint re-sync), the base was already red, or the commit is not on the ship branch. Suppresses the issue from the claimable queue so the loop does not redo finished work. Not a human-judgement gate, so `/review-blocked` ignores it. | Merging the PR closes the issue and retires the label; the post-merge sentinel closes a parked issue once its landed commit is on a green tip. If a PR is closed **without** merging, the label stays and the issue is invisible to the loop: `reconcile-issue-labels.sh` lists every open issue whose label nothing is waiting on any more (no open PR, no merge job, nothing landed), and `--apply` removes it. |
 
 ### Detection Process
 
@@ -1117,10 +1065,39 @@ For each **approved** enhancement issue (no `proposal` label), follow this workf
 **Step 1: Create Feature Branch**
 
 ```bash
-# Save parent branch before creating feature branch
+# Save parent branch (to return to on a race-abort) and base the enhancement branch on
+# the latest shared integration branch — not the worktree's current branch — so the work
+# starts from and merges back to the same shared branch instead of stranding on main-wt-N.
 PARENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+INTEGRATION_BRANCH="${INTEGRATION_BRANCH:-$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@')}"
+INTEGRATION_BRANCH="${INTEGRATION_BRANCH:-main}"
+git fetch origin "$INTEGRATION_BRANCH" || {
+  echo "❌ Cannot fetch origin/${INTEGRATION_BRANCH} — refusing to start enhancement from stale state."
+  issue_update "$ENHANCE_NUM" --remove-label "working" 2>/dev/null || true
+  exit 1
+}
 
-git checkout -b "enhancement/issue-${ENHANCE_NUM}-auto" 2>/dev/null || git checkout "enhancement/issue-${ENHANCE_NUM}-auto"
+ENHANCE_BRANCH="enhancement/issue-${ENHANCE_NUM}-auto"
+if git checkout -b "$ENHANCE_BRANCH" "origin/${INTEGRATION_BRANCH}" 2>/dev/null; then
+  echo "✅ Created $ENHANCE_BRANCH from origin/${INTEGRATION_BRANCH}"
+elif git checkout "$ENHANCE_BRANCH" 2>/dev/null; then
+  echo "ℹ️  Branch $ENHANCE_BRANCH already exists; pulling latest from origin/${INTEGRATION_BRANCH}..."
+  git pull --rebase origin "$INTEGRATION_BRANCH" || {
+    echo "❌ Rebase of $ENHANCE_BRANCH onto origin/${INTEGRATION_BRANCH} failed."
+    issue_update "$ENHANCE_NUM" --remove-label "working" 2>/dev/null || true
+    exit 1
+  }
+else
+  echo "❌ Could not create or switch to $ENHANCE_BRANCH."
+  issue_update "$ENHANCE_NUM" --remove-label "working" 2>/dev/null || true
+  exit 1
+fi
+CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD)
+if [ "$CURRENT_BRANCH" != "$ENHANCE_BRANCH" ]; then
+  echo "❌ Could not switch to $ENHANCE_BRANCH (still on $CURRENT_BRANCH) — aborting"
+  echo "   rather than implementing on the parent branch."
+  exit 1
+fi
 
 # Claim-then-verify: add 'working' label IMMEDIATELY, then check for race
 issue_update "$ENHANCE_NUM" --add-label "working" 2>/dev/null || true
@@ -1130,8 +1107,8 @@ sleep 1
 RACE_CHECK=$(issue_get "$ENHANCE_NUM" 2>/dev/null | jq '[.comments[] | select(.body | test("Enhancement Implementation Started"))] | length' 2>/dev/null || echo "0")
 if [ "$RACE_CHECK" -gt 0 ]; then
   echo "⚠️  Race condition: another agent already claimed enhancement #$ENHANCE_NUM. Skipping."
-  git checkout "$PARENT_BRANCH"
-  # Continue to next iteration or exit
+  git checkout "$PARENT_BRANCH" 2>/dev/null || true
+  exit 0
 fi
 
 issue_comment "$ENHANCE_NUM" --body "🚀 **Enhancement Implementation Started**
