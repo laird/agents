@@ -42,14 +42,19 @@ expect() {  # expect <desc> <actual> <literal argv prefix>
 echo "codex"
 unset AUTOCODER_CODEX_FLAGS AUTOCODER_DROID_FLAGS
 GD=$(git -C "$TMP/repo" rev-parse --path-format=absolute --git-common-dir)
-expect "codex-autocoder default is workspace-write, approval-never, git dir writable" "$(run codex codex-autocoder.sh review-blocked)" "[exec][--sandbox][workspace-write][--ask-for-approval][never][--add-dir][$GD][-C]"
-expect "codex-monitor-workers default"             "$(run codex codex-monitor-workers.sh)"        "[exec][--sandbox][workspace-write][--ask-for-approval][never][--add-dir][$GD][/monitor-workers]"
+expect "codex-autocoder default: approval-never before exec, workspace-write, git dir writable" "$(run codex codex-autocoder.sh review-blocked)" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$GD][-C]"
+expect "codex-monitor-workers default"             "$(run codex codex-monitor-workers.sh)"        "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$GD][/monitor-workers]"
 expect "override replaces the default, keeps --add-dir" "$(AUTOCODER_CODEX_FLAGS='-s read-only -m o3' run codex codex-autocoder.sh fix)" "[exec][-s][read-only][-m][o3][--add-dir][$GD][-C]"
 expect "an override's own --add-dir is not doubled" "$(AUTOCODER_CODEX_FLAGS='--add-dir /x' run codex codex-autocoder.sh fix)" "[exec][--add-dir][/x][-C]"
 expect "no --add-dir without a sandbox"   "$(AUTOCODER_CODEX_FLAGS='-s danger-full-access' run codex codex-autocoder.sh fix)" "[exec][-s][danger-full-access][-C]"
 expect "empty defers to config.toml"     "$(AUTOCODER_CODEX_FLAGS='' run codex codex-autocoder.sh fix)"        "[exec][-C]"
 expect "monitor empty"                   "$(AUTOCODER_CODEX_FLAGS='' run codex codex-monitor-workers.sh)"      "[exec][/monitor-workers]"
 expect "flag values are not globbed"     "$(AUTOCODER_CODEX_FLAGS='-m *' run codex codex-monitor-workers.sh)"  "[exec][-m][*][--add-dir][$GD][/monitor-workers]"
+# codex-cli 0.179 exits 2 on --ask-for-approval after exec (#661): an override that
+# names it, in any spelling, has it moved before the subcommand.
+expect "override's --ask-for-approval goes before exec" "$(AUTOCODER_CODEX_FLAGS='--sandbox workspace-write --ask-for-approval never' run codex codex-autocoder.sh fix)" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$GD][-C]"
+expect "override's -a goes before exec"  "$(AUTOCODER_CODEX_FLAGS='-a on-request -m o3' run codex codex-monitor-workers.sh)" "[-a][on-request][exec][-m][o3][--add-dir][$GD][/monitor-workers]"
+expect "override's --ask-for-approval=X goes before exec" "$(AUTOCODER_CODEX_FLAGS='--ask-for-approval=never -s read-only' run codex codex-monitor-workers.sh)" "[--ask-for-approval=never][exec][-s][read-only][--add-dir][$GD][/monitor-workers]"
 
 echo "codex in a linked worktree whose git dir path has a space (#647)"
 MAIN="$TMP/main repo"; LINKED="$TMP/linked wt"
@@ -63,16 +68,18 @@ run_in() {  # run_in <dir> <cli> <script> [args...]
   (cd "$dir" && PATH="$TMP/bin:$PATH" bash "$REPO_ROOT/scripts/$script" "$@") >/dev/null 2>&1
   cat "$TMP/$cli.args" 2>/dev/null
 }
-expect "shell loop passes the common git dir as one argument" "$(run_in "$LINKED" codex codex-autocoder.sh review-blocked)" "[exec][--sandbox][workspace-write][--ask-for-approval][never][--add-dir][$LGD][-C][$LINKED]"
-expect "monitor in the linked worktree"  "$(run_in "$LINKED" codex codex-monitor-workers.sh)" "[exec][--sandbox][workspace-write][--ask-for-approval][never][--add-dir][$LGD][/monitor-workers]"
+OWN=$(git -C "$LINKED" rev-parse --absolute-git-dir)
+[ "$OWN" != "$LGD" ] && ok "the linked worktree has its own git dir" || fail "own git dir is the common one: '$OWN'"
+expect "shell loop grants both git dirs, each as one argument (#661)" "$(run_in "$LINKED" codex codex-autocoder.sh review-blocked)" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$LGD][--add-dir][$OWN][-C][$LINKED]"
+expect "monitor in the linked worktree"  "$(run_in "$LINKED" codex codex-monitor-workers.sh)" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$LGD][--add-dir][$OWN][/monitor-workers]"
 
 # The Codex installer symlinks the wrappers into the target repo's scripts/.
 mkdir -p "$LINKED/scripts"
 for f in codex-autocoder.sh codex-monitor-workers.sh; do ln -s "$REPO_ROOT/scripts/$f" "$LINKED/scripts/$f"; done
 SYM=$(rm -f "$TMP/codex.args"; (cd "$LINKED" && PATH="$TMP/bin:$PATH" bash scripts/codex-monitor-workers.sh) >/dev/null 2>&1; cat "$TMP/codex.args" 2>/dev/null)
-expect "monitor run through the installer's symlink" "$SYM" "[exec][--sandbox][workspace-write][--ask-for-approval][never][--add-dir][$LGD][/monitor-workers]"
+expect "monitor run through the installer's symlink" "$SYM" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$LGD][--add-dir][$OWN][/monitor-workers]"
 SYM=$(rm -f "$TMP/codex.args"; (cd "$LINKED" && PATH="$TMP/bin:$PATH" bash scripts/codex-autocoder.sh review-blocked) >/dev/null 2>&1; cat "$TMP/codex.args" 2>/dev/null)
-expect "shell loop run through the installer's symlink" "$SYM" "[exec][--sandbox][workspace-write][--ask-for-approval][never][--add-dir][$LGD][-C]"
+expect "shell loop run through the installer's symlink" "$SYM" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$LGD][--add-dir][$OWN][-C]"
 
 echo "git without --path-format echoes the option back"
 mkdir -p "$TMP/oldgit"; REAL_GIT=$(command -v git)
@@ -85,7 +92,7 @@ chmod +x "$TMP/oldgit/git"
 OLD=$(cd "$LINKED" && PATH="$TMP/oldgit:$PATH" bash -c "source '$REPO_ROOT/plugins/autocoder/scripts/agent-git-dir-fns.sh'; agent_common_git_dir .")
 [ "$OLD" = "$(cd "$LGD" && pwd -P)" ] && ok "falls back to the plain form, made absolute" || fail "old git: got '$OLD'"
 OUT=$(cd "$TMP" && PATH="$TMP/bin:$PATH" bash -c "source '$REPO_ROOT/plugins/autocoder/scripts/agent-git-dir-fns.sh'; agent_codex_exec_flags '$TMP'; printf '[%s]' \"\${CODEX_FLAGS[@]}\"" 2>&1)
-case "$OUT" in *"launching codex without --add-dir"*"[never]") ok "outside a checkout: warns and leaves --add-dir out" ;; *) fail "outside a checkout: got '$OUT'" ;; esac
+case "$OUT" in *"launching codex without --add-dir"*"[workspace-write]") ok "outside a checkout: warns and leaves --add-dir out" ;; *) fail "outside a checkout: got '$OUT'" ;; esac
 
 echo "droid"
 expect "droid fix N default is --auto high" "$(run droid droid-autocoder.sh fix 42)"          "[exec][--auto][high][/fix 42]"

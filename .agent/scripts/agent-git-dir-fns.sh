@@ -29,36 +29,73 @@ agent_common_git_dir() {
   printf '%s\n' "$dir"
 }
 
-# agent_codex_exec_flags <repo>: fill the array CODEX_FLAGS with the flags for
-# `codex exec` run on <repo>.
-#   - AUTOCODER_CODEX_FLAGS unset: --sandbox workspace-write --ask-for-approval
-#     never (#286), plus --add-dir <common git dir>.
+# agent_git_dir <repo>: print the absolute git dir of <repo> itself. In a linked
+# worktree that is <common>/worktrees/<name>, which Codex keeps read-only even
+# when the common git dir is granted (#661); elsewhere it is the common git dir.
+agent_git_dir() {
+  local repo="$1" dir
+  dir=$(git -C "$repo" rev-parse --absolute-git-dir 2>/dev/null) || dir=""
+  case "$dir" in
+    /*) case "$dir" in *$'\n'*) ;; *) printf '%s\n' "$dir"; return 0 ;; esac ;;
+  esac
+  dir=$(git -C "$repo" rev-parse --git-dir 2>/dev/null) || return 1
+  [ -n "$dir" ] || return 1
+  case "$dir" in
+    /*) ;;
+    *) dir=$(cd "$repo" 2>/dev/null && cd "$dir" 2>/dev/null && pwd -P) || return 1 ;;
+  esac
+  printf '%s\n' "$dir"
+}
+
+# agent_codex_exec_flags <repo>: fill two arrays for `codex exec` run on <repo>,
+# to be used as  codex "${CODEX_GLOBAL_FLAGS[@]}" exec "${CODEX_FLAGS[@]}" ...
+#   CODEX_GLOBAL_FLAGS: the approval policy. codex-cli 0.179 accepts
+#     --ask-for-approval / -a only before the subcommand and exits 2 on it after
+#     `exec` (#661), so it is moved here, from the default and from an override.
+#   CODEX_FLAGS: everything else.
+#   - AUTOCODER_CODEX_FLAGS unset: --ask-for-approval never, then --sandbox
+#     workspace-write (#286), plus the git-dir grants below.
 #   - AUTOCODER_CODEX_FLAGS set: its words (split on whitespace, no globbing),
-#     plus --add-dir unless they already name one or run without the sandbox
-#     (danger-full-access, or the bypass flag), where it changes nothing.
+#     plus the grants unless they already name an --add-dir or run without the
+#     sandbox (danger-full-access, or the bypass flag), where they change nothing.
 #   - AUTOCODER_CODEX_FLAGS="": no flags at all, so ~/.codex/config.toml decides.
-#     A linked worktree then needs writable_roots for its git dir in that file.
-# When the git dir cannot be resolved it warns on stderr and leaves --add-dir out.
+#     A linked worktree then needs writable_roots for its git dirs in that file.
+# The grants: --add-dir <common git dir>, and in a linked worktree also
+# --add-dir <its own git dir>. Codex keeps <common>/worktrees/<name> read-only
+# under the first grant alone, so git switch -c could not write HEAD.lock (#661).
+# When the git dir cannot be resolved it warns on stderr and leaves them out.
 agent_codex_exec_flags() {
-  local repo="$1" word git_common add=1 prev=""
+  local repo="$1" word git_common git_own add=1 prev="" hoist=0
+  local -a words=()
   CODEX_FLAGS=()
+  CODEX_GLOBAL_FLAGS=()
   if [ -n "${AUTOCODER_CODEX_FLAGS+set}" ]; then
     [ -n "$AUTOCODER_CODEX_FLAGS" ] || return 0
     # read -a does not glob, so a flag value such as * stays literal.
-    read -r -a CODEX_FLAGS <<< "$AUTOCODER_CODEX_FLAGS"
+    read -r -a words <<< "$AUTOCODER_CODEX_FLAGS"
   else
-    CODEX_FLAGS=(--sandbox workspace-write --ask-for-approval never)
+    words=(--ask-for-approval never --sandbox workspace-write)
   fi
-  for word in ${CODEX_FLAGS[@]+"${CODEX_FLAGS[@]}"}; do
+  for word in ${words[@]+"${words[@]}"}; do
+    if [ "$hoist" = 1 ]; then
+      CODEX_GLOBAL_FLAGS+=("$word"); hoist=0; prev="$word"; continue
+    fi
     case "$word" in
+      --ask-for-approval|-a) CODEX_GLOBAL_FLAGS+=("$word"); hoist=1; prev="$word"; continue ;;
+      --ask-for-approval=*) CODEX_GLOBAL_FLAGS+=("$word"); prev="$word"; continue ;;
       --add-dir|--add-dir=*|--dangerously-bypass-approvals-and-sandbox|--sandbox=danger-full-access) add=0 ;;
       danger-full-access) case "$prev" in --sandbox|-s) add=0 ;; esac ;;
     esac
+    CODEX_FLAGS+=("$word")
     prev="$word"
   done
   [ "$add" = 1 ] || return 0
   if git_common=$(agent_common_git_dir "$repo"); then
     CODEX_FLAGS+=(--add-dir "$git_common")
+    if git_own=$(agent_git_dir "$repo") && [ "$git_own" != "$git_common" ] \
+       && [ "$(cd "$git_own" 2>/dev/null && pwd -P)" != "$(cd "$git_common" 2>/dev/null && pwd -P)" ]; then
+      CODEX_FLAGS+=(--add-dir "$git_own")
+    fi
   else
     echo "⚠️  Cannot resolve the git dir of $repo; launching codex without --add-dir, so git may be unable to write the index in a linked worktree" >&2
   fi

@@ -91,23 +91,26 @@ When a fix pass makes code changes, the Codex prompt instructs the agent to run 
 
 `codex exec` runs headless, so it cannot stop to ask for approval, and its
 default sandbox is read-only. The wrappers (`codex-autocoder.sh`,
-`codex-monitor-workers.sh`) therefore pass `--sandbox workspace-write`: Codex
-may edit files inside the repo, still inside its sandbox. Nothing passes
+`codex-monitor-workers.sh`) therefore run
+`codex --ask-for-approval never exec --sandbox workspace-write ...`: Codex may
+edit files inside the repo, still inside its sandbox, and never waits on an
+approval prompt. The approval flag goes before `exec`: codex-cli 0.179 rejects it
+after the subcommand (`unexpected argument '--ask-for-approval'`). Nothing passes
 `--dangerously-bypass-approvals-and-sandbox`. (The wrappers used to pass
 `--full-auto`, which current Codex rejects as an unknown argument.)
 
-The wrappers also pass `--add-dir <common git dir>`. A linked worktree keeps its
+The wrappers also pass `--add-dir <common git dir>`, and in a linked worktree a
+second `--add-dir <the worktree's own git dir>`. A linked worktree keeps its
 index and branch metadata in the main repository's git dir
 (`<main>/.git/worktrees/<name>/`), outside the worktree, and `workspace-write`
-cannot write there. Without `--add-dir`, `git checkout -b` and `git commit` fail,
-so a worker cannot create its issue branch. The interactive launch
-(`worker-launch-lib.sh`) passes the same flag for the git dir of the project
-the swarm works on (the directory you launch from), not the autocoder plugin's
-own tree. For a worker in a linked worktree it also passes `--add-dir` for that
-worktree's own git dir (`<main>/.git/worktrees/<name>/`, where `HEAD` and the
-index live): Codex keeps that dir read-only even inside a granted common git
-dir, so without it `git switch -c` fails with "Unable to create .../HEAD.lock:
-Read-only file system". Its `/goal` names `start-issue-work.sh` and
+cannot write there. Codex keeps that per-worktree dir read-only even when the
+common git dir is granted, so it needs its own grant, by its exact path
+(`git rev-parse --absolute-git-dir`). Without both, `git switch -c` and
+`git commit` fail (`Unable to create .../HEAD.lock: Read-only file system`), so a
+worker cannot create its issue branch. The interactive launch
+(`worker-launch-lib.sh`) passes the same two grants for the git dirs of the
+project the swarm works on (the directory you launch from), not the autocoder
+plugin's own tree. Its `/goal` names `start-issue-work.sh` and
 `merge-to-integration.sh` by the path they ship at, so it works from an
 installed plugin as well as from a checkout of this repository.
 
@@ -124,11 +127,12 @@ cannot claim in a linked worktree. The interactive swarm launch
 and always grants the git dir.
 
 To choose your own flags, set `AUTOCODER_CODEX_FLAGS`. It replaces the default
-and is split on whitespace. `--add-dir <common git dir>` is still appended,
+and is split on whitespace. An approval flag in it (`--ask-for-approval`, `-a`)
+is moved before `exec`. The `--add-dir` grants are still appended,
 unless your flags already contain `--add-dir` or turn the sandbox off
 (`--sandbox danger-full-access`, or the bypass flag). Set it to an empty string
 to pass no flags at all, so `~/.codex/config.toml` decides. In a linked
-worktree, that file must then make the common git dir writable itself
+worktree, that file must then make both git dirs writable itself
 (`writable_roots` under `[sandbox_workspace_write]`):
 
 ```bash

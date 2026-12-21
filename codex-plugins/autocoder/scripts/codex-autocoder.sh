@@ -41,13 +41,14 @@ MERGE_TO_INTEGRATION="$AGENTS_ROOT/plugins/autocoder/scripts/merge-to-integratio
 COMMAND="$1"
 shift
 
-# Flags for `codex exec` (#286, #647). codex exec is headless: its default sandbox
-# is read-only, so a fix pass could not edit the repo, and it cannot show an
-# approval dialog. The default is the workspace-write sandbox plus
-# --ask-for-approval never, and --add-dir for the common git dir, which a linked
-# worktree keeps outside the sandbox (without it git cannot create a branch or
-# commit). AUTOCODER_CODEX_FLAGS replaces the default and keeps --add-dir; set it
-# to "" to let ~/.codex/config.toml decide. See agent-git-dir-fns.sh.
+# Flags for `codex exec` (#286, #647, #661). codex exec is headless: its default
+# sandbox is read-only, so a fix pass could not edit the repo, and it cannot show
+# an approval dialog. The default is --ask-for-approval never, which current codex
+# accepts only before `exec` (CODEX_GLOBAL_FLAGS), then the workspace-write sandbox
+# and --add-dir for the git dirs a linked worktree keeps outside the sandbox
+# (without them git cannot create a branch or commit). AUTOCODER_CODEX_FLAGS
+# replaces the default and keeps the grants; set it to "" to let
+# ~/.codex/config.toml decide. See agent-git-dir-fns.sh.
 GIT_DIR_FNS="$SCRIPT_DIR/agent-git-dir-fns.sh"
 [ -f "$GIT_DIR_FNS" ] || GIT_DIR_FNS="$AGENTS_ROOT/plugins/autocoder/scripts/agent-git-dir-fns.sh"
 if [ -f "$GIT_DIR_FNS" ]; then
@@ -56,7 +57,12 @@ if [ -f "$GIT_DIR_FNS" ]; then
   agent_codex_exec_flags "$REPO_ROOT"
 else
   echo "⚠️  agent-git-dir-fns.sh not found; launching codex without --add-dir" >&2
-  read -r -a CODEX_FLAGS <<< "${AUTOCODER_CODEX_FLAGS---sandbox workspace-write --ask-for-approval never}"
+  CODEX_GLOBAL_FLAGS=()
+  if [ -n "${AUTOCODER_CODEX_FLAGS+set}" ]; then
+    read -r -a CODEX_FLAGS <<< "$AUTOCODER_CODEX_FLAGS"
+  else
+    CODEX_GLOBAL_FLAGS=(--ask-for-approval never); CODEX_FLAGS=(--sandbox workspace-write)
+  fi
 fi
 
 build_fix_prompt() {
@@ -129,13 +135,13 @@ case "$COMMAND" in
 
     PROMPT="$(build_fix_prompt "$USER_SCOPE")"
 
-    codex exec ${CODEX_FLAGS[@]+"${CODEX_FLAGS[@]}"} -C "$REPO_ROOT" "$PROMPT"
+    codex ${CODEX_GLOBAL_FLAGS[@]+"${CODEX_GLOBAL_FLAGS[@]}"} exec ${CODEX_FLAGS[@]+"${CODEX_FLAGS[@]}"} -C "$REPO_ROOT" "$PROMPT"
     ;;
   review-blocked)
     EXTRA_GUIDANCE="${*:-}"
     PROMPT="$(build_review_blocked_prompt "$EXTRA_GUIDANCE")"
 
-    codex exec ${CODEX_FLAGS[@]+"${CODEX_FLAGS[@]}"} -C "$REPO_ROOT" "$PROMPT"
+    codex ${CODEX_GLOBAL_FLAGS[@]+"${CODEX_GLOBAL_FLAGS[@]}"} exec ${CODEX_FLAGS[@]+"${CODEX_FLAGS[@]}"} -C "$REPO_ROOT" "$PROMPT"
     ;;
   -h|--help|help)
     usage

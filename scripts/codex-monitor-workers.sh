@@ -2,8 +2,9 @@
 # Run the Codex worker monitor.
 set -euo pipefail
 # codex exec is headless and its default sandbox is read-only. workspace-write
-# lets the monitor act, --ask-for-approval never keeps it off an approval
-# prompt, and --add-dir lets git write a linked worktree's git dir (#647).
+# lets the monitor act, --ask-for-approval never (given before `exec`, the only
+# place current codex accepts it, #661) keeps it off an approval prompt, and
+# --add-dir lets git write a linked worktree's git dirs (#647).
 # AUTOCODER_CODEX_FLAGS overrides it ("" defers to ~/.codex/config.toml).
 # See codex-autocoder.sh (#286). Current codex rejects --full-auto.
 # The Codex installer symlinks this file into the target repo: resolve the link so
@@ -23,6 +24,11 @@ if [ -f "$GIT_DIR_FNS" ]; then
   agent_codex_exec_flags "$PWD"
 else
   echo "⚠️  agent-git-dir-fns.sh not found; launching codex without --add-dir" >&2
-  read -r -a CODEX_FLAGS <<< "${AUTOCODER_CODEX_FLAGS---sandbox workspace-write --ask-for-approval never}"
+  CODEX_GLOBAL_FLAGS=()
+  if [ -n "${AUTOCODER_CODEX_FLAGS+set}" ]; then
+    read -r -a CODEX_FLAGS <<< "$AUTOCODER_CODEX_FLAGS"
+  else
+    CODEX_GLOBAL_FLAGS=(--ask-for-approval never); CODEX_FLAGS=(--sandbox workspace-write)
+  fi
 fi
-codex exec ${CODEX_FLAGS[@]+"${CODEX_FLAGS[@]}"} "/monitor-workers"
+codex ${CODEX_GLOBAL_FLAGS[@]+"${CODEX_GLOBAL_FLAGS[@]}"} exec ${CODEX_FLAGS[@]+"${CODEX_FLAGS[@]}"} "/monitor-workers"
