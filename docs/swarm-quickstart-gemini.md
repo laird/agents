@@ -4,7 +4,7 @@ Run an autonomous multi-agent swarm using the Gemini CLI (`gemini` / Antigravity
 
 ## Prerequisites
 
-- [`gemini`](https://github.com/google-gemini/gemini-cli) CLI installed and authenticated (`gemini auth login`)
+- [`gemini`](https://github.com/google-gemini/gemini-cli) CLI installed and authenticated (run `gemini` and sign in with `/auth`)
 - [`tmux`](https://github.com/tmux/tmux/wiki/Installing) installed
 - GitHub CLI (`gh`) installed and authenticated
 

@@ -412,7 +412,7 @@ PY
 # says it is authenticated. AUTOCODER_QUOTA_AUTH_<AGENT> replaces the probe
 # (a bash -c snippet) so tests can fake it. An unknown auth subcommand falls
 # back to a credential file or an agent-specific env key; a definite "not
-# logged in" does not.
+# logged in" does not. For gemini and droid this check is the whole probe.
 quota_credential_present() {
   local agent="$1" f
   case "$agent" in
@@ -432,10 +432,13 @@ quota_credential_present() {
       ;;
     gemini)
       [ -f "$HOME/.gemini/oauth_creds.json" ] && return 0
-      [ -f "$HOME/.gemini/google_accounts.json" ] && return 0
+      # The login method picked in /auth, which logout clears; google_accounts.json
+      # outlives a logout, so it proves nothing. Older versions named the key selectedAuthType.
+      grep -qE '"selected(Auth)?Type"[[:space:]]*:[[:space:]]*"[^"]' "$HOME/.gemini/settings.json" 2>/dev/null && return 0
       [ -n "${GEMINI_API_KEY:-}${GOOGLE_API_KEY:-}${GOOGLE_GENAI_API_KEY:-}" ] && return 0
       ;;
     droid)
+      [ -f "$HOME/.factory/auth.v2.file" ] && return 0
       [ -f "$HOME/.factory/auth.json" ] && return 0
       [ -f "$HOME/.factory/settings.json" ] && return 0
       [ -n "${FACTORY_API_KEY:-}" ] && return 0
@@ -541,6 +544,9 @@ quota_default_auth_probe() {
     # (#669). `grok models` answers in under a second and exits 0 either way: "You are
     # logged in with grok.com.", "You are using XAI_API_KEY." or "You are not authenticated."
     grok) cmd=(grok models) ;;
+    # gemini and droid have no `auth` command either: gemini's default command is
+    # `[query..]`, droid's `[prompt...]` (#671).
+    gemini|droid) quota_credential_present "$agent"; return $? ;;
     *) cmd=("$agent" auth status) ;;
   esac
   out=$(quota_probe_run 15 "${cmd[@]}") || rc=$?

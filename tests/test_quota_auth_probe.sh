@@ -3,7 +3,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 # quota_default_auth_probe (#453): for each probe shape (codex's `login status`,
 # grok's `models`, the generic `auth status`, pi's `auth check --provider|--model`) the three
 # outcomes are authenticated, logged out, and a CLI without the subcommand,
-# which falls back to the credential check instead of "never usable".
+# which falls back to the credential check instead of "never usable". gemini and
+# droid have no such command at all, so only their credentials are checked (#671).
 set -u
 PASS=0; FAIL=0
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd)"
@@ -21,7 +22,8 @@ T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 mkdir -p "$T/bin" "$T/home" "$T/cwd"
 export HOME="$T/home"
-unset QUOTA_REPO PI_CODING_AGENT_DIR XAI_API_KEY GROK_API_KEY CODEX_API_KEY OPENAI_API_KEY
+unset QUOTA_REPO PI_CODING_AGENT_DIR XAI_API_KEY GROK_API_KEY CODEX_API_KEY OPENAI_API_KEY \
+  GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_GENAI_API_KEY FACTORY_API_KEY
 cd "$T/cwd" || exit 1
 
 # One stub for every agent. PROBE_MODE picks the answer:
@@ -87,6 +89,38 @@ PROBE_MSG='You are not authenticated.' not_usable "grok: not authenticated is no
 [ ! -e "$T/turns" ] && ok "grok: the probe is never taken as a prompt" || bad "grok: the probe ran an agent turn on: $(cat "$T/turns")"
 unset PROBE_ARGV
 mv "$T/grok.generic" "$T/bin/grok"
+
+# ── gemini and droid (#671) ──────────────────────────────────────────────────
+# Neither has an `auth` command: gemini 0.74.1's default command is `$0 [query..]`
+# and droid 1.38.0's is `[prompt...]`, so words that name no command are a prompt.
+for agent in gemini droid; do
+  cat > "$T/bin/$agent" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$PROBE_ARGV"
+echo "I'll check authentication status. You are logged in."
+STUB
+  chmod +x "$T/bin/$agent"
+done
+export PROBE_ARGV="$T/turns"
+rm -f "$T/turns"
+mkdir -p "$HOME/.gemini" "$HOME/.factory"
+not_usable "gemini: no credential is not usable" gemini
+not_usable "droid: no credential is not usable" droid
+GEMINI_API_KEY=k usable "gemini: an API key is usable" gemini
+FACTORY_API_KEY=k usable "droid: an API key is usable" droid
+: > "$HOME/.gemini/oauth_creds.json"
+usable "gemini: a Google login is usable" gemini
+rm "$HOME/.gemini/oauth_creds.json"
+printf '{"security":{"auth":{"selectedType":"vertex-ai"}}}\n' > "$HOME/.gemini/settings.json"
+usable "gemini: a saved login method is usable" gemini
+# What gemini's own logout leaves behind: no login method, an empty account list.
+printf '{"security":{"auth":{}},"ui":{"theme":"dark"}}\n' > "$HOME/.gemini/settings.json"
+printf '{"active":null,"old":["a@example.com"]}\n' > "$HOME/.gemini/google_accounts.json"
+not_usable "gemini: logged out is not usable" gemini
+: > "$HOME/.factory/auth.v2.file"
+usable "droid: a saved login is usable" droid
+[ ! -e "$T/turns" ] && ok "gemini, droid: the probe never runs the CLI" || bad "gemini, droid: the probe ran an agent turn on: $(cat "$T/turns")"
+unset PROBE_ARGV
 
 # ── pi ───────────────────────────────────────────────────────────────────────
 mkdir -p "$HOME/.pi/agent"
