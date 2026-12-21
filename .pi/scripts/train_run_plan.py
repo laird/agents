@@ -482,7 +482,8 @@ class PlanSteps:
                 continue
             # No siblings (#545): after a red gate the record cannot say which members the landed tree held (a member
             # bisected out stays `gating`), and a false duplicate-add closes work that never landed; a requeue is cheaper.
-            proof = T.landing_proof(self.cfg, m["tip"])
+            # The other tips may carry it all the same (#681): that proof is of content, not of who was in the landing.
+            proof = T.landing_proof(self.cfg, m["tip"]) or T.carried_proof(self.cfg, m["tip"], others=[o["tip"] for o in old.get("members", [])])
             if proof:
                 # The branch's tip now is not necessarily the commit this member landed in (another landing may have
                 # moved it since the process died), so the ledger row names no commit rather than the wrong one.
