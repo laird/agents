@@ -26,11 +26,21 @@ cat > "$BIN/grok" <<'EOF'
 #!/bin/bash
 n=$(( $(cat "$STUB_DIR/count" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$STUB_DIR/count"
 { printf '[%s]' "$@"; echo; } >> "$STUB_DIR/grok.log"
-[ -t 0 ] || head -c 1 >> "$STUB_DIR/stdin.log"
+head -c 1 >> "$STUB_DIR/stdin.log"
+if [ -n "${STUB_NO_PLUGIN:-}" ]; then
+  case "$*" in
+    *streaming-messages-json*)
+      echo '{"type":"system","subtype":"init","session_id":"01a298a1-9d19","model":"grok-4.7","cwd":"/tmp","slash_commands":["compact","fix-loop"]}'
+      echo '{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"Unknown command: /fix","total_cost_usd":0.0,"usage":{"input_tokens":0,"output_tokens":0}}' ;;
+    *) echo "Unknown command: /fix" ;;
+  esac
+  exit 0
+fi
 case "$2" in /gate) [ -z "${STUB_HANDOFF:-}" ] || echo "$STUB_HANDOFF" > "$AUTOCODER_NEXT_FIX_FILE" ;; esac
 [ -z "${STUB_TOUCH:-}" ] || touch "$STUB_TOUCH"
 case "$*" in *streaming-messages-json*)
-  echo '{"type":"system","subtype":"init","session_id":"01a298a1-9d19","model":"grok-4.7","cwd":"/tmp"}'
+  echo '{"type":"system","subtype":"init","session_id":"01a298a1-9d19","model":"grok-4.7","cwd":"/tmp","slash_commands":["fix","gate","full-regression-test"]}'
+  echo '{"type":"assistant","message":{"model":"grok-4.7","content":[{"type":"text","text":"working"}],"usage":{"input_tokens":128000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}'
   echo '{"type":"result","subtype":"success","is_error":false,"duration_ms":2511,"num_turns":3,"result":"done","total_cost_usd":0.25,"usage":{"input_tokens":100,"output_tokens":7,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}' ;;
 esac
 case " ${STUB_FAIL_CALLS:-} " in *" $n "*) exit 1 ;; esac
@@ -60,7 +70,7 @@ loop() {  # loop <script path> [args...]
   (cd "$R" && env -u ISSUE_SOURCE -u AUTOCODER_WORK_JSON -u AUTOCODER_LOOP_DIR -u AUTOCODER_NEXT_FIX_FILE \
      -u AUTOCODER_WORKER_MODEL -u AUTOCODER_GROK_BACKGROUND_S -u WORKER_MODEL -u AUTOCODER_STREAM -u AUTOCODER_METRICS \
      PATH="$BIN:$PATH" STUB_DIR="$STUB_DIR" AUTOCODER_LOG_DIR="$STUB_DIR/logs" AUTOCODER_LOOP_POLL_S=5 \
-     ${LOOP_ENV[@]+"${LOOP_ENV[@]}"} timeout 60 bash "$script" "$@" 2>&1)
+     ${LOOP_ENV[@]+"${LOOP_ENV[@]}"} timeout 60 bash "$script" "$@" 2>&1 <<< "typed input")
 }
 STATE() { echo "$R/.autocoder/loops/grok-fix-loop.$1"; }
 calls() { wc -l < "$STUB_DIR/grok.log" | tr -d ' '; }
@@ -85,7 +95,8 @@ check "work: the gate claimed #1" yes "$([ -f "$R/.issues/working/001.md" ] && e
 check "work: one session with the headless flags, and no Claude model name" "[-p][/fix 1]$FLAGS$JSON" "$(cat "$STUB_DIR/grok.log")"
 check "work: stdin is empty" "" "$(cat "$STUB_DIR/stdin.log")"
 has   "work: the stream is rendered" "grok-4.7" "$OUT"
-check "work: the raw transcript is kept" 2 "$(cat "$STUB_DIR"/logs/worker-*-fix-1-*.jsonl | wc -l | tr -d ' ')"
+has   "work: the context share is of Grok's 256k window" "ctx 50%" "$OUT"
+check "work: the raw transcript is kept" 3 "$(cat "$STUB_DIR"/logs/worker-*-fix-1-*.jsonl | wc -l | tr -d ' ')"
 has   "work: the session's cost is posted on the issue" "0.25" "$(cat "$R/.issues/working/001.md")"
 
 new_repo plain
@@ -95,6 +106,19 @@ OUT=$(loop "$SCRIPTS/worker-loop.sh" --agent grok --sleep 1 --max-iterations 1 -
 LOOP_ENV=()
 check "plain: --model and the background limit reach grok" \
   "[-p][/fix 1][--trust][--always-approve][--background-wait-timeout][60][-m][grok-4.6]" "$(cat "$STUB_DIR/grok.log")"
+
+# ── Without the plugin, Grok does nothing and exits 0: that is a failed pass ─
+for stream in 1 0; do
+  new_repo "noplugin$stream"
+  add_issue 1 P1
+  LOOP_ENV=(STUB_NO_PLUGIN=1 AUTOCODER_STREAM=$stream)
+  OUT=$(loop "$SCRIPTS/worker-loop.sh" --agent grok --sleep 4 --max-iterations 2); RC=$?
+  LOOP_ENV=()
+  check "no plugin (stream $stream): the loop goes on" 0 "$RC"
+  has   "no plugin (stream $stream): says why" "no /fix command" "$OUT"
+  has   "no plugin (stream $stream): backs off" "backing off 120s" "$OUT"
+  check "no plugin (stream $stream): no metrics comment on the issue" 0 "$(grep -c 'autocoder-metrics' "$R/.issues/working/001.md")"
+done
 
 # ── Triage, and an issue the session hands back ───────────────────────────
 new_repo triage

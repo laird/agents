@@ -58,7 +58,9 @@ Grok does not read `settings.json`. Its loops use `scheduler_create` instead.
 ### Headless loop
 
 `scripts/grok-fix-loop.sh` (also in the installed plugin's `scripts/`) runs
-`worker-loop.sh --agent grok`. Each tick runs the gate in shell, so an idle tick makes
+`worker-loop.sh --agent grok`. It needs the autocoder plugin installed and enabled
+(see Install): without its `/fix` command, a pass fails with a message and the loop
+backs off. Each tick runs the gate in shell, so an idle tick makes
 no model call. Claimed work runs in a fresh session per issue:
 
 ```bash

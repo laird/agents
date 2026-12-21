@@ -69,6 +69,8 @@ PLATFORMS = {
         "entry_points": [
             "start-parallel-agents.sh",
             "claude-worker-loop.sh",
+            # Grok installs the Claude plugin (docs/GROK.md), so its loop ships here.
+            "grok-fix-loop.sh",
             "join-parallel-agents.sh",
             "end-parallel-agents.sh",
             "add-worker.sh",
@@ -194,6 +196,7 @@ OWNER_PREFIXES = {
     "codex-": "codex",
     "droid-": "droid",
     "gemini-": "gemini",
+    "grok-": "claude",   # Grok has no package of its own: it installs the Claude plugin
     "pi-": "pi",
 }
 # Names the prefix rule cannot see.
