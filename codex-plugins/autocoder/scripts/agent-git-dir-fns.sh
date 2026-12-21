@@ -52,7 +52,8 @@ agent_git_dir() {
 # worktree shares the main checkout's .issues/, which Codex's sandbox leaves
 # read-only, so a worker there could not claim, comment on or close an issue (#652).
 # The location is looked up as issue-config.sh does it: the main checkout's
-# .autocoder.json, then ISSUE_SOURCE / ISSUE_DIR_PATH.
+# .autocoder.json (a relative issueDir is relative to that checkout), then
+# ISSUE_SOURCE / ISSUE_DIR_PATH.
 #
 # Only <main checkout>/.issues itself is granted without asking. .autocoder.json can
 # come from the repository, or be edited by an agent working in the main checkout, so
@@ -76,7 +77,7 @@ if not isinstance(conf, dict):
     conf = {}
 source = conf.get("issueSource") or ""
 if source == "file":
-    print(conf.get("issueDir") or os.path.join(sys.argv[1], ".issues"))
+    print(os.path.join(sys.argv[1], conf.get("issueDir") or ".issues"))
 elif not source and os.environ.get("ISSUE_SOURCE") == "file":
     print(os.environ.get("ISSUE_DIR_PATH", ""))
 ' "$main" 2>/dev/null) || return 0
