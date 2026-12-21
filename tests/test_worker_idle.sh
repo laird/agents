@@ -73,6 +73,28 @@ OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$IDLE_PANE" 2>&1); RC=$?
 assert_eq "finished pane is IDLE (exit 0)" "0" "$RC"
 assert_contains "idle verdict is reported" "IDLE" "$OUT"
 
+# ── Test 2b (#690): a pane that is not there is UNKNOWN, never IDLE. tmux
+#    display-message answers "|" with exit 0 for a missing pane, which used to
+#    make two equal samples and send work to a dead worker.
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane %999 --settle-seconds 0.2 2>&1); RC=$?
+assert_eq "missing pane is UNKNOWN (exit 1)" "1 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane %999 --settle-seconds 0.2 --json 2>&1)
+assert_contains "missing pane is UNKNOWN in --json" '"state":"UNKNOWN"' "$OUT"
+
+$TM new-session -d -s gone -x 100 -y 20 "printf 'IDLE_NO_WORK_AVAILABLE\n'; sleep 600" >/dev/null 2>&1
+GONE_PANE=$($TM list-panes -t gone -F '#{pane_id}' | head -1)
+(sleep 1; $TM kill-session -t gone) >/dev/null 2>&1 &
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$GONE_PANE" 2>&1); RC=$?
+wait
+assert_eq "pane that goes away between the samples is UNKNOWN" "1 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
+
+# A pane with nothing on its screen is still there: it is judged, not UNKNOWN.
+$TM new-session -d -s blank -x 100 -y 20 "sleep 600" >/dev/null 2>&1
+BLANK_PANE=$($TM list-panes -t blank -F '#{pane_id}' | head -1)
+sleep 1
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$BLANK_PANE" --settle-seconds 1 2>&1); RC=$?
+assert_eq "blank but live pane is still IDLE" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+
 # ── Test 3: the caller's own pane is refused as a dispatch target. This is the
 #    bug where the manager typed a worker prompt into its own input box.
 OUT=$(TMUX_PANE="$IDLE_PANE" "$IDLE" --pane "$IDLE_PANE" 2>&1); RC=$?

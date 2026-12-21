@@ -35,7 +35,7 @@
 #   --json               machine-readable output
 #
 # Exit status:
-#   --pane : 0 = IDLE, 1 = BUSY, 2 = usage/probe error
+#   --pane : 0 = IDLE, 1 = BUSY or UNKNOWN (the pane cannot be read), 2 = usage/probe error
 #   --all  : 0 if at least one pane is IDLE, 1 if none are, 2 on error
 #
 # Env: AUTOCODER_IDLE_SETTLE_SECONDS overrides --settle-seconds.
@@ -157,8 +157,10 @@ pane_snapshot() {
     return
   fi
   # Pane content AND title: the title carries the spinner even when the
-  # status line has scrolled out of the captured window.
-  tmux_cmd capture-pane -t "$1" -p 2>/dev/null | tail -n "$CAPTURE_LINES"
+  # status line has scrolled out of the captured window. A pane that cannot be
+  # captured prints nothing at all (#690): for a missing pane display-message
+  # still exits 0 and prints "|", which never changes and would pass for idle.
+  (set -o pipefail; tmux_cmd capture-pane -t "$1" -p 2>/dev/null | tail -n "$CAPTURE_LINES") || return 0
   tmux_cmd display-message -p -t "$1" '#{pane_title}|#{pane_current_command}' 2>/dev/null
 }
 
@@ -192,6 +194,10 @@ classify_pane() {
 
   sleep "$SETTLE_SECONDS"
   second="$(pane_snapshot "$pane")"
+  if [ -z "$second" ]; then
+    printf 'UNKNOWN\tpane %s went away during the settle window\n' "$pane"
+    return
+  fi
 
   # The load-bearing check. Any change over the settle window means the pane is
   # producing output, which no finished turn does.
