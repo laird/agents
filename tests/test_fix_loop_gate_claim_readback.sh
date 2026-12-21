@@ -279,7 +279,7 @@ assert_eq "prose after epoch: not a competing claim" \
   '{"phase":"fix","issue":1,"priority":"P1"}' "$(work_plan)"
 
 # ── 10. The worker loop owns its claims even under an inherited owner ─────
-grep -qx 'export AUTOCODER_OWNER_PID=\$\$' "$SCRIPT_DIR/claude-worker-loop.sh"
+grep -qx 'export AUTOCODER_OWNER_PID=\$\$' "$SCRIPT_DIR/worker-loop.sh"
 assert_eq "worker loop: sets its own pid, never inherits one" "0" "$?"
 
 # A non-numeric or group pid is not taken as the owner.

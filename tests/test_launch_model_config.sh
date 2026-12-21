@@ -44,7 +44,7 @@ mkdir -p "$T/loopbin"
 printf '#!/bin/bash\nprintf "%%s\\n" "$*" >> "$CLAUDE_LOG"\nexit 0\n' > "$T/loopbin/claude"; chmod +x "$T/loopbin/claude"
 : > "$T/claude.log"
 (cd "$T/proj-wt-1" && "${CLEAN[@]}" PATH="$T/loopbin:$PATH" CLAUDE_LOG="$T/claude.log" AUTOCODER_STREAM=0 \
-  AUTOCODER_LOG_DIR="$T/logs" timeout 5 bash "$SCRIPTS/claude-worker-loop.sh" --sleep 0 >/dev/null 2>&1)
+  AUTOCODER_LOG_DIR="$T/logs" timeout 5 bash "$SCRIPTS/claude-worker-loop.sh" --sleep 0 --issue 1 --max-iterations 1 >/dev/null 2>&1)
 case "$(head -1 "$T/claude.log")" in *"--model cfg-worker"*) pass "claude-worker-loop launches with the configured model" ;; *) fail "loop: $(head -1 "$T/claude.log")" ;; esac
 
 mkdir -p "$T/bin" "$T/proj/.autocoder/swarm"

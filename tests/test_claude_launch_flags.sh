@@ -104,12 +104,12 @@ loop_args() {
   : > "$T/claude.log"
   (cd "$T/proj-wt-1" && env -u WORKER_MODEL -u AUTOCODER_WORKER_MODEL -u AUTOCODER_CLAUDE_PERMISSION_MODE \
      PATH="$T/loopbin:$PATH" CLAUDE_LOG="$T/claude.log" AUTOCODER_STREAM=0 AUTOCODER_LOG_DIR="$T/logs" "$@" \
-     timeout 5 bash "$SCRIPTS/claude-worker-loop.sh" --sleep 0 >/dev/null 2>&1)
+     timeout 5 bash "$SCRIPTS/claude-worker-loop.sh" --sleep 0 --issue 1 --max-iterations 1 >/dev/null 2>&1)
   head -1 "$T/claude.log"
 }
 BANNER=$(cd "$T/proj-wt-1" && env -u WORKER_MODEL -u AUTOCODER_WORKER_MODEL -u AUTOCODER_CLAUDE_PERMISSION_MODE \
   PATH="$T/loopbin:$PATH" CLAUDE_LOG=/dev/null AUTOCODER_STREAM=0 AUTOCODER_LOG_DIR="$T/logs" \
-  timeout 5 bash "$SCRIPTS/claude-worker-loop.sh" --sleep 0 2>&1 | head -12)
+  timeout 5 bash "$SCRIPTS/claude-worker-loop.sh" --sleep 0 --issue 1 --max-iterations 1 2>&1 | head -12)
 case "$BANNER" in *"Headless sessions cannot answer permission prompts"*) fail "worker loop still warns under the bypassPermissions default: $BANNER" ;; *) pass "worker loop does not warn when bypassPermissions is the default" ;; esac
 ARGS=$(loop_args)
 case "$ARGS" in

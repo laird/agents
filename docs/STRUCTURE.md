@@ -78,7 +78,9 @@ agents/
 │       │   ├── security.md              # Vulnerability scanning
 │       │   └── tester.md                # Comprehensive testing
 │       └── scripts/
-│           ├── claude-worker-loop.sh    # Fresh Claude process per issue (clean context)
+│           ├── claude-worker-loop.sh    # worker-loop.sh --agent claude (fresh Claude process per issue)
+│           ├── worker-loop.sh           # Shared headless fix loop: shell gate, state files, backoff
+│           ├── worker-loop-adapters/    # Per-agent adapters for worker-loop.sh (claude.sh)
 │           ├── issue-metrics.py         # Tokens/time/cost per issue from worker transcripts
 │           ├── post-issue-metrics.sh    # Comment those metrics onto the issue (idempotent)
 │           ├── start-parallel-agents.sh # Launch manager + N worker panes (tmux/cmux)

@@ -255,14 +255,14 @@ fi
 # A metrics call that runs before the fix, or without `|| true`, is the failure
 # mode that matters: `set -e` is on in that loop, so a non-zero metrics exit
 # would end the worker.
-LOOP="$ROOT/plugins/autocoder/scripts/claude-worker-loop.sh"
+LOOP="$ROOT/plugins/autocoder/scripts/worker-loop-adapters/claude.sh"
 loop_src=$(cat "$LOOP" 2>/dev/null)
 assert_contains "worker loop posts metrics after a fix session" 'post-issue-metrics.sh' "$loop_src"
-assert_contains "worker loop passes the session transcript"     '--session "$LAST_TRANSCRIPT"' "$loop_src"
-assert_contains "metrics failure cannot end the worker loop"    'LAST_TRANSCRIPT" || true' "$loop_src"
+assert_contains "worker loop passes the session transcript"     '--session "$CLAUDE_TRANSCRIPT"' "$loop_src"
+assert_contains "metrics failure cannot end the worker loop"    'CLAUDE_TRANSCRIPT" || true' "$loop_src"
 
-fix_line=$(grep -n 'run_claude "fix-\$ISSUE_NUM"' "$LOOP" | head -1 | cut -d: -f1)
-post_line=$(grep -n 'POST_METRICS" "\$ISSUE_NUM"' "$LOOP" | head -1 | cut -d: -f1)
+fix_line=$(grep -n '_claude_session "\$log" "/autocoder:fix \$issue"' "$LOOP" | head -1 | cut -d: -f1)
+post_line=$(grep -n 'CLAUDE_POST_METRICS" "\$issue"' "$LOOP" | head -1 | cut -d: -f1)
 if [ -n "$fix_line" ] && [ -n "$post_line" ] && [ "$post_line" -gt "$fix_line" ]; then
   ok "metrics post runs after the fix session, not before"
 else

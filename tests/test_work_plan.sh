@@ -84,10 +84,10 @@ left="$(ls "$(dirname "$PA")" | grep -c '^autocoder-work\.json\.')"
 assert_eq "no temp files are left beside the plan" "0" "$left"
 
 # ── 6. The shell loop hands its sessions the resolved, per-worktree path ───
-grep -q 'AUTOCODER_WORK_JSON="$(bash "$SCRIPT_DIR/work-plan.sh" path)"' "$SCRIPT_DIR/claude-worker-loop.sh" \
-  && grep -q '^export AUTOCODER_WORK_JSON$' "$SCRIPT_DIR/claude-worker-loop.sh" \
-  && ok "claude-worker-loop.sh exports the resolved plan path" \
-  || bad "claude-worker-loop.sh does not export the work-plan.sh path"
+grep -q 'AUTOCODER_WORK_JSON="$(bash "$SCRIPT_DIR/work-plan.sh" path)"' "$SCRIPT_DIR/worker-loop.sh" \
+  && grep -q '^export AUTOCODER_WORK_JSON$' "$SCRIPT_DIR/worker-loop.sh" \
+  && ok "worker-loop.sh exports the resolved plan path" \
+  || bad "worker-loop.sh does not export the work-plan.sh path"
 assert_eq "the plan is readable like a plain redirect's (0644)" "644" "$(stat -c %a "$PA" 2>/dev/null || stat -f %Lp "$PA")"
 
 echo ""
