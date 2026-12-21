@@ -438,9 +438,11 @@ quota_credential_present() {
       [ -n "${GEMINI_API_KEY:-}${GOOGLE_API_KEY:-}${GOOGLE_GENAI_API_KEY:-}" ] && return 0
       ;;
     droid)
-      [ -f "$HOME/.factory/auth.v2.file" ] && return 0
-      [ -f "$HOME/.factory/auth.json" ] && return 0
-      [ -f "$HOME/.factory/settings.json" ] && return 0
+      # The login is a file named after where its key is kept. settings.json is only
+      # preferences.
+      for f in auth.v2.file auth.v2.keyring auth.v2.loginkeychain auth.encrypted auth.json; do
+        [ -f "$HOME/.factory/$f" ] && return 0
+      done
       [ -n "${FACTORY_API_KEY:-}" ] && return 0
       ;;
     pi)

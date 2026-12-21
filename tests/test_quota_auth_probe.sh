@@ -117,8 +117,13 @@ usable "gemini: a saved login method is usable" gemini
 printf '{"security":{"auth":{}},"ui":{"theme":"dark"}}\n' > "$HOME/.gemini/settings.json"
 printf '{"active":null,"old":["a@example.com"]}\n' > "$HOME/.gemini/google_accounts.json"
 not_usable "gemini: logged out is not usable" gemini
-: > "$HOME/.factory/auth.v2.file"
-usable "droid: a saved login is usable" droid
+printf '{"theme":"dark"}\n' > "$HOME/.factory/settings.json"
+not_usable "droid: preferences alone are not a login" droid
+for f in auth.v2.file auth.v2.keyring; do
+  : > "$HOME/.factory/$f"
+  usable "droid: a saved login ($f) is usable" droid
+  rm "$HOME/.factory/$f"
+done
 [ ! -e "$T/turns" ] && ok "gemini, droid: the probe never runs the CLI" || bad "gemini, droid: the probe ran an agent turn on: $(cat "$T/turns")"
 unset PROBE_ARGV
 

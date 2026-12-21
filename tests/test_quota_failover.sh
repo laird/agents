@@ -201,9 +201,11 @@ best=$(quota_best_usable)
 unset AUTOCODER_AGENT_PREFERENCE
 
 mkdir -p "$T/repo"
+export GEMINI_API_KEY=k  # gemini's login check looks for a credential (#671)
 printf '%s\n' '{"agentPreference":["gemini","grok"]}' > "$T/repo/.autocoder.json"
 best=$(QUOTA_REPO="$T/repo" quota_best_usable)
 [ "$best" = "gemini" ] && ok ".autocoder.json agentPreference is used" || bad ".autocoder.json agentPreference is used — $best"
+unset GEMINI_API_KEY
 best=$(AUTOCODER_QUOTA_AUTH_PI='exit 0' AUTOCODER_AGENT_PREFERENCE='pi' QUOTA_REPO="$T/repo" quota_best_usable)
 [ "$best" = "pi" ] && ok "env preference wins over .autocoder.json" || bad "env preference wins over .autocoder.json — $best"
 unset AUTOCODER_AGENT_PREFERENCE QUOTA_REPO
