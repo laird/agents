@@ -27,9 +27,9 @@ read_config() {
 # Source it in <repo> with <answers> on stdin and a terminal on stdout, so it prompts.
 answer_prompts() {
   python3 -I - "$SCRIPT_DIR/issue-config.sh" "$1" "$2" <<'PY'
-import os, pty, subprocess, sys
+import pty, subprocess, sys
 script, repo, answers = sys.argv[1:]
-master, slave = pty.openpty()
+master, slave = pty.openpty()  # both stay open until this process exits
 subprocess.run(["bash", "-c", 'source "$1"', "_", script], cwd=repo, input=answers.encode(),
                stdout=slave, stderr=subprocess.DEVNULL, timeout=30)
 PY
@@ -41,6 +41,15 @@ new_repo "$TMP/control"
 (cd "$TMP/control" && python3 -c 'import json') 2>/dev/null
 [ -e "$TMP/imported" ] && ok "control: python3 without -I imports the stand-in json.py" \
   || bad "control: the stand-in json.py was not imported, so this test proves nothing"
+rm -f "$TMP/imported"
+
+# No quote in this path, so only the import can go wrong here.
+R="$TMP/plain"
+new_repo "$R"
+printf '{"issueSource": "file", "issueDir": "/some/issues"}\n' > "$R/.autocoder.json"
+eq "reads the config beside a stand-in json.py" "file|/some/issues|" "$(read_config "$R")"
+[ ! -e "$TMP/imported" ] && ok "reading the config did not import the stand-in" \
+  || bad "reading the config imported the stand-in json.py"
 rm -f "$TMP/imported"
 
 R="$TMP/it's a \"repo\""
