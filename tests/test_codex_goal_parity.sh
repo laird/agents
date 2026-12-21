@@ -34,7 +34,9 @@ esac
 exit 0
 SH
 chmod +x "$TMP/bin/codex"
-probe_cache="/tmp/codex-goals-probe-${VERSION// /-}"
+# The probe caches per user (#666): keep this run's verdict out of the real ~/.cache.
+export XDG_CACHE_HOME="$TMP/cache"
+probe_cache="$XDG_CACHE_HOME/autocoder/codex-goals-probe-${VERSION// /-}"
 rm -f "$probe_cache"
 
 goal_from() {  # <lib dir>: print the Codex worker goal that lib builds
