@@ -358,6 +358,17 @@ SESSION_NAME="${AGENT}-${PROJECT_NAME}"
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
 
 resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_main_worktree)" || exit 1
+if [ "$AGENT" = "codex" ]; then
+  # --issue-dir is the operator naming the directory, so Codex may write it (#652). The
+  # launch lines were built before the issue source was known: build the manager's again.
+  if [ -n "$CLI_ISSUE_DIR" ] && [ "$ISSUE_SOURCE" = "file" ]; then
+    export AUTOCODER_CODEX_ISSUE_DIR="$ISSUE_DIR_PATH"
+  fi
+  if [ "$MANAGER_LAUNCH_MODE" = "interactive" ]; then
+    AGENT_LAUNCH_CMD="$(codex_launch_cmd "$PROJECT_ROOT")"
+    MANAGER_LAUNCH_CMD="$AGENT_LAUNCH_CMD"
+  fi
+fi
 
 # Generate shared task list ID for coordination
 TASK_LIST_ID="parallel-$(date +%Y%m%d-%H%M%S)"

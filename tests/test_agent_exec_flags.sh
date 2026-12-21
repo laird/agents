@@ -91,6 +91,8 @@ is "an issueDir elsewhere is not granted on the config's word" "$(issue_dir "$LI
 case "$(issue_dir "$LINKED" 2>&1 >/dev/null)" in *AUTOCODER_CODEX_ISSUE_DIR*) ok "and the warning says how to allow it" ;; *) fail "no warning for a refused issueDir" ;; esac
 is "the operator can allow it" "$(issue_dir "$LINKED" AUTOCODER_CODEX_ISSUE_DIR="$SHARED")" "$SHARED"
 is "allowing one directory allows no other" "$(issue_dir "$LINKED" AUTOCODER_CODEX_ISSUE_DIR="$TMP" 2>/dev/null)" ""
+printf '{"issueSource":"file","issueDir":"../shared issues"}' > "$MAIN/.autocoder.json"
+is "a relative issueDir is relative to the main checkout" "$(issue_dir "$LINKED" AUTOCODER_CODEX_ISSUE_DIR="$SHARED")" "$SHARED"
 printf '{"issueSource":"file","issueDir":"/"}' > "$MAIN/.autocoder.json"
 is "issueDir / is not granted" "$(issue_dir "$LINKED" 2>/dev/null)" ""
 printf '{"issueSource":"file"}' > "$MAIN/.autocoder.json"
