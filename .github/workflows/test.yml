@@ -64,12 +64,15 @@ jobs:
         run: mkdir -p "$RUNNER_TEMP/bin" && ln -s /bin/bash "$RUNNER_TEMP/bin/bash" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Show the toolchain
         run: bash --version | head -1; jq --version; python3 --version; git --version
-      - name: Every shell script parses under bash 3.2
+      # The shipped scripts, not tests/: some tests are Linux-only and use syntax 3.2 lacks.
+      - name: Every shipped script parses under bash 3.2
         run: |
           rc=0
-          while IFS= read -r f; do /bin/bash -n "$f" || rc=1; done < <(git ls-files 'plugins/*.sh' 'scripts/*.sh' '.agent/*.sh' 'tests/*.sh')
+          while IFS= read -r f; do /bin/bash -n "$f" || rc=1; done < <(git ls-files 'plugins/*.sh' 'scripts/*.sh' '.agent/*.sh' '.pi/*.sh' 'codex-plugins/*.sh')
           exit "$rc"
+      # Also after a parse failure, so one run reports everything.
       - name: Portability tests
+        if: ${{ !cancelled() }}
         run: |
           rc=0
           for t in test_stop_hook_portable test_adapter_conformance test_agent_exec_flags test_worker_launch_lib; do
