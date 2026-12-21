@@ -56,12 +56,14 @@
 #
 # ── Loop state ──────────────────────────────────────────────────────────────
 # Directory <worktree>/.autocoder/loops/ (override: AUTOCODER_LOOP_DIR), one set of
-# files per agent, named <agent>-fix-loop.<kind>:
+# files per agent, named <agent>-fix-loop.<kind>. The loop writes a .gitignore of
+# "*" there, so a session's `git add -A` never commits them:
 #
 #   .stop      end the loop after the current pass. Checked before every tick and
 #              while sleeping. Removed when the loop starts and when it stops on it,
 #              so a stale file does not stop the next loop.
-#   .pause     while present, ticks are skipped: no gate call, no adapter call.
+#   .pause     while present, ticks are skipped: no gate call, no adapter call. A
+#              queued .dispatch waits until the pause is lifted.
 #   .status    written by the loop: "<YYYY-mm-dd HH:MM:SS>\t<state>".
 #   .dispatch  an issue number to run next. It bypasses the gate's pick: the loop
 #              removes the file and calls adapter_run fix <N>, whose own claim step
@@ -121,6 +123,9 @@ is_count "$MAX_ITERATIONS"     || { echo "❌ worker-loop: --max-iterations take
 if [ -n "$TARGET_ISSUE" ] && ! is_count "$TARGET_ISSUE"; then
   echo "❌ worker-loop: --issue takes an issue number (got '$TARGET_ISSUE')" >&2; exit 1
 fi
+# Base 10: $(( )) would read "08" as a bad octal number and abort under set -e.
+IDLE_SLEEP_MINUTES=$(( 10#$IDLE_SLEEP_MINUTES )); MAX_ITERATIONS=$(( 10#$MAX_ITERATIONS ))
+[ -z "$TARGET_ISSUE" ] || TARGET_ISSUE=$(( 10#$TARGET_ISSUE ))
 
 ADAPTER="$SCRIPT_DIR/worker-loop-adapters/$AGENT.sh"
 if [ ! -f "$ADAPTER" ]; then
@@ -154,22 +159,29 @@ DISPATCH_FILE="$LOOP_DIR/$AGENT-fix-loop.dispatch"
 LOG_DIR="${AUTOCODER_LOG_DIR:-/tmp/autocoder-logs}"
 export AUTOCODER_LOG_DIR="$LOG_DIR"
 POLL_S="${AUTOCODER_LOOP_POLL_S:-5}"
-is_count "$POLL_S" && [ "$POLL_S" -gt 0 ] || POLL_S=5
+is_count "$POLL_S" && [ $(( 10#$POLL_S )) -gt 0 ] && POLL_S=$(( 10#$POLL_S )) || POLL_S=5
 BACKOFF_BASE_S="${AUTOCODER_BACKOFF_BASE_S:-60}"
-is_count "$BACKOFF_BASE_S" || BACKOFF_BASE_S=60
+is_count "$BACKOFF_BASE_S" && BACKOFF_BASE_S=$(( 10#$BACKOFF_BASE_S )) || BACKOFF_BASE_S=60
 mkdir -p "$LOOP_DIR" "$LOG_DIR"
+# The state is per checkout and rewritten every tick: never let `git add -A` in a
+# session commit it. A .gitignore of "*" inside the directory ignores the directory
+# (itself included) in any repo, with no edit to the project's own ignore files.
+[ -f "$LOOP_DIR/.gitignore" ] || printf '*\n' > "$LOOP_DIR/.gitignore" 2>/dev/null || true
 rm -f "$STOP_FILE"
 
 set_status() {
   printf '%s\t%s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$1" > "$STATUS_FILE" 2>/dev/null || true
 }
 
-# sleep_for <seconds>: sleep in POLL_S steps, returning early when a stop or a
-# dispatch arrives, so neither waits out a long idle sleep.
+# sleep_for <seconds> [stop-only]: sleep in POLL_S steps, returning early when a
+# stop or a dispatch arrives, so neither waits out a long idle sleep. With
+# stop-only, a dispatch does not end the sleep: a paused loop leaves a dispatch
+# queued, and waking for it would spin without ever taking it.
 sleep_for() {
-  local remaining="$1" step
+  local remaining="$1" stop_only="${2:-}" step
   while [ "$remaining" -gt 0 ]; do
-    if [ -f "$STOP_FILE" ] || [ -s "$DISPATCH_FILE" ]; then return 0; fi
+    if [ -f "$STOP_FILE" ]; then return 0; fi
+    if [ -z "$stop_only" ] && [ -s "$DISPATCH_FILE" ]; then return 0; fi
     step=$(( remaining < POLL_S ? remaining : POLL_S ))
     sleep "$step"
     remaining=$(( remaining - step ))
@@ -187,7 +199,7 @@ take_dispatch() {
     echo "⚠️  worker-loop: ignoring $DISPATCH_FILE: '$n' is not an issue number" >&2
     return 1
   fi
-  printf '%s\n' "$n"
+  printf '%s\n' "$(( 10#$n ))"
 }
 
 # read_plan: set PLAN_PHASE and PLAN_ISSUE from this worktree's work plan.
@@ -272,7 +284,7 @@ while true; do
   if [ -f "$PAUSE_FILE" ]; then
     set_status "paused"
     echo "⏸  $(date +%H:%M:%S) paused ($PAUSE_FILE); not calling the gate"
-    sleep_for "$POLL_S"
+    sleep_for "$POLL_S" stop-only
     continue
   fi
 
@@ -301,6 +313,8 @@ while true; do
         ;;
       1)
         set_status "idle"
+        # The sentinel line is what worker-idle.sh reads to class a pane as idle.
+        echo "IDLE_NO_WORK_AVAILABLE"
         echo "💤 $(date +%H:%M:%S) no work; sleeping ${IDLE_SLEEP_MINUTES}m"
         sleep_for "$CAP_S"
         continue

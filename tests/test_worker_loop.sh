@@ -79,6 +79,11 @@ check "idle: no claude call on an idle tick" "" "$(cat "$STUB_DIR/claude.log")"
 has   "idle: reports the idle tick" "no work; sleeping 1m" "$OUT"
 check "idle: sleeps the full minute per idle tick (5 s steps)" 36 "$(wc -l < "$STUB_DIR/sleep.log" | tr -d ' ')"
 has   "idle: status file ends 'stopped'" "	stopped" "$(cat "$(STATE status)")"
+has   "idle: prints the idle sentinel worker-idle.sh reads" "IDLE_NO_WORK_AVAILABLE" "$OUT"
+check "idle: the loop state is ignored by git" "" "$(git -C "$R" status --porcelain --untracked-files=all -- .autocoder)"
+OUT=$(loop worker-loop.sh --agent claude --sleep 08 --max-iterations 1); RC=$?
+check "idle: --sleep 08 is read as 8 minutes, not a bad octal" 0 "$RC"
+has   "idle: --sleep 08 sleeps 8m" "sleeping 8m" "$OUT"
 
 # ── 2. Gate exit 0 runs the adapter once with the plan's issue ────────────
 new_repo work
@@ -139,6 +144,18 @@ OUT=$(loop worker-loop.sh --agent claude --sleep 1 --max-iterations 1)
 has   "dispatch: a non-number is reported" "is not an issue number" "$OUT"
 check "dispatch: a non-number runs nothing" "" "$(cat "$STUB_DIR/claude.log")"
 check "dispatch: a non-number is removed" no "$([ -e "$(STATE dispatch)" ] && echo yes || echo no)"
+
+# A paused loop leaves a dispatch queued and still sleeps between ticks.
+new_repo pause-dispatch
+mkdir -p "$R/.autocoder/loops"; touch "$(STATE pause)"; echo 7 > "$(STATE dispatch)"
+OUT=$(loop worker-loop.sh --agent claude --sleep 1 --max-iterations 3); RC=$?
+check "pause+dispatch: loop ends 0" 0 "$RC"
+check "pause+dispatch: no claude call while paused" "" "$(cat "$STUB_DIR/claude.log")"
+check "pause+dispatch: the dispatch waits for the pause to lift" 7 "$(cat "$(STATE dispatch)" 2>/dev/null)"
+check "pause+dispatch: one poll sleep per paused tick, no spin" 3 "$(wc -l < "$STUB_DIR/sleep.log" | tr -d ' ')"
+rm -f "$(STATE pause)"
+OUT=$(loop worker-loop.sh --agent claude --sleep 1 --max-iterations 1)
+check "pause lifted: the queued dispatch runs" "-p --permission-mode bypassPermissions /autocoder:fix 7" "$(cat "$STUB_DIR/claude.log")"
 
 # ── 7. A failed pass backs off, doubling, reset by success, never fatal ───
 new_repo backoff
