@@ -166,8 +166,10 @@ launch_herdr_agent() {
   local -a argv=()
   # The launch command was built for a shell: claude_launch_args %q-quotes its
   # words (#283) and the Codex launch %q-quotes its --add-dir paths (#649). Split
-  # it the way that shell would, so a quoted path with a space stays one word
-  # (#663). Without python3, fall back to whitespace splitting with the quoting
+  # it into shell words with shlex, so a quoted path with a space stays one word
+  # (#663). shlex does not read bash's $'...' quoting (what %q emits for control
+  # characters); launch words never contain those. Without python3, or when
+  # shlex rejects the line, fall back to whitespace splitting with the quoting
   # backslashes dropped, which is right whenever no word contains a space.
   # (A read -d '' loop, not mapfile -d: the scripts stay portable to bash 3.2.)
   local word
