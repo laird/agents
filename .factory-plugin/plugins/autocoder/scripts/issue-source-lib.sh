@@ -14,7 +14,7 @@ resolve_main_worktree() {
 _issue_source_json_value() {
   local json_file="$1"
   local key="$2"
-  python3 - "$json_file" "$key" <<'PY'
+  python3 -I - "$json_file" "$key" <<'PY'
 import json
 import os
 import sys
@@ -37,7 +37,7 @@ PY
 _issue_source_abs_path() {
   local path="$1"
   local base="${2:-}"
-  python3 - "$path" "$base" <<'PY'
+  python3 -I - "$path" "$base" <<'PY'
 import os
 import sys
 path, base = sys.argv[1], sys.argv[2]

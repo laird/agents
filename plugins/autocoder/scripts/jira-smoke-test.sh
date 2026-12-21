@@ -40,16 +40,16 @@ echo "== 1. any-claimable (exit 0=work, 1=none) =="
 "$BACKEND" any-claimable; echo "  exit=$?"
 
 echo "== 2. list --state open (first 5) =="
-"$BACKEND" list --state open --limit 5 | python3 -m json.tool | head -30
+"$BACKEND" list --state open --limit 5 | python3 -I -m json.tool | head -30
 
 echo "== 3. create a throwaway issue =="
 NUM=$("$BACKEND" create --title "[smoke] jira backend $(date -u +%FT%TZ)" \
         --body "Automated smoke test — safe to delete." --label smoke-test \
-      | python3 -c 'import json,sys; print(json.load(sys.stdin)["number"])')
+      | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["number"])')
 [ -n "$NUM" ] && ok "created ${JIRA_PROJECT}-${NUM}" || { bad "create returned no number"; exit 1; }
 
 echo "== 4. get it back =="
-"$BACKEND" get "$NUM" | python3 -c '
+"$BACKEND" get "$NUM" | python3 -I -c '
 import json,sys; d=json.load(sys.stdin)
 assert d["state"]=="OPEN", d["state"]
 print("  title:", d["title"]); print("  labels:", [l["name"] for l in d["labels"]])

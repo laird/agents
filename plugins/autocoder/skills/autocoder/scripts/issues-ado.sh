@@ -70,7 +70,7 @@ _ado_cfg() {
   [ -n "$root" ] || root="$(pwd)"
   json="${root}/.autocoder.json"
   [ -f "$json" ] || return 0
-  python3 - "$json" "$key" <<'PY' 2>/dev/null
+  python3 -I - "$json" "$key" <<'PY' 2>/dev/null
 import json, sys
 path, key = sys.argv[1], sys.argv[2]
 try:
@@ -181,9 +181,9 @@ _ado_state_wiql() {
 _ado_wiql_ids() {
   local wiql="$1"
   local payload
-  payload=$(WIQL="$wiql" python3 -c 'import json,os; print(json.dumps({"query": os.environ["WIQL"]}))')
+  payload=$(WIQL="$wiql" python3 -I -c 'import json,os; print(json.dumps({"query": os.environ["WIQL"]}))')
   _ado_request_ok POST "/_apis/wit/wiql?api-version=${API_VERSION}" "$payload"
-  _ADO_IDS=$(printf '%s' "$_ADO_BODY" | python3 -c 'import json,sys; print(" ".join(str(w["id"]) for w in json.load(sys.stdin).get("workItems",[])))' 2>/dev/null) || exit 3
+  _ADO_IDS=$(printf '%s' "$_ADO_BODY" | python3 -I -c 'import json,sys; print(" ".join(str(w["id"]) for w in json.load(sys.stdin).get("workItems",[])))' 2>/dev/null) || exit 3
 }
 
 # ── list ─────────────────────────────────────────────────────────────────────
@@ -219,18 +219,18 @@ cmd_list() {
   local -a all=($ids)
   while [ "$n" -lt "${#all[@]}" ]; do
     chunk="${all[*]:$n:200}"
-    batch=$(IDS="$chunk" python3 -c '
+    batch=$(IDS="$chunk" python3 -I -c '
 import json, os
 ids = [int(x) for x in os.environ["IDS"].split()]
 print(json.dumps({"ids": ids, "$expand": "Relations"}))')
     _ado_request_ok POST "/_apis/wit/workitemsbatch?api-version=${API_VERSION}" "$batch"
     # One compact JSON document per line: a newline inside a string value is already escaped
     # as \n, so only the pretty-printer's own newlines are removed.
-    printf '%s' "$_ADO_BODY" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)))' >> "$responses" \
+    printf '%s' "$_ADO_BODY" | python3 -I -c 'import json,sys; print(json.dumps(json.load(sys.stdin)))' >> "$responses" \
       || { echo "issues-ado.sh: could not parse workitemsbatch response" >&2; exit 3; }
     n=$((n + 200))
   done
-  DONE="$ADO_DONE_STATES" RESP_FILE="$responses" python3 - <<'PY' || exit 3
+  DONE="$ADO_DONE_STATES" RESP_FILE="$responses" python3 -I - <<'PY' || exit 3
 import json, os
 done = set(os.environ["DONE"].split())
 data = {"value": []}
@@ -287,7 +287,7 @@ cmd_get() {
   if _ado_request GET "/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}"; then
     [ "$_ADO_CODE" -lt 400 ] 2>/dev/null && comments_json="$_ADO_BODY"
   fi
-  DONE="$ADO_DONE_STATES" WI="$wi_body" CMT="$comments_json" python3 - <<'PY' || exit 3
+  DONE="$ADO_DONE_STATES" WI="$wi_body" CMT="$comments_json" python3 -I - <<'PY' || exit 3
 import json, os
 done = set(os.environ["DONE"].split())
 try:
@@ -328,7 +328,7 @@ _ado_edit_tags() {
   local id="$1" ops="$2"
   _ado_request_ok GET "/_apis/wit/workitems/${id}?fields=System.Tags&api-version=${API_VERSION}"
   local newtags
-  newtags=$(OPS="$ops" RESP="$_ADO_BODY" python3 - <<'PY'
+  newtags=$(OPS="$ops" RESP="$_ADO_BODY" python3 -I - <<'PY'
 import json, os
 try:
     cur = (json.loads(os.environ["RESP"]).get("fields", {}) or {}).get("System.Tags") or ""
@@ -347,13 +347,13 @@ print("; ".join(tags))
 PY
 )
   local patch
-  patch=$(V="$newtags" python3 -c 'import json,os; print(json.dumps([{"op":"add","path":"/fields/System.Tags","value":os.environ["V"]}]))')
+  patch=$(V="$newtags" python3 -I -c 'import json,os; print(json.dumps([{"op":"add","path":"/fields/System.Tags","value":os.environ["V"]}]))')
   _ado_request_ok PATCH "/_apis/wit/workitems/${id}?api-version=${API_VERSION}" "$patch" "application/json-patch+json" >/dev/null
 }
 
 _ado_set_state() {
   local id="$1" state="$2" patch
-  patch=$(V="$state" python3 -c 'import json,os; print(json.dumps([{"op":"add","path":"/fields/System.State","value":os.environ["V"]}]))')
+  patch=$(V="$state" python3 -I -c 'import json,os; print(json.dumps([{"op":"add","path":"/fields/System.State","value":os.environ["V"]}]))')
   _ado_request_ok PATCH "/_apis/wit/workitems/${id}?api-version=${API_VERSION}" "$patch" "application/json-patch+json" >/dev/null
 }
 
@@ -380,7 +380,7 @@ cmd_update() {
   [ -n "$ops" ] && _ado_edit_tags "$id" "$ops"
   if [ -n "$assignee" ]; then
     local patch
-    patch=$(V="$assignee" python3 -c 'import json,os; print(json.dumps([{"op":"add","path":"/fields/System.AssignedTo","value":os.environ["V"]}]))')
+    patch=$(V="$assignee" python3 -I -c 'import json,os; print(json.dumps([{"op":"add","path":"/fields/System.AssignedTo","value":os.environ["V"]}]))')
     _ado_request_ok PATCH "/_apis/wit/workitems/${id}?api-version=${API_VERSION}" "$patch" "application/json-patch+json" >/dev/null
   fi
 }
@@ -391,7 +391,7 @@ cmd_comment() {
   local body=""
   while [[ $# -gt 0 ]]; do case "$1" in --body) body="$2"; shift 2 ;; *) shift ;; esac; done
   local payload
-  payload=$(T="$body" python3 -c 'import json,os; print(json.dumps({"text": os.environ["T"]}))')
+  payload=$(T="$body" python3 -I -c 'import json,os; print(json.dumps({"text": os.environ["T"]}))')
   _ado_request_ok POST "/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}" "$payload" >/dev/null
 }
 
@@ -402,7 +402,7 @@ cmd_close() {
   while [[ $# -gt 0 ]]; do case "$1" in --comment) comment="$2"; shift 2 ;; *) shift ;; esac; done
   if [ -n "$comment" ]; then
     local payload
-    payload=$(T="$comment" python3 -c 'import json,os; print(json.dumps({"text": os.environ["T"]}))')
+    payload=$(T="$comment" python3 -I -c 'import json,os; print(json.dumps({"text": os.environ["T"]}))')
     _ado_request_ok POST "/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}" "$payload" >/dev/null
   fi
   _ado_set_state "$id" "${ADO_CLOSED_STATE:-Closed}"
@@ -425,7 +425,7 @@ cmd_create() {
     esac
   done
   local patch
-  patch=$(TITLE="$title" BODY="$body" TAGS="$tags" python3 - <<'PY'
+  patch=$(TITLE="$title" BODY="$body" TAGS="$tags" python3 -I - <<'PY'
 import json, os
 ops = [
     {"op": "add", "path": "/fields/System.Title", "value": os.environ["TITLE"]},
@@ -439,7 +439,7 @@ PY
   local wtype="${ADO_WORKITEM_TYPE:-Task}"
   # The work-item type goes in the path as $Type and must be URL-escaped ($ -> %24).
   _ado_request_ok POST "/_apis/wit/workitems/%24${wtype}?api-version=${API_VERSION}" "$patch" "application/json-patch+json"
-  RESP="$_ADO_BODY" python3 - <<'PY' || exit 3
+  RESP="$_ADO_BODY" python3 -I - <<'PY' || exit 3
 import json, os
 try:
     it = json.loads(os.environ["RESP"])
@@ -458,7 +458,7 @@ cmd_claim() {
   if [ -n "$REQUIRED_LABEL" ]; then
     _ado_request_ok GET "/_apis/wit/workitems/${1}?fields=System.Tags&api-version=${API_VERSION}"
     local tags
-    tags=$(printf '%s' "$_ADO_BODY" | python3 -c \
+    tags=$(printf '%s' "$_ADO_BODY" | python3 -I -c \
       'import json,sys; print(" ".join(t.strip() for t in ((json.load(sys.stdin).get("fields",{}) or {}).get("System.Tags") or "").split(";") if t.strip()))' 2>/dev/null) || exit 3
     if ! issue_labels_approved "$tags"; then
       issue_approval_refusal "$1" "$REQUIRED_LABEL"
@@ -523,7 +523,7 @@ cmd_link() {
   printf '%s' "$current" | jq -e --argjson b "$blocker" '(.blockedBy // []) | index($b)' >/dev/null 2>&1 && return 0
   ( cmd_get "$blocker" >/dev/null ) || exit $?
   local patch
-  patch=$(URL="${ADO_ORG_URL%/}/_apis/wit/workItems/${blocker}" python3 -c '
+  patch=$(URL="${ADO_ORG_URL%/}/_apis/wit/workItems/${blocker}" python3 -I -c '
 import json, os
 print(json.dumps([{"op": "add", "path": "/relations/-",
                    "value": {"rel": "System.LinkTypes.Dependency-Reverse", "url": os.environ["URL"]}}]))')

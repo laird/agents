@@ -52,7 +52,7 @@ issue_event() {
   [ -n "${repo:-}" ] || repo=$(basename "${top:-$PWD}")
   worker="${AUTOCODER_WORKER:-$(basename "${top:-$PWD}")}"
   branch="${AUTOCODER_EVENT_BRANCH:-$(git symbolic-ref --quiet --short HEAD 2>/dev/null || true)}"
-  python3 - "$f" "repo=$repo" "worker=$worker" "branch=$branch" "$@" <<'PY' 2>/dev/null || true
+  python3 -I - "$f" "repo=$repo" "worker=$worker" "branch=$branch" "$@" <<'PY' 2>/dev/null || true
 import datetime, json, os, re, sys, time
 path, args = sys.argv[1], sys.argv[2:]
 top = {}
@@ -127,7 +127,7 @@ issue_event_seen() {
   local f
   f=$(issue_events_file)
   [ -f "$f" ] || return 1
-  python3 -c '
+  python3 -I -c '
 import json, sys
 path, event, issue = sys.argv[1], sys.argv[2], sys.argv[3]
 repo = sys.argv[4] if len(sys.argv) > 4 else None

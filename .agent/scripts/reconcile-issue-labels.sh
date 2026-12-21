@@ -90,7 +90,7 @@ fail() { echo "reconcile-issue-labels: $1; changing nothing" >&2; exit 1; }
 # label, this one included; `all` lists by label alone, and the open ones are kept below.
 ISSUES=$(issue_list --state all --label "$LABEL" --limit 200 2>/dev/null) \
   || fail "cannot list issues labelled $LABEL"
-ROWS=$(printf '%s' "$ISSUES" | python3 -c '
+ROWS=$(printf '%s' "$ISSUES" | python3 -I -c '
 import json, sys
 for r in json.load(sys.stdin):
     if str(r.get("state", "OPEN")).upper() != "OPEN" or r.get("number") is None:
@@ -106,9 +106,9 @@ PR_LIMIT=1000
 PRS=$("$GH" pr list --state open --limit "$PR_LIMIT" --json number,title,body,headRefName 2>/dev/null) \
   || fail "cannot list open pull requests"
 # A full page may be a truncated one: an open PR past the cutoff would read as none.
-[ "$(printf '%s' "$PRS" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)" -lt "$PR_LIMIT" ] \
+[ "$(printf '%s' "$PRS" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin)))' 2>/dev/null)" -lt "$PR_LIMIT" ] \
   || fail "the open pull request list may be truncated at $PR_LIMIT"
-PR_REFS=$(printf '%s' "$PRS" | python3 -c '
+PR_REFS=$(printf '%s' "$PRS" | python3 -I -c '
 import json, re, sys
 close = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#(\d+)\b", re.I)
 for pr in json.load(sys.stdin):

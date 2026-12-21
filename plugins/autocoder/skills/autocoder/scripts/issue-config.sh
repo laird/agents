@@ -22,16 +22,31 @@ _ic_WORKTREE_LIST=$(git worktree list --porcelain 2>/dev/null)
 _ic_MAIN_WORKTREE=$(printf '%s\n' "$_ic_WORKTREE_LIST" | sed -n '1s/^worktree //p')   # whole path: it may contain spaces (#649)
 _ic_JSON="${_ic_MAIN_WORKTREE}/.autocoder.json"
 
-# ── 1. Read cached config ──────────────────────────────────────────────────
-if [ -f "$_ic_JSON" ]; then
-  _ic_SOURCE=$(python3 -c "
+# Both take the path and values as arguments, never pasted into the program: a
+# checkout path may contain a quote. -I keeps the current directory off Python's
+# import path, so a json.py in the repository is never run (#672).
+_ic_get() {  # _ic_get <key>: its value, or nothing if unset or unreadable
+  python3 -I -c '
 import json, sys
 try:
-    d = json.load(open('$_ic_JSON'))
-    print(d.get('issueSource', ''))
+    print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))
 except Exception:
-    print('')
-" 2>/dev/null)
+    print("")
+' "$_ic_JSON" "$1" 2>/dev/null
+}
+_ic_set() {  # _ic_set <key> <value> [<key> <value>...]: other keys are kept
+  python3 -I -c '
+import json, os, sys
+path, pairs = sys.argv[1], sys.argv[2:]
+d = json.load(open(path)) if os.path.exists(path) else {}
+d.update(zip(pairs[::2], pairs[1::2]))
+json.dump(d, open(path, "w"), indent=2)
+' "$_ic_JSON" "$@"
+}
+
+# ── 1. Read cached config ──────────────────────────────────────────────────
+if [ -f "$_ic_JSON" ]; then
+  _ic_SOURCE=$(_ic_get issueSource)
   if [ -n "$_ic_SOURCE" ]; then
     # Config is authoritative. Surface the disagreement rather than silently
     # honouring a stale environment value.
@@ -42,18 +57,10 @@ except Exception:
     fi
     export ISSUE_SOURCE="$_ic_SOURCE"
     if [ "$ISSUE_SOURCE" = "file" ]; then
-      _ic_DIR=$(python3 -c "
-import json
-d = json.load(open('$_ic_JSON'))
-print(d.get('issueDir', ''))
-" 2>/dev/null)
+      _ic_DIR=$(_ic_get issueDir)
       export ISSUE_DIR_PATH="${_ic_DIR:-${_ic_MAIN_WORKTREE}/.issues}"
     fi
-    _ic_BACKEND=$(python3 -c "
-import json
-d = json.load(open('$_ic_JSON'))
-print(d.get('issueBackend', ''))
-" 2>/dev/null)
+    _ic_BACKEND=$(_ic_get issueBackend)
     if [ -n "$_ic_BACKEND" ]; then
       export ISSUE_BACKEND="$_ic_BACKEND"
     fi
@@ -84,14 +91,7 @@ if [ -d "$_ic_ISSUES_DIR" ]; then
   read -r -p "Use .issues/ as the issue source? [Y/n] " _ic_CONFIRM
   _ic_CONFIRM="${_ic_CONFIRM:-Y}"
   if [[ "$_ic_CONFIRM" =~ ^[Yy]$ ]]; then
-    python3 -c "
-import json, os
-path = '$_ic_JSON'
-d = json.load(open(path)) if os.path.exists(path) else {}
-d['issueSource'] = 'file'
-d['issueDir'] = '$_ic_ISSUES_DIR'
-json.dump(d, open(path, 'w'), indent=2)
-"
+    _ic_set issueSource file issueDir "$_ic_ISSUES_DIR"
     export ISSUE_SOURCE="file"
     export ISSUE_DIR_PATH="$_ic_ISSUES_DIR"
     return 0 2>/dev/null || exit 0
@@ -104,13 +104,7 @@ if git remote -v 2>/dev/null | grep -q "github.com"; then
   read -r -p "Use GitHub Issues? [Y/n] " _ic_CONFIRM
   _ic_CONFIRM="${_ic_CONFIRM:-Y}"
   if [[ "$_ic_CONFIRM" =~ ^[Yy]$ ]]; then
-    python3 -c "
-import json, os
-path = '$_ic_JSON'
-d = json.load(open(path)) if os.path.exists(path) else {}
-d['issueSource'] = 'github'
-json.dump(d, open(path, 'w'), indent=2)
-"
+    _ic_set issueSource github
     export ISSUE_SOURCE="github"
     return 0 2>/dev/null || exit 0
   fi
@@ -128,23 +122,10 @@ _ic_CHOICE="${_ic_CHOICE:-1}"
 
 if [ "$_ic_CHOICE" = "1" ]; then
   mkdir -p "$_ic_ISSUES_DIR"
-  python3 -c "
-import json, os
-path = '$_ic_JSON'
-d = json.load(open(path)) if os.path.exists(path) else {}
-d['issueSource'] = 'file'
-d['issueDir'] = '$_ic_ISSUES_DIR'
-json.dump(d, open(path, 'w'), indent=2)
-"
+  _ic_set issueSource file issueDir "$_ic_ISSUES_DIR"
   export ISSUE_SOURCE="file"
   export ISSUE_DIR_PATH="$_ic_ISSUES_DIR"
 elif [ "$_ic_CHOICE" = "2" ]; then
-  python3 -c "
-import json, os
-path = '$_ic_JSON'
-d = json.load(open(path)) if os.path.exists(path) else {}
-d['issueSource'] = 'github'
-json.dump(d, open(path, 'w'), indent=2)
-"
+  _ic_set issueSource github
   export ISSUE_SOURCE="github"
 fi

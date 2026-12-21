@@ -47,7 +47,7 @@ required_issue_label() {
   json="${root}/.autocoder.json"
   [ -f "$json" ] || return 0
 
-  python3 - "$json" <<'PY' 2>/dev/null
+  python3 -I - "$json" <<'PY' 2>/dev/null
 import json, sys
 try:
     value = json.load(open(sys.argv[1])).get("requiredLabel", "")

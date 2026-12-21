@@ -62,7 +62,7 @@ issue_list --state blocked --limit 200 > "$ISSUES_JSON"
 export FILTER_LABEL FILTER_PRIORITY ISSUE_NUMBER ISSUES_JSON
 
 # Filter and process blocked issues
-python3 << 'PYTHON_SCRIPT'
+python3 -I << 'PYTHON_SCRIPT'
 import json
 import sys
 import os

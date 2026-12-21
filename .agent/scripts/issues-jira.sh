@@ -93,7 +93,7 @@ _jira_cfg() {
   [ -n "$root" ] || root="$(pwd)"
   local json="${root}/.autocoder.json"
   [ -f "$json" ] || return 0
-  python3 - "$json" "$key" <<'PY' 2>/dev/null
+  python3 -I - "$json" "$key" <<'PY' 2>/dev/null
 import json, sys
 path, key = sys.argv[1], sys.argv[2]
 try:
@@ -247,7 +247,7 @@ cmd_list() {
   pages=$(mktemp)
   while :; do
     local payload
-    payload=$(JQL="$jql" LIMIT="$limit" FETCHED="$fetched" TOKEN="$token" python3 - <<'PY'
+    payload=$(JQL="$jql" LIMIT="$limit" FETCHED="$fetched" TOKEN="$token" python3 -I - <<'PY'
 import json, os
 remaining = int(os.environ["LIMIT"]) - int(os.environ["FETCHED"])
 req = {
@@ -265,7 +265,7 @@ PY
     # "<count> <nextPageToken>". The response is passed via an env var, NOT
     # stdin: a `python3 - <<'PY'` heredoc already binds stdin to the script
     # source, so a piped body would be swallowed.
-    page_meta=$(RESP="$_JIRA_BODY" python3 - "$pages" <<'PY'
+    page_meta=$(RESP="$_JIRA_BODY" python3 -I - "$pages" <<'PY'
 import json, os, sys
 try:
     data = json.loads(os.environ["RESP"])
@@ -290,7 +290,7 @@ PY
   done
 
   # Reshape the accumulated pages into the gh-compatible array.
-  LIMIT="$limit" PROJ="$JIRA_PROJECT" python3 - "$pages" <<'PY' || { rm -f "$pages"; exit 3; }
+  LIMIT="$limit" PROJ="$JIRA_PROJECT" python3 -I - "$pages" <<'PY' || { rm -f "$pages"; exit 3; }
 import json, os, sys
 
 def blocked_by(f, project):
@@ -372,7 +372,7 @@ cmd_get() {
     echo "issues-jira.sh: Jira returned HTTP $_JIRA_CODE for GET $key" >&2
     exit 3
   fi
-  RESP="$_JIRA_BODY" PROJ="$JIRA_PROJECT" python3 - <<'PY' || exit 3
+  RESP="$_JIRA_BODY" PROJ="$JIRA_PROJECT" python3 -I - <<'PY' || exit 3
 import json, os, sys
 def blocked_by(f, project):
     # "N is blocked by M" shows on N as a "Blocks" link whose inwardIssue is M
@@ -434,7 +434,7 @@ PY
 # is its claim and never a human hold.
 cmd_whoami() {
   _jira_request_ok GET "/rest/api/2/myself"
-  printf '%s' "$_JIRA_BODY" | python3 -c '
+  printf '%s' "$_JIRA_BODY" | python3 -I -c '
 import json, sys
 u = json.load(sys.stdin)
 login = u.get("name") or u.get("accountId") or ""
@@ -455,7 +455,7 @@ cmd_link() {
   case "$n$blocker" in *[!0-9]*) echo "issues-jira.sh: link takes issue numbers, got '$n' and '$blocker'" >&2; exit 2 ;; esac
   [ "$n" != "$blocker" ] || { echo "issues-jira.sh: an issue cannot be blocked by itself" >&2; exit 2; }
   local payload
-  payload=$(IN="$(_jira_key "$n")" OUT="$(_jira_key "$blocker")" python3 -c '
+  payload=$(IN="$(_jira_key "$n")" OUT="$(_jira_key "$blocker")" python3 -I -c '
 import json, os
 print(json.dumps({"type": {"name": "Blocks"}, "inwardIssue": {"key": os.environ["IN"]}, "outwardIssue": {"key": os.environ["OUT"]}}))')
   if ! _jira_request POST "/rest/api/2/issueLink" "$payload"; then
@@ -473,7 +473,7 @@ _jira_edit_labels() {
   # _jira_edit_labels KEY "add:l1 add:l2 remove:l3"
   local key="$1" ops="$2"
   local payload
-  payload=$(OPS="$ops" python3 - <<'PY'
+  payload=$(OPS="$ops" python3 -I - <<'PY'
 import json, os
 ops = os.environ["OPS"].split()
 labels = []
@@ -496,7 +496,7 @@ _jira_transition_to_category() {
   local key="$1" target="$2"
   _jira_request_ok GET "/rest/api/2/issue/${key}/transitions"
   local tid
-  tid=$(TARGET="$target" RESP="$_JIRA_BODY" python3 - <<'PY'
+  tid=$(TARGET="$target" RESP="$_JIRA_BODY" python3 -I - <<'PY'
 import json, os
 target = os.environ["TARGET"].lower()
 try:
@@ -559,7 +559,7 @@ cmd_comment() {
     case "$1" in --body) body="$2"; shift 2 ;; *) shift ;; esac
   done
   local payload
-  payload=$(BODY="$body" python3 -c 'import json,os; print(json.dumps({"body": os.environ["BODY"]}))')
+  payload=$(BODY="$body" python3 -I -c 'import json,os; print(json.dumps({"body": os.environ["BODY"]}))')
   _jira_request_ok POST "/rest/api/2/issue/${key}/comment" "$payload" >/dev/null
 }
 
@@ -573,7 +573,7 @@ cmd_close() {
   done
   if [ -n "$comment" ]; then
     local payload
-    payload=$(BODY="$comment" python3 -c 'import json,os; print(json.dumps({"body": os.environ["BODY"]}))')
+    payload=$(BODY="$comment" python3 -I -c 'import json,os; print(json.dumps({"body": os.environ["BODY"]}))')
     _jira_request_ok POST "/rest/api/2/issue/${key}/comment" "$payload" >/dev/null
   fi
   _jira_transition_to_category "$key" done || exit 3
@@ -596,7 +596,7 @@ cmd_create() {
     esac
   done
   local payload
-  payload=$(PROJECT="$JIRA_PROJECT" TITLE="$title" BODY="$body" LABELS="$labels" python3 - <<'PY'
+  payload=$(PROJECT="$JIRA_PROJECT" TITLE="$title" BODY="$body" LABELS="$labels" python3 -I - <<'PY'
 import json, os
 fields = {
     "project": {"key": os.environ["PROJECT"]},
@@ -611,7 +611,7 @@ print(json.dumps({"fields": fields}))
 PY
 )
   _jira_request_ok POST "/rest/api/2/issue" "$payload"
-  RESP="$_JIRA_BODY" python3 - <<'PY' || exit 3
+  RESP="$_JIRA_BODY" python3 -I - <<'PY' || exit 3
 import json, os
 try:
     it = json.loads(os.environ["RESP"])
@@ -638,7 +638,7 @@ cmd_claim() {
   if [ -n "$REQUIRED_LABEL" ]; then
     _jira_request_ok GET "/rest/api/2/issue/${key}?fields=labels"
     local labels
-    labels=$(printf '%s' "$_JIRA_BODY" | python3 -c \
+    labels=$(printf '%s' "$_JIRA_BODY" | python3 -I -c \
       'import json,sys; print(" ".join(json.load(sys.stdin).get("fields",{}).get("labels") or []))' 2>/dev/null) || exit 3
     if ! issue_labels_approved "$labels"; then
       issue_approval_refusal "$1" "$REQUIRED_LABEL"
@@ -710,14 +710,14 @@ cmd_any_claimable() {
   # this verb never needed a count — only existence. Ask for a single result
   # with the cheapest field set and test whether the first page is non-empty.
   local payload
-  payload=$(JQL="$(_jira_open_jql)" python3 - <<'PY'
+  payload=$(JQL="$(_jira_open_jql)" python3 -I - <<'PY'
 import json, os
 print(json.dumps({"jql": os.environ["JQL"], "maxResults": 1, "fields": ["id"]}))
 PY
 )
   _jira_request_ok POST "/rest/api/3/search/jql" "$payload"
   local count
-  count=$(printf '%s' "$_JIRA_BODY" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("issues") or []))' 2>/dev/null) || exit 3
+  count=$(printf '%s' "$_JIRA_BODY" | python3 -I -c 'import json,sys; print(len(json.load(sys.stdin).get("issues") or []))' 2>/dev/null) || exit 3
   [ "${count:-0}" -gt 0 ] 2>/dev/null
 }
 
