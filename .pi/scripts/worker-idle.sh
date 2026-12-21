@@ -25,7 +25,7 @@
 # manager's own input box instead of a worker's.
 #
 # Usage:
-#   worker-idle.sh --pane <pane-id>     # one pane; exit 0 = idle, 1 = busy
+#   worker-idle.sh --pane <pane-id>     # one pane; exit 0 = idle, 1 = busy, 2 = unknown
 #   worker-idle.sh --all                # table for every pane but our own
 #   worker-idle.sh --all --json
 #
@@ -35,7 +35,7 @@
 #   --json               machine-readable output
 #
 # Exit status:
-#   --pane : 0 = IDLE, 1 = BUSY or UNKNOWN (the pane cannot be read), 2 = usage/probe error
+#   --pane : 0 = IDLE, 1 = BUSY, 2 = UNKNOWN (the pane cannot be read) or usage/probe error
 #   --all  : 0 if at least one pane is IDLE, 1 if none are, 2 on error
 #
 # Env: AUTOCODER_IDLE_SETTLE_SECONDS overrides --settle-seconds.
@@ -239,7 +239,9 @@ if [ -n "$TARGET_PANE" ]; then
   else
     printf '%-8s %-6s %s\n' "$TARGET_PANE" "$state" "$reason"
   fi
-  [ "$state" = "IDLE" ] && exit 0 || exit 1
+  # UNKNOWN is not 1: worker-nudge.sh and worker-verdict-watchdog.sh take 1 for "the
+  # pane is working", so a dead worker would look healthy.
+  case "$state" in IDLE) exit 0 ;; BUSY) exit 1 ;; *) exit 2 ;; esac
 fi
 
 # --all

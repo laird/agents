@@ -77,16 +77,17 @@ assert_contains "idle verdict is reported" "IDLE" "$OUT"
 #    display-message answers "|" with exit 0 for a missing pane, which used to
 #    make two equal samples and send work to a dead worker.
 OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane %999 --settle-seconds 0.2 2>&1); RC=$?
-assert_eq "missing pane is UNKNOWN (exit 1)" "1 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
+assert_eq "missing pane is UNKNOWN (exit 2)" "2 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
 OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane %999 --settle-seconds 0.2 --json 2>&1)
 assert_contains "missing pane is UNKNOWN in --json" '"state":"UNKNOWN"' "$OUT"
 
 $TM new-session -d -s gone -x 100 -y 20 "printf 'IDLE_NO_WORK_AVAILABLE\n'; sleep 600" >/dev/null 2>&1
 GONE_PANE=$($TM list-panes -t gone -F '#{pane_id}' | head -1)
-(sleep 1; $TM kill-session -t gone) >/dev/null 2>&1 &
-OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$GONE_PANE" 2>&1); RC=$?
+(sleep 1.5; $TM kill-session -t gone) >/dev/null 2>&1 &
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$GONE_PANE" --settle-seconds 5 2>&1); RC=$?
 wait
-assert_eq "pane that goes away between the samples is UNKNOWN" "1 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
+assert_eq "pane that goes away between the samples is UNKNOWN" "2 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
+assert_contains "and the second sample is what noticed" "went away during the settle window" "$OUT"
 
 # A pane with nothing on its screen is still there: it is judged, not UNKNOWN.
 $TM new-session -d -s blank -x 100 -y 20 "sleep 600" >/dev/null 2>&1

@@ -406,7 +406,7 @@ that is how this step used to work, and it dispatched over live work:
 
 ```bash
 worker-idle --all
-# or a single pane, exit 0 = idle, 1 = busy:
+# or a single pane, exit 0 = idle, 1 = busy, 2 = unknown (gone or unreadable):
 worker-idle --pane <pane-id>
 ```
 
