@@ -90,16 +90,20 @@ assert_eq "herdr_socket finds the listener" "$HERDR_SOCKET_PATH" "$(
   herdr_socket 2>/dev/null)"
 
 # ── idle-sentinel.sh ────────────────────────────────────────────────────────
-sentinel() {
-  ( DRY_RUN=false AC_DIR="$TMP/ac" STATE_FILE="$TMP/ac/state.json"
-    for f in state_get state_merge sha256_of json_issue_numbers iso_to_epoch; do eval "$(fn idle-sentinel.sh "$f")"; done
+# .agent/scripts/idle-sentinel.sh is synced by hand, not by the packager, so it is checked too.
+sentinel() {  # sentinel <script> <function> [args...]
+  ( DRY_RUN=false AC_DIR="$TMP/ac" STATE_FILE="$TMP/ac/state.json" src="$1"; shift
+    for f in state_get state_merge sha256_of json_issue_numbers iso_to_epoch; do eval "$(fn "$src" "$f")"; done
     "$@" ) 2>/dev/null
 }
-sentinel state_merge '{"a": {"b": 5}}'
-assert_eq "state_merge, then state_get" "5" "$(sentinel state_get a.b)"
-assert_eq "sha256_of" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" "$(sentinel sha256_of abc)"
-assert_eq "json_issue_numbers" "7" "$(echo '[{"number":7,"state":"open","labels":[]}]' | sentinel json_issue_numbers '' | xargs)"
-assert_eq "iso_to_epoch" "0" "$(sentinel iso_to_epoch 1970-01-01T00:00:00Z)"
+for s in idle-sentinel.sh ../../../.agent/scripts/idle-sentinel.sh; do
+  rm -rf "$TMP/ac"
+  sentinel "$s" state_merge '{"a": {"b": 5}}'
+  assert_eq "$s: state_merge, then state_get" "5" "$(sentinel "$s" state_get a.b)"
+  assert_eq "$s: sha256_of" "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" "$(sentinel "$s" sha256_of abc)"
+  assert_eq "$s: json_issue_numbers" "7" "$(echo '[{"number":7,"state":"open","labels":[]}]' | sentinel "$s" json_issue_numbers '' | xargs)"
+  assert_eq "$s: iso_to_epoch" "0" "$(sentinel "$s" iso_to_epoch 1970-01-01T00:00:00Z)"
+done
 
 # ── worker-auth-watchdog.sh ─────────────────────────────────────────────────
 assert_eq "list_agent_panes" "w1:p1 idle" "$(
