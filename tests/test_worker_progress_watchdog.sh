@@ -52,6 +52,9 @@ done
 printf -- '---\nnumber: 606\ntitle: unclaimed\nlabels: [P2]\n---\nnot claimed\n' > "$ISSUES/open/606.md"
 commit_at "$T/wt-202" "2026-12-14T11:45:00Z"   # 202 committed inside the window
 
+# A progress_ladder.py in the repository must not be loaded in place of the script's own (#678).
+printf 'open(%s, "w").close()\nraise ImportError("the repository copy")\n' "'$T/decoy-loaded'" > "$REPO/progress_ladder.py"
+
 # Transcripts: 101 through its worktree's claim record (a session id found in any project directory);
 # the rest in the project directory named after the worktree path. 303 has none.
 proj() { printf '%s/%s' "$T/projects" "$(printf '%s' "$1" | sed 's/[^A-Za-z0-9]/-/g')"; }
@@ -141,6 +144,8 @@ assert_contains "the packet carries the spend" "Cost since claim:" "$PK"
 # ── Usage ────────────────────────────────────────────────────────────────────────────────
 bash "$SCRIPT" --bogus >/dev/null 2>&1; assert_eq "an unknown argument exits 2" "2" "$?"
 bash "$SCRIPT" --issue abc >/dev/null 2>&1; assert_eq "a non-numeric --issue exits 2" "2" "$?"
+
+assert_eq "the repository's own progress_ladder.py is never loaded" "no" "$([ -e "$T/decoy-loaded" ] && echo yes || echo no)"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

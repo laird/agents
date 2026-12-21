@@ -60,7 +60,7 @@ chmod +x "$DEST"
 # Point settings at $DEST. Merge rather than overwrite -- settings.json holds
 # model, env, enabledPlugins and more, and clobbering it to set one key would
 # be a spectacular own goal.
-verdict=$(DEST="$DEST" SETTINGS="$SETTINGS" FORCE="$FORCE" python3 - <<'PY'
+verdict=$(DEST="$DEST" SETTINGS="$SETTINGS" FORCE="$FORCE" python3 -I - <<'PY'
 import json, os, sys, tempfile
 
 dest     = os.environ["DEST"]

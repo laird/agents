@@ -185,7 +185,7 @@ _launch_config_model() {
     f="$top/.autocoder.json"
   fi
   [ -f "$f" ] && command -v python3 >/dev/null 2>&1 || return 0
-  python3 -c 'import json,sys
+  python3 -I -c 'import json,sys
 v = json.load(open(sys.argv[1])).get(sys.argv[2], "")
 print(v if isinstance(v, str) else "")' "$f" "$1" 2>/dev/null || true
 }

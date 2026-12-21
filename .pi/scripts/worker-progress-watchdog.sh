@@ -108,7 +108,7 @@ REPO="$(cd "$REPO" && pwd -P)" || die "cannot enter --repo $REPO"
 [ -f "$REPO/.git" ] || [ -d "$REPO/.git" ] || die "--repo $REPO is not a git checkout"
 
 config_value() { # config_value <json-expression over d> <default>
-  python3 - "$REPO/.autocoder.json" "$1" "$2" <<'PY' 2>/dev/null
+  python3 -I - "$REPO/.autocoder.json" "$1" "$2" <<'PY' 2>/dev/null
 import json, sys
 path, expr, default = sys.argv[1:]
 try:
@@ -167,7 +167,7 @@ gather() { # prints JSON lines on stdout; exit 2 when the tracker cannot list
       dirty="$(git -C "$wt" status --porcelain 2>/dev/null | wc -l | tr -d ' ')"
     fi
     issue_json="$(issue_get "$n" 2>/dev/null || echo '{}')"
-    ISSUE_JSON="$issue_json" python3 -c '
+    ISSUE_JSON="$issue_json" python3 -I -c '
 import json, os, sys
 n, prio, wt, pane, state_line, head_ts, dirty = sys.argv[1:]
 try:
@@ -183,8 +183,9 @@ print(json.dumps({"issue": int(n), "priority": prio or None, "worktree": wt or N
 
 # ── Judge: records -> ladder -> rows, events and state ───────────────────────
 judge() { # judge <gathered-file>: prints {"rows": [...], "events": [...]} on stdout
-  PYTHONPATH="$SCRIPT_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 - "$1" <<'PY'
+  python3 -I - "$1" "$SCRIPT_DIR" <<'PY'
 import datetime as dt, glob, json, os, re, statistics, sys
+sys.path.insert(0, sys.argv[2])   # -I drops PYTHONPATH and the working directory
 import progress_ladder as pl
 import progress_transcript as pt
 

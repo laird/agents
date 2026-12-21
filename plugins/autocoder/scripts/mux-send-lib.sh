@@ -9,7 +9,7 @@ AUTOCODER_CMUX_PROBE_SECONDS="${AUTOCODER_CMUX_PROBE_SECONDS:-5}"
 run_with_timeout() {
   local seconds="$1"
   shift
-  python3 - "$seconds" "$@" <<'PY'
+  python3 -I - "$seconds" "$@" <<'PY'
 import subprocess
 import sys
 
@@ -135,7 +135,7 @@ start_herdr_agent() {
       herdr agent start "$name" --kind "$kind" --pane "$pane" ${extra[@]+"${extra[@]}"} 2>&1 >/dev/null); then
     return 0
   fi
-  HERDR_START_ERROR=$(printf '%s' "$err" | python3 -c '
+  HERDR_START_ERROR=$(printf '%s' "$err" | python3 -I -c '
 import json, sys
 try:
     print(json.loads(sys.stdin.read().strip().splitlines()[-1])["error"]["code"])
@@ -174,7 +174,7 @@ launch_herdr_agent() {
   # (A read -d '' loop, not mapfile -d: the scripts stay portable to bash 3.2.)
   local word
   while IFS= read -r -d '' word; do argv+=("$word"); done < <(
-    printf '%s' "$launch_cmd" | python3 -c '
+    printf '%s' "$launch_cmd" | python3 -I -c '
 import shlex, sys
 for w in shlex.split(sys.stdin.read()):
     sys.stdout.write(w + "\0")' 2>/dev/null)

@@ -71,7 +71,7 @@ WORKER_IDLE="${AUTOCODER_WORKER_IDLE:-$SCRIPT_DIR/worker-idle.sh}"
 # report <exit> <result> <worktree> <pane> <detail>: one line (or one JSON object), then exit
 report() {
   if [ "$JSON" = true ]; then
-    python3 -c 'import json,sys; print(json.dumps(dict(zip(["issue","result","worktree","pane","detail"], sys.argv[1:]))))' \
+    python3 -I -c 'import json,sys; print(json.dumps(dict(zip(["issue","result","worktree","pane","detail"], sys.argv[1:]))))' \
       "$ISSUE" "$2" "$3" "$4" "$5"
   else
     echo "worker-nudge: #$ISSUE $2${3:+ wt=$3}${4:+ pane=$4}: $5"

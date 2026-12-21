@@ -133,10 +133,10 @@ ACTED="$STATE_DIR/acted-$STATE_KEY.json"
 RESTART="${AUTOCODER_PROGRESS_RESTART:-$SCRIPT_DIR/restart-worker.sh}"
 DISPATCH="${AUTOCODER_PROGRESS_DISPATCH:-$SCRIPT_DIR/dispatch-issue.sh}"
 FIX_CMD="${AUTOCODER_PROGRESS_FIX_CMD:-/autocoder:fix}"
-WINDOW_MIN="$(PYTHONPATH="$SCRIPT_DIR" python3 -c 'import sys, progress_ladder as pl; print(int(pl.load_config(sys.argv[1])["window_min"]))' "$REPO/.autocoder.json" 2>/dev/null || echo 90)"
+WINDOW_MIN="$(python3 -I -c 'import sys; sys.path.insert(0, sys.argv[2]); import progress_ladder as pl; print(int(pl.load_config(sys.argv[1])["window_min"]))' "$REPO/.autocoder.json" "$SCRIPT_DIR" 2>/dev/null || echo 90)"
 
 config_str() { # config_str <key>: a string from .autocoder.json, else nothing
-  python3 -c 'import json,sys
+  python3 -I -c 'import json,sys
 try: v = json.load(open(sys.argv[1])).get(sys.argv[2], "")
 except Exception: v = ""
 print(v if isinstance(v, str) else "")' "$REPO/.autocoder.json" "$1" 2>/dev/null || true

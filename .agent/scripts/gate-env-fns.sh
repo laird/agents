@@ -35,7 +35,7 @@ gate_env_config() {
   json=$(git -C "$gd" cat-file blob "${tree}:.autocoder.json" 2>/dev/null) || return 0
   case "$json" in *hermetic*) ;; *) return 0 ;; esac   # not opted in: no parser needed
   local out
-  out=$(printf '%s' "$json" | python3 -c '
+  out=$(printf '%s' "$json" | python3 -I -c '
 import json, re, sys
 try:
     g = json.load(sys.stdin).get("gate")

@@ -34,7 +34,7 @@ pane_of_worktree() { # the worker's pane for this mux, from any swarm manifest o
   local wt="$1" f
   for f in "$REPO"/.autocoder/swarm/*.json; do
     [ -f "$f" ] || continue
-    python3 - "$f" "$wt" "$MUX" <<'PY' 2>/dev/null && return 0
+    python3 -I - "$f" "$wt" "$MUX" <<'PY' 2>/dev/null && return 0
 import json, os, sys
 path, wt, mux = sys.argv[1:]
 key = {"tmux": "tmuxTarget", "cmux": "cmuxWorkspace", "herdr": "herdrPane"}.get(mux, "tmuxTarget")

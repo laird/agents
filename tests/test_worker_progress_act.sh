@@ -60,6 +60,9 @@ for n in 101 202 303 404 505; do
   git -C "$REPO" worktree add -q "$T/wt-$n" -b "feature/issue-$n" HEAD 2>/dev/null
 done
 
+# A progress_ladder.py in the repository must not be loaded in place of the script's own (#678).
+printf 'open(%s, "w").close()\nraise ImportError("the repository copy")\n' "'$T/decoy-loaded'" > "$REPO/progress_ladder.py"
+
 row() { # row <issue> <action> <verdict> [acted_at] [claimed_at]
   jq -cn --argjson n "$1" --arg a "$2" --arg v "$3" --arg wt "$T/wt-$1" --arg at "${4:-1797000000}" --arg c "${5:-2026-12-14T10:00:00Z}" \
     '{issue: $n, action: $a, verdict: $v, evidence: ["no commit, comment or READY in the window", "4 identical tool calls"],
@@ -210,6 +213,8 @@ OUT="$(run --rows - <<<"$R707" 2>&1)"; RC=$?
 assert_eq "a held lock: exit 1" "1" "$RC"
 assert_contains "a held lock: says so" "another run holds" "$OUT"
 rmdir "$ACTED_FILE.lock"
+
+assert_eq "the repository's own progress_ladder.py is never loaded" "no" "$([ -e "$T/decoy-loaded" ] && echo yes || echo no)"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

@@ -107,7 +107,7 @@ REPO="$(cd "$REPO" && pwd -P)" || die "cannot enter --repo $REPO"
 [ -f "$REPO/.git" ] || [ -d "$REPO/.git" ] || die "--repo $REPO is not a git checkout"
 
 config_value() { # config_value <json-expression over d> <default>
-  python3 - "$REPO/.autocoder.json" "$1" "$2" <<'PY' 2>/dev/null
+  python3 -I - "$REPO/.autocoder.json" "$1" "$2" <<'PY' 2>/dev/null
 import json, sys
 path, expr, default = sys.argv[1:]
 try:
@@ -175,7 +175,7 @@ seen_since() { # seen_since <issue> <epoch> <worktree-or-empty>
     if [ "${head_ts:-0}" -gt "$at" ]; then echo "commit after the verdict"; return 0; fi
   fi
   json="$(issue_get "$n" 2>/dev/null)" || { echo "tracker unreadable"; return 1; }
-  ISSUE_JSON="$json" python3 - "$at" "$READY_RE" <<'PY'
+  ISSUE_JSON="$json" python3 -I - "$at" "$READY_RE" <<'PY'
 import datetime, json, os, re, sys
 at = int(sys.argv[1]); ready = re.compile(sys.argv[2])
 try:
@@ -226,7 +226,7 @@ fill() { # fill <template> <issue> <verdict> <log> <at>: the placeholders are qu
 
 ROWS=()
 row() { # row <issue> <verdict> <age-min> <worktree> <pane> <seen> <idle> <action> <detail>
-  ROWS+=("$(python3 -c 'import json,sys; print(json.dumps(dict(zip(["issue","verdict","age_min","worktree","pane","seen","pane_idle","action","detail","log"], sys.argv[1:]))))' "$@")")
+  ROWS+=("$(python3 -I -c 'import json,sys; print(json.dumps(dict(zip(["issue","verdict","age_min","worktree","pane","seen","pane_idle","action","detail","log"], sys.argv[1:]))))' "$@")")
   [ "$JSON" = true ] || log "#$1 $2 ${3}m wt=${4:-none} pane=${5:-none} seen=$6 idle=$7 -> $8${9:+ ($9)}"
 }
 

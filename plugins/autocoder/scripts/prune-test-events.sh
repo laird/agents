@@ -77,7 +77,7 @@ for name in merge-events.jsonl issue-events.jsonl; do
   # half does the backup and the swap, so a failure leaves the original alone.
   size_before=$(wc -c < "$f" | tr -d ' ')
   out="$f.prune.$$"
-  (umask 077; python3 - "$f" "$out" "$APPLY" "${KEEP[@]}" <<'PY'
+  (umask 077; python3 -I - "$f" "$out" "$APPLY" "${KEEP[@]}" <<'PY'
 import collections, json, sys
 src, dst, apply, keep = sys.argv[1], sys.argv[2], sys.argv[3] == "true", set(sys.argv[4:])
 kept = dropped = unreadable = 0
