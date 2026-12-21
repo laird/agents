@@ -5,10 +5,11 @@ set -uo pipefail
 
 PROBE="$(cd "$(dirname "$0")/.." && pwd)/plugins/autocoder/scripts/probe-codex-goals.sh"
 TMP=$(mktemp -d)
-# Each case uses its own fake version, so its /tmp/codex-goals-probe-<version>
-# cache is private to this run and removed on exit.
+# The probe caches under ${XDG_CACHE_HOME:-$HOME/.cache}/autocoder (#666); a private
+# XDG_CACHE_HOME keeps each case's per-version verdict inside this run.
+export XDG_CACHE_HOME="$TMP/cache"
 TAG="test-662-$$"
-trap 'rm -rf "$TMP"; rm -f /tmp/codex-goals-probe-codex-cli-0.0.0-${TAG}-*' EXIT
+trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/bin"
 
 PASS=0; FAIL=0
@@ -34,7 +35,7 @@ esac
 SH
   chmod +x "$TMP/bin/codex"
 }
-cache_of() { cat "/tmp/codex-goals-probe-codex-cli-0.0.0-${TAG}-$1" 2>/dev/null || echo none; }
+cache_of() { cat "$XDG_CACHE_HOME/autocoder/codex-goals-probe-codex-cli-0.0.0-${TAG}-$1" 2>/dev/null || echo none; }
 probe() { PATH="$TMP/bin:$PATH" bash "$PROBE"; echo $?; }
 
 stub_codex early true 0

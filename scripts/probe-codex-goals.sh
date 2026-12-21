@@ -39,9 +39,17 @@ cache_verdict() {
   printf '%s' "$1" > "$CACHE_FILE" 2>/dev/null || true
 }
 
+# Read the whole list before matching (#662). Piping it into `grep -q` let grep
+# exit at the first match, codex died of SIGPIPE, and pipefail turned a found row
+# into a failure that was then cached for this version.
+# A list that could not be read is not a verdict: fail without caching it.
+if ! FEATURES=$(codex features list 2>/dev/null); then
+  exit 1
+fi
+
 # Decide on the goals row's own field (#526): `true` as a whole field after the
 # name, not the word anywhere in the row.
-if codex features list 2>/dev/null | grep -qE '^goals[[:space:]](.*[[:space:]])?true([[:space:]]|$)'; then
+if grep -qE '^goals[[:space:]](.*[[:space:]])?true([[:space:]]|$)' <<<"$FEATURES"; then
   cache_verdict 0
   exit 0
 else
