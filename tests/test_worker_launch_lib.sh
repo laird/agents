@@ -186,8 +186,8 @@ case "$GOAL_LINE" in
   *) echo "FAIL: installed-plugin /goal does not name the shipped start-issue-work.sh: $GOAL_LINE" >&2; exit 1 ;;
 esac
 case "$GOAL_LINE" in
-  *"bash '$CACHE/scripts/merge-to-integration.sh'"*) ;;
-  *) echo "FAIL: installed-plugin /goal does not name the shipped merge-to-integration.sh: $GOAL_LINE" >&2; exit 1 ;;
+  *"bash '$CACHE/scripts/merge-launch.sh' --own-issue"*) ;;
+  *) echo "FAIL: installed-plugin /goal does not name the shipped merge-launch.sh: $GOAL_LINE" >&2; exit 1 ;;
 esac
 case "$GOAL_LINE" in
   *plugins/autocoder/scripts*) echo "FAIL: installed-plugin /goal names the agents-repo checkout path: $GOAL_LINE" >&2; exit 1 ;;
@@ -205,7 +205,7 @@ esac
 ROOT_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 while IFS= read -r lib; do
   d=$(dirname "$lib")
-  for s in start-issue-work.sh merge-to-integration.sh agent-git-dir-fns.sh; do
+  for s in start-issue-work.sh merge-launch.sh merge-to-integration.sh agent-git-dir-fns.sh; do
     [ -f "$d/$s" ] || { echo "FAIL: ${d#$ROOT_DIR/} has worker-launch-lib.sh but no $s" >&2; exit 1; }
   done
 done < <(find "$ROOT_DIR" -name worker-launch-lib.sh -not -path '*/.git/*' -not -path '*/node_modules/*')

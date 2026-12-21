@@ -62,7 +62,7 @@ _wll_script() {
 }
 
 # _wll_plugin_script <name> <repo_root>: like _wll_script, for a script that ships
-# only in the plugin's scripts tree (start-issue-work.sh, merge-to-integration.sh),
+# only in the plugin's scripts tree (start-issue-work.sh, merge-launch.sh),
 # so its fallback is the checkout's plugins/autocoder/scripts, not scripts/.
 _wll_plugin_script() {
   local name="$1" repo_root="$2"
@@ -70,6 +70,23 @@ _wll_plugin_script() {
     printf '%s/%s' "$WORKER_LAUNCH_LIB_DIR" "$name"
   else
     printf '%s/plugins/autocoder/scripts/%s' "$repo_root" "$name"
+  fi
+}
+
+# The /fix protocol a Codex /goal worker follows (#658). The goal names this
+# file instead of restating /fix, so the two cannot drift: the plugin tree's
+# commands/fix.md beside this lib (plugins/autocoder, or an installed
+# <ver>/scripts), else the repo's own copy. A packaged tree with neither
+# (codex-plugins/ in a user's project) names the command instead of a path
+# that does not exist.
+_wll_fix_protocol() {
+  local repo_root="$1"
+  if [ -f "$WORKER_LAUNCH_LIB_DIR/../commands/fix.md" ]; then
+    printf '%s' "$(cd "$WORKER_LAUNCH_LIB_DIR/../commands" && pwd)/fix.md"
+  elif [ -f "$repo_root/plugins/autocoder/commands/fix.md" ]; then
+    printf '%s/plugins/autocoder/commands/fix.md' "$repo_root"
+  else
+    printf 'commands/fix.md in the autocoder plugin'
   fi
 }
 
@@ -308,10 +325,13 @@ resolve_worker_launch() {
         # checkout, an installed plugin and every platform package; the
         # agents-repo path ($repo_root/plugins/autocoder/scripts) exists only in a
         # checkout of this repository (#649).
-        local start_work merge_gate
+        # The landing steps here are the ones fix.md's "Landing the Work" runs;
+        # tests/test_codex_goal_parity.sh fails when they disagree (#658).
+        local start_work land fix_protocol
         start_work="$(_wll_plugin_script start-issue-work.sh "$repo_root")"
-        merge_gate="$(_wll_plugin_script merge-to-integration.sh "$repo_root")"
-        WORKER_CMD="/goal Work the issue queue repeatedly. For each issue N, before editing files, run: bash '$start_work' N. This helper is mandatory because it claims the issue, switches to the issue branch (feature/issue-N unless .autocoder.json branch.pattern says otherwise), and posts the Implementation Started marker peers use to validate the lock. If it fails, do not work that issue; choose another claimable issue. Then fix the issue, run the repo tests, commit, and land with bash '$merge_gate' so the gate merges onto the integration branch. Do not open a pull request. Remove the working label only when the issue is handed off or complete, and repeat until the queue is empty or you are paused."
+        land="$(_wll_plugin_script merge-launch.sh "$repo_root")"
+        fix_protocol="$(_wll_fix_protocol "$repo_root")"
+        WORKER_CMD="/goal Work the issue queue repeatedly, one issue at a time. The protocol is the /fix command at '$fix_protocol': read it and follow it for each issue. For each issue N, before editing files, run: bash '$start_work' N. This helper is mandatory because it claims the issue, switches to the issue branch (feature/issue-N unless .autocoder.json branch.pattern says otherwise), and posts the Implementation Started marker peers use to validate the lock. If it fails, do not work that issue; choose another claimable issue. Then fix the issue, run the repo tests, and commit. Before landing, rebase onto the integration branch and run the Pre-Landing Review Gate from fix.md, then write the review digest; fix.md's Landing the Work block refuses to land without both. Land by running that block, which calls bash '$land' --own-issue with the arguments it needs: it runs the merge gate detached and swaps the working label for merging itself, so write no label after it launches. Do not open a pull request. Otherwise remove the working label only when the issue is blocked or abandoned, with a release comment, and repeat until the queue is empty or you are paused."
         WORKER_LAUNCH_MODE="interactive"
         WORKER_COMMAND_MODE="agent-input"
         MANAGER_LAUNCH_CMD="$AGENT_LAUNCH_CMD"
