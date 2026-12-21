@@ -47,6 +47,33 @@ agent_git_dir() {
   printf '%s\n' "$dir"
 }
 
+# agent_issue_dir <repo>: print the file backend's issue directory when it lies
+# outside <repo>, else nothing. A linked worktree shares the main checkout's
+# .issues/, which Codex's sandbox leaves read-only, so a worker there could not
+# claim, comment on or close an issue (#652). Same lookup as issue-config.sh: the main
+# checkout's .autocoder.json first, then ISSUE_SOURCE / ISSUE_DIR_PATH.
+agent_issue_dir() {
+  local repo="$1" top main dir
+  top=$(cd "$repo" 2>/dev/null && pwd -P) || return 0
+  main=$(git -C "$repo" worktree list --porcelain 2>/dev/null) || return 0
+  main=$(printf '%s\n' "$main" | sed -n '1s/^worktree //p')
+  dir=$(python3 -c '
+import json, os, sys
+try:
+    conf = json.load(open(os.path.join(sys.argv[1], ".autocoder.json")))
+except (OSError, ValueError):
+    conf = {}
+source = conf.get("issueSource") or ""
+if source == "file":
+    print(conf.get("issueDir") or os.path.join(sys.argv[1], ".issues"))
+elif not source and os.environ.get("ISSUE_SOURCE") == "file":
+    print(os.environ.get("ISSUE_DIR_PATH", ""))
+' "$main" 2>/dev/null) || return 0
+  case "$dir" in /*) ;; *) return 0 ;; esac
+  dir=$(cd "$dir" 2>/dev/null && pwd -P) || return 0
+  case "$dir/" in "$top"/*) ;; *) printf '%s\n' "$dir" ;; esac
+}
+
 # agent_codex_exec_flags <repo>: fill two arrays for `codex exec` run on <repo>,
 # to be used as  codex "${CODEX_GLOBAL_FLAGS[@]}" exec "${CODEX_FLAGS[@]}" ...
 #   CODEX_GLOBAL_FLAGS: the approval policy. codex-cli 0.179 accepts
@@ -63,9 +90,10 @@ agent_git_dir() {
 # The grants: --add-dir <common git dir>, and in a linked worktree also
 # --add-dir <its own git dir>. Codex keeps <common>/worktrees/<name> read-only
 # under the first grant alone, so git switch -c could not write HEAD.lock (#661).
+# With the file backend, --add-dir <issue dir> too when it is outside <repo> (#652).
 # When the git dir cannot be resolved it warns on stderr and leaves them out.
 agent_codex_exec_flags() {
-  local repo="$1" word git_common git_own add=1 prev="" hoist=0
+  local repo="$1" word git_common git_own issue_dir add=1 prev="" hoist=0
   local -a words=()
   CODEX_FLAGS=()
   CODEX_GLOBAL_FLAGS=()
@@ -96,6 +124,8 @@ agent_codex_exec_flags() {
        && [ "$(cd "$git_own" 2>/dev/null && pwd -P)" != "$(cd "$git_common" 2>/dev/null && pwd -P)" ]; then
       CODEX_FLAGS+=(--add-dir "$git_own")
     fi
+    issue_dir=$(agent_issue_dir "$repo")
+    [ -z "$issue_dir" ] || CODEX_FLAGS+=(--add-dir "$issue_dir")
   else
     echo "⚠️  Cannot resolve the git dir of $repo; launching codex without --add-dir, so git may be unable to write the index in a linked worktree" >&2
   fi

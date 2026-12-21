@@ -36,8 +36,12 @@ while [ -L "$SOURCE_PATH" ]; do
 done
 SCRIPT_DIR=$(cd "$(dirname "$SOURCE_PATH")" && pwd)
 AGENTS_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
-START_ISSUE_WORK="$AGENTS_ROOT/plugins/autocoder/scripts/start-issue-work.sh"
-MERGE_TO_INTEGRATION="$AGENTS_ROOT/plugins/autocoder/scripts/merge-to-integration.sh"
+# The plugin scripts sit beside this one in an installed plugin, which has no
+# plugins/autocoder/ below its root (#652); in a checkout they are in that tree.
+PLUGIN_SCRIPTS="$SCRIPT_DIR"
+[ -f "$PLUGIN_SCRIPTS/start-issue-work.sh" ] || PLUGIN_SCRIPTS="$AGENTS_ROOT/plugins/autocoder/scripts"
+START_ISSUE_WORK="$PLUGIN_SCRIPTS/start-issue-work.sh"
+MERGE_TO_INTEGRATION="$PLUGIN_SCRIPTS/merge-to-integration.sh"
 COMMAND="$1"
 shift
 
@@ -101,7 +105,7 @@ build_fix_prompt() {
 
 build_review_blocked_prompt() {
   local extra_guidance="$1"
-  local shared_fetch_script="$AGENTS_ROOT/plugins/autocoder/scripts/fetch-blocked-issues.sh"
+  local shared_fetch_script="$PLUGIN_SCRIPTS/fetch-blocked-issues.sh"
   printf '%s\n' \
     "Review the repository's blocked autocoder issues." \
     "" \

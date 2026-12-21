@@ -124,6 +124,7 @@ agents/
 │   └── swarm-quickstart-{claude,gemini,codex,droid}.md
 ├── tests/                               # Test suites
 │   ├── test_*.sh                        # Shell tests
+│   ├── test_real_harnesses.sh           # Opt-in (--run): real agent CLIs, claim to commit (#652)
 │   └── fixtures/                        # Stateful fake servers (Jira, ADO)
 ├── scripts/                             # Top-level install and alias scripts
 └── README.md

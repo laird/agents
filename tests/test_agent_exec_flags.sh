@@ -73,6 +73,26 @@ OWN=$(git -C "$LINKED" rev-parse --absolute-git-dir)
 expect "shell loop grants both git dirs, each as one argument (#661)" "$(run_in "$LINKED" codex codex-autocoder.sh review-blocked)" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$LGD][--add-dir][$OWN][-C][$LINKED]"
 expect "monitor in the linked worktree"  "$(run_in "$LINKED" codex codex-monitor-workers.sh)" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$LGD][--add-dir][$OWN][/monitor-workers]"
 
+echo "file backend: the issue directory of the main checkout is granted (#652)"
+issue_dir() { (cd "$TMP" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH "${@:2}" bash -c 'source "$1"; agent_issue_dir "$2"' _ "$REPO_ROOT/plugins/autocoder/scripts/agent-git-dir-fns.sh" "$1"); }
+is() { if [ "$2" = "$3" ]; then ok "$1"; else fail "$1: want '$3', got '$2'"; fi; }
+mkdir -p "$MAIN/.issues" "$TMP/shared issues"
+MAIN_ISSUES=$(cd "$MAIN/.issues" && pwd -P); SHARED=$(cd "$TMP/shared issues" && pwd -P)
+printf '{"issueSource":"github"}' > "$MAIN/.autocoder.json"
+is "another backend adds no grant, whatever the environment says" "$(issue_dir "$LINKED" ISSUE_SOURCE=file ISSUE_DIR_PATH="$SHARED")" ""
+printf '{"issueSource":"file"}' > "$MAIN/.autocoder.json"
+is "a linked worktree gets the main checkout's .issues" "$(issue_dir "$LINKED")" "$MAIN_ISSUES"
+is "the main checkout already holds its own" "$(issue_dir "$MAIN")" ""
+expect "shell loop grants it as one argument" "$(run_in "$LINKED" codex codex-autocoder.sh review-blocked)" "[--ask-for-approval][never][exec][--sandbox][workspace-write][--add-dir][$LGD][--add-dir][$OWN][--add-dir][$MAIN_ISSUES][-C]"
+eval "set -- $(source "$REPO_ROOT/plugins/autocoder/scripts/worker-launch-lib.sh"; codex_launch_cmd "$LINKED")"
+is "the interactive launch grants it too" "$#|$8|$9" "9|--add-dir|$MAIN_ISSUES"
+printf '{"issueSource":"file","issueDir":"%s"}' "$SHARED" > "$MAIN/.autocoder.json"
+is "a configured issueDir is the one granted" "$(issue_dir "$LINKED")" "$SHARED"
+rm -rf "$TMP/shared issues"
+is "a directory that does not exist is not" "$(issue_dir "$LINKED")" ""
+rm "$MAIN/.autocoder.json"
+is "with no config, ISSUE_SOURCE=file and ISSUE_DIR_PATH decide" "$(issue_dir "$LINKED" ISSUE_SOURCE=file ISSUE_DIR_PATH="$MAIN_ISSUES")" "$MAIN_ISSUES"
+
 # The Codex installer symlinks the wrappers into the target repo's scripts/.
 mkdir -p "$LINKED/scripts"
 for f in codex-autocoder.sh codex-monitor-workers.sh; do ln -s "$REPO_ROOT/scripts/$f" "$LINKED/scripts/$f"; done

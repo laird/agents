@@ -24,6 +24,18 @@ check_active_tasks() {
     return 1  # No tasks or no tasks dir = idle
 }
 
+# Print the epoch seconds of an ISO 8601 timestamp, or 0 when it cannot be read.
+# jq, not `date -d`: BSD date (macOS) has no -d, so every message looked old there
+# and the hook restarted the loop over a live conversation (#652). jq reads only the
+# UTC "Z" form, so fractions are dropped and a numeric offset is applied by hand.
+iso_to_epoch() {
+    jq -rn --arg t "$1" '
+        ($t | capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(Z|(?<s>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2}))$"))
+        | (.d + "Z" | fromdateiso8601) as $base
+        | (if .s == null then 0 else ((.h | tonumber) * 3600 + (.m | tonumber) * 60) end) as $off
+        | if .s == "-" then $base + $off else $base - $off end' 2>/dev/null || echo 0
+}
+
 # Check if last transcript message is recent (< 5 min)
 # Returns 0 if recent activity, 1 if idle
 # Note: 5-minute threshold matches file activity check for consistent idle detection
@@ -37,7 +49,7 @@ check_transcript_activity() {
 
     if [[ -n "$last_msg_time" ]]; then
         local now=$(date +%s)
-        local msg_time=$(date -d "$last_msg_time" +%s 2>/dev/null || echo 0)
+        local msg_time=$(iso_to_epoch "$last_msg_time")
         local age=$((now - msg_time))
 
         if [[ $age -lt $threshold_seconds ]]; then

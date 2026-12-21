@@ -92,16 +92,18 @@ _wll_fix_protocol() {
 
 # codex_launch_cmd <worktree>: the interactive Codex launch for an agent working in
 # <worktree> (#647, #649). workspace-write lets Codex write the worktree but not
-# its git dirs, so git cannot create a branch or commit there. Two grants:
+# its git dirs, so git cannot create a branch or commit there. The grants:
 #   --add-dir <common git dir>   objects, refs and config, shared by every worktree
 #   --add-dir <worktree git dir> <common>/worktrees/<name>/ (HEAD, index) of a
 #                                linked worktree. Codex keeps that dir read-only
 #                                even inside a granted common dir; only granting
 #                                it by its own path makes it writable (codex-cli
 #                                0.179; a grant of <common>/worktrees is not enough).
+# and with the file backend, --add-dir <issue dir> when it is outside <worktree>:
+# a linked worktree claims issues in the main checkout's .issues/ (#652).
 # Each path is %q-quoted: the command is typed into a shell.
 codex_launch_cmd() {
-  local wt="$1" cmd="codex --ask-for-approval never" common="" own="" fns
+  local wt="$1" cmd="codex --ask-for-approval never" common="" own="" issues="" fns
   fns="$(_wll_script agent-git-dir-fns.sh "")"
   # shellcheck source=agent-git-dir-fns.sh
   if [ -f "$fns" ] && source "$fns" && common=$(agent_common_git_dir "$wt"); then
@@ -110,6 +112,8 @@ codex_launch_cmd() {
     if [ -n "$own" ] && [ "$own" != "$common" ]; then
       cmd="$cmd --add-dir $(printf '%q' "$own")"
     fi
+    issues=$(agent_issue_dir "$wt")
+    [ -z "$issues" ] || cmd="$cmd --add-dir $(printf '%q' "$issues")"
   else
     echo "⚠️  Cannot resolve the git dir of $wt; launching codex without --add-dir, so git may be unable to write the index in a linked worktree" >&2
   fi

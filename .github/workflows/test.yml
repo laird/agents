@@ -49,3 +49,30 @@ jobs:
       # on that and never parses stdout.
       - name: Run shell test suites
         run: bash scripts/run-shell-suites.sh
+
+  # macOS ships bash 3.2 and BSD date, sed, grep and stat, and has no flock, setsid or
+  # timeout (#652). The full suite needs flock and bash 4 for the merge pipeline, so this
+  # job runs the part a worker needs on a Mac: every script parses, the stop hooks read
+  # timestamps, and each platform's package installs, claims and launches.
+  # /bin/bash by path: a newer bash on PATH would hide what this job is here to catch.
+  macos-portability:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Put the system bash first on PATH
+        run: mkdir -p "$RUNNER_TEMP/bin" && ln -s /bin/bash "$RUNNER_TEMP/bin/bash" && echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Show the toolchain
+        run: bash --version | head -1; jq --version; python3 --version; git --version
+      - name: Every shell script parses under bash 3.2
+        run: |
+          rc=0
+          while IFS= read -r f; do /bin/bash -n "$f" || rc=1; done < <(git ls-files 'plugins/*.sh' 'scripts/*.sh' '.agent/*.sh' 'tests/*.sh')
+          exit "$rc"
+      - name: Portability tests
+        run: |
+          rc=0
+          for t in test_stop_hook_portable test_adapter_conformance test_agent_exec_flags test_worker_launch_lib; do
+            echo "── $t"; /bin/bash "tests/$t.sh" || { echo "   ^^ FAILED: $t"; rc=1; }
+          done
+          exit "$rc"

@@ -64,6 +64,40 @@ and the scripts it lists as `own`: package-only scripts with no source in either
 pool, such as Antigravity's `watchdog-fix*.sh`. To keep a new package-only script,
 add it to that platform's `own` list in `scripts/package-plugin-scripts.py`.
 
+## Testing against real agents
+
+`tests/test_adapter_conformance.sh` checks every platform's package with stub
+CLIs, on every suite run. Stubs cannot show that a real sandbox, flag parser or
+prompt behaves as expected, so after changing a launch path also run the installed
+CLIs (#652):
+
+```bash
+bash tests/test_real_harnesses.sh --run              # every installed harness, in parallel
+bash tests/test_real_harnesses.sh --run codex grok   # only these
+```
+
+It starts real agents on your own logins and spends tokens, so without `--run` it
+only prints `SKIP`. Each agent gets a disposable repository with a linked worktree
+and the `file` backend, and fixes a one-line issue from claim to commit. The script
+then checks the repository, not the agent's account of it, and prints a table:
+
+- `pass`: every check held.
+- `fail`: the CLI is installed and a check did not hold. A CLI that is not logged in
+  fails, and the notes say so.
+- `not-installed`: never counted as a pass.
+
+Autocoder state, event logs and `HOME` are scratch directories; only the CLI's own
+config directory is shared, for its login. The repositories are created under
+`~/.cache/autocoder` (`AUTOCODER_HARNESS_ROOT`) because Codex's sandbox can always
+write `/tmp`, which would hide a missing grant. `AUTOCODER_HARNESS_KEEP=1` keeps
+them, with each agent's output. The Antigravity command line (`agy -p <prompt>`) has
+not been tried against a real install; set `AUTOCODER_ANTIGRAVITY_FLAGS` if it
+differs.
+
+The `macos-portability` CI job runs the conformance test and a few others on macOS
+with its bash 3.2. The merge pipeline is not covered there: it needs `flock` and
+bash 4.
+
 ## Skill Packaging
 
 `skills/` at the repo root is the source of truth, but a skill that lives only
