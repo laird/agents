@@ -13,8 +13,7 @@ SCRIPTS="$ROOT/plugins/autocoder/scripts"
 FIX_MD="$ROOT/plugins/autocoder/commands/fix.md"
 
 TMP=$(mktemp -d)
-probe_cache=""
-trap 'rm -rf "$TMP"; [ -z "$probe_cache" ] || rm -f "$probe_cache"' EXIT
+trap 'rm -rf "$TMP"' EXIT
 FAILS=0
 fail() { echo "FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
 pass() { echo "PASS: $*"; }
@@ -34,10 +33,6 @@ esac
 exit 0
 SH
 chmod +x "$TMP/bin/codex"
-# The probe caches per user (#666): keep this run's verdict out of the real ~/.cache.
-export XDG_CACHE_HOME="$TMP/cache"
-probe_cache="$XDG_CACHE_HOME/autocoder/codex-goals-probe-${VERSION// /-}"
-rm -f "$probe_cache"
 
 goal_from() {  # <lib dir>: print the Codex worker goal that lib builds
   ( source "$1/worker-launch-lib.sh"
@@ -45,7 +40,6 @@ goal_from() {  # <lib dir>: print the Codex worker goal that lib builds
     printf '%s' "$WORKER_CMD" )
 }
 GOAL=$(goal_from "$SCRIPTS")
-rm -f "$probe_cache"
 
 case "$GOAL" in
   "/goal "*) pass "codex worker command is a /goal" ;;
@@ -105,7 +99,6 @@ done
 mkdir -p "$TMP/pkg/scripts"
 cp "$SCRIPTS"/*.sh "$TMP/pkg/scripts/"
 PKG_GOAL=$(goal_from "$TMP/pkg/scripts")
-rm -f "$probe_cache"
 case "$PKG_GOAL" in
   *"'commands/fix.md in the autocoder plugin'"*) pass "a lib with no fix.md anywhere names the command" ;;
   *) fail "a lib with no fix.md anywhere should name the command: $PKG_GOAL" ;;
@@ -113,7 +106,6 @@ esac
 mkdir -p "$REPO/plugins/autocoder/commands"
 cp "$FIX_MD" "$REPO/plugins/autocoder/commands/fix.md"
 PKG_GOAL=$(goal_from "$TMP/pkg/scripts")
-rm -f "$probe_cache"
 case "$PKG_GOAL" in
   *"'$REPO/plugins/autocoder/commands/fix.md'"*) pass "a lib with no commands/ names the repo's fix.md" ;;
   *) fail "a lib with no commands/ does not fall back to the repo's fix.md: $PKG_GOAL" ;;
@@ -125,7 +117,6 @@ mkdir -p "$TMP/inst/scripts" "$TMP/inst/commands"
 cp "$SCRIPTS"/*.sh "$TMP/inst/scripts/"
 cp "$FIX_MD" "$TMP/inst/commands/fix.md"
 INST_GOAL=$(goal_from "$TMP/inst/scripts")
-rm -f "$probe_cache"
 case "$INST_GOAL" in
   *"'$TMP/inst/commands/fix.md'"*) pass "an installed plugin names its own commands/fix.md" ;;
   *) fail "an installed plugin does not name its own commands/fix.md: $INST_GOAL" ;;
