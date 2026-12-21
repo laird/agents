@@ -16,6 +16,8 @@
 #             session fresh in the same worktree on the same model (restart-worker.sh) with
 #             `/autocoder:fix N` as its opening prompt. Same issue, claim and branch. "Same model" is the
 #             swarm's worker model (restart-worker.sh resolves it), not one read from the running session.
+#             A shell-loop worker takes no opening prompt (restart-worker.sh exits 3 for one): it is
+#             restarted without it, as restaff does, and its loop resumes the claimed issue (#696).
 #             Event `progress-refreshed`.
 #   restaff   No progress the tick after a nudge or refresh. Dispatches the issue to the same worktree
 #             through dispatch-issue.sh first (that keeps every other gate off it), then releases the
@@ -226,6 +228,15 @@ restart_pane() { # restart_pane <worktree> <pane> [--prompt TEXT]; extra env com
   "$RESTART" "${args[@]}" "$@"
 }
 
+restart_with_fix() { # restart_with_fix <worktree> <pane> <issue>: a fresh session opening with /fix N
+  local out rc=0
+  out="$(restart_pane "$1" "$2" --prompt "$FIX_CMD $3" 2>&1)" || rc=$?
+  # Exit 3: a shell-loop worker, which refuses an opening prompt. Its loop resumes the claim (#696).
+  if [ "$rc" -eq 3 ]; then restart_pane "$1" "$2"; return; fi
+  [ -z "$out" ] || printf '%s\n' "$out"
+  return "$rc"
+}
+
 one_line() { tr '\n\t' '  ' | sed 's/  */ /g; s/^ //; s/ $//'; }
 
 notify_operator() { # notify_operator <message>: the project's notify hook, if it defines one
@@ -349,10 +360,10 @@ Re-read this issue's comments and \`git log\` of the branch, then carry on from 
 $handoff
 
 🤖 worker-progress-act.sh"; then
-        run_step restart restart_pane "$wt" "$pane" --prompt "$FIX_CMD $n" || true
+        run_step restart restart_with_fix "$wt" "$pane" "$n" || true
       fi
       [ -n "$problems" ] || event progress-refreshed "$n" "$wt" verdict="$verdict"
-      finish restarted "$wt, opening with '$FIX_CMD $n'"
+      finish restarted "$wt, opening with '$FIX_CMD $n' (a shell-loop worker resumes the claim through its loop)"
       ;;
 
     restaff)

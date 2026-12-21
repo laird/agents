@@ -34,6 +34,8 @@
 # --prompt replaces the agent's usual loop command. Quota failover passes
 # /fix N or /autocoder:fix N so the new agent resumes that issue. The worktree
 # is never git-reset: the branch, uncommitted files, and working claim stay.
+# A shell-loop agent takes no typed prompt: --prompt for one exits 3 before any
+# pane is touched, so a caller can restart it without --prompt instead (#696).
 #
 # Examples:
 #   restart-worker.sh --worktree /Users/me/src/agents-wt-2
@@ -163,7 +165,7 @@ resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$WORKTREE" || exit 1
 if [ -n "$PROMPT_OVERRIDE" ]; then
   if [ "$WORKER_COMMAND_MODE" != "agent-input" ]; then
     echo "❌ --prompt is only for an interactive agent; $AGENT resumes with its shell loop" >&2
-    exit 1
+    exit 3
   fi
   WORKER_CMD="$PROMPT_OVERRIDE"
 fi

@@ -126,6 +126,12 @@ printf '{"workers":[]}\n' > "$SWARM/day-shift.json"
 restart "$T/proj-wt-1" --mux herdr --session day-shift
 refused "a worker of a different swarm than --session names"
 
+# ── 4. --prompt for a shell-loop worker (claude under tmux): exit 3, no pane touched (#696) ──
+restart "$T/proj-wt-1" --mux tmux --pane %7 --prompt "/autocoder:fix 1"
+[ "$RC" -eq 3 ] && pass "--prompt for a shell-loop worker exits 3" || fail "shell-loop --prompt: exit $RC, want 3: $OUT"
+case "$OUT" in *"--prompt is only for an interactive agent"*) pass "--prompt refusal says why" ;; *) fail "no --prompt refusal message: $OUT" ;; esac
+[ -z "$CALLS" ] && pass "--prompt refusal touches no pane" || fail "--prompt refusal drove the multiplexer: $CALLS"
+
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

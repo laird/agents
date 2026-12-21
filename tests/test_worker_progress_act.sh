@@ -36,6 +36,8 @@ cat > "$T/bin/restart" <<'EOF'
 #!/bin/bash
 printf 'restart model=%s args=%s\n' "${AUTOCODER_WORKER_MODEL:-}" "$*" >> "$STUB_LOG"
 [ -z "${RESTART_FAIL:-}" ] || { echo "not a worker in the swarm manifest"; exit 2; }
+# A shell-loop worker: restart-worker.sh refuses an opening prompt with exit 3 (#696).
+case " $* " in *" --prompt "*) [ -z "${RESTART_SHELL_LOOP:-}" ] || { echo "--prompt is only for an interactive agent"; exit 3; } ;; esac
 EOF
 cat > "$T/bin/dispatch" <<'EOF'
 #!/bin/bash
@@ -185,6 +187,21 @@ assert_eq "rerun: the restart is retried and the refresh completes" "0 restarted
 assert_eq "rerun: the handoff comment is not posted twice" "1" "$(issue_text 606 | grep -c 'Progress watchdog: refresh')"
 assert_eq "rerun: two restart attempts in all" "2" "$(grep -c 'wt-606' "$STUB_LOG")"
 assert_eq "rerun: the progress-refreshed event is recorded once it completes" "2" "$(events progress-refreshed)"
+
+# ── A shell-loop worker refuses an opening prompt: refresh restarts it without one (#696) ─
+: > "$STUB_LOG"
+printf -- '---\nnumber: 808\ntitle: issue 808\nlabels: [P2, working]\n---\nbody of 808\n' > "$ISSUES/working/808.md"
+git -C "$REPO" worktree add -q "$T/wt-808" -b "feature/issue-808" HEAD 2>/dev/null
+R808="$(rows "$(row 808 refresh CONTEXT_SATURATED 1797055000)")"
+OUT="$(RESTART_SHELL_LOOP=1 run --rows - --json <<<"$R808")"; RC=$?
+assert_eq "shell loop: the refresh completes" "0 restarted" "$RC $(jq -r .result <<<"$OUT")"
+assert_eq "shell loop: two restart calls, the second without a prompt" \
+  "restart model= args=--worktree $T/wt-808 --mux tmux --pane pane-808 --prompt /autocoder:fix 808
+restart model= args=--worktree $T/wt-808 --mux tmux --pane pane-808" "$(grep 'wt-808' "$STUB_LOG")"
+assert_eq "shell loop: the progress-refreshed event is recorded" "3" "$(events progress-refreshed)"
+assert_eq "shell loop: the claim is kept" "1" "$(ls "$ISSUES/working/808.md" | wc -l | tr -d ' ')"
+OUT="$(RESTART_SHELL_LOOP=1 run --rows - --json <<<"$R808")"
+assert_eq "shell loop: a rerun of the same row restarts nothing" "2" "$(grep -c 'wt-808' "$STUB_LOG")"
 
 # A comment that cannot be posted (the issue is missing from the tracker) fails the run; the pane prompt
 # already sent is not sent again when the rerun posts it.
