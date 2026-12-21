@@ -355,8 +355,9 @@ CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
 
 resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_main_worktree)" || exit 1
 # --issue-dir is the operator naming the directory, so a sandboxed Codex may write it, in
-# this swarm and in workers restarted later (#652). Before the launch lines are built.
-if [ "$AGENT" = "codex" ] && [ -n "$CLI_ISSUE_DIR" ] && [ "$ISSUE_SOURCE" = "file" ]; then
+# this swarm and in workers restarted later (#652). Recorded whatever the agent, because
+# quota failover can move the swarm to Codex. Before the launch lines are built.
+if [ -n "$CLI_ISSUE_DIR" ] && [ "$ISSUE_SOURCE" = "file" ]; then
   mkdir -p "$ISSUE_DIR_PATH"
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"

@@ -40,10 +40,10 @@ export PATH="$T/bin:$PATH"
 printf 'set -g default-command "exec bash --noprofile --norc"\n' > "$T/tmux.conf"
 tmux -f "$T/tmux.conf" new-session -d -s keepalive
 
-start() {  # start <name>: a one-worker swarm in $T/<name>; its launcher output in $OUT
+start() {  # start <name> [agent]: a one-worker swarm in $T/<name>; its launcher output in $OUT
   local p="$T/$1"
   mkdir -p "$p"; git -C "$p" init -q -b main . && git -C "$p" commit -q --allow-empty -m init
-  OUT=$(cd "$p" && AUTOCODER_MANAGER_PID_WAIT=1 bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent codex \
+  OUT=$(cd "$p" && AUTOCODER_MANAGER_PID_WAIT=1 bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent "${2:-codex}" \
     --issue-source file --issue-dir "$T/shared issues" 2>&1 </dev/null) || true
 }
 
@@ -72,6 +72,13 @@ case "$OUT" in *"Not granting"*) bad "the launch warned about a directory it the
 rm -f "$T"/calls/*
 OUT=$(cd "$T/goal" && bash "$SCRIPTS/restart-worker.sh" --worktree "$T/goal-wt-1" --mux tmux --agent codex 2>&1 </dev/null) || true
 check "a restarted worker" "$T/goal-wt-1"
+
+echo "a swarm that moves to Codex later, as quota failover does"
+printf '#!/bin/bash\nexec sleep 600\n' > "$T/bin/gemini"; chmod +x "$T/bin/gemini"
+export AUTOCODER_QUOTA_AUTH_GEMINI='exit 0'
+start moved gemini
+OUT=$(cd "$T/moved" && bash "$SCRIPTS/restart-worker.sh" --worktree "$T/moved-wt-1" --mux tmux --agent codex 2>&1 </dev/null) || true
+check "a worker moved to Codex" "$T/moved-wt-1"
 
 echo "without /goal: shell loops, which work out the flags in their panes"
 touch "$T/nogoals"; rm -f "$T"/calls/* "/tmp/codex-goals-probe-codex-cli-stub.$$"
