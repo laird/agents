@@ -156,6 +156,9 @@ pane_snapshot() {
       '.result.agents[] | select(.pane_id==$p) | (.terminal_title // "")' 2>/dev/null
     return
   fi
+  # With remain-on-exit, tmux keeps a pane on screen after its process has ended,
+  # and the capture below still works. Print nothing for it, as for a missing pane (#691).
+  [ "$(tmux_cmd display-message -p -t "$1" '#{pane_dead}' 2>/dev/null)" != 1 ] || return 0
   # Pane content AND title: the title carries the spinner even when the
   # status line has scrolled out of the captured window. A pane that cannot be
   # captured prints nothing at all (#690): for a missing pane display-message
@@ -182,7 +185,7 @@ classify_pane() {
 
   first="$(pane_snapshot "$pane")"
   if [ -z "$first" ]; then
-    printf 'UNKNOWN\tpane %s produced no output (gone?)\n' "$pane"
+    printf 'UNKNOWN\tpane %s produced no output (gone, or its process has ended?)\n' "$pane"
     return
   fi
 
@@ -195,7 +198,7 @@ classify_pane() {
   sleep "$SETTLE_SECONDS"
   second="$(pane_snapshot "$pane")"
   if [ -z "$second" ]; then
-    printf 'UNKNOWN\tpane %s went away during the settle window\n' "$pane"
+    printf 'UNKNOWN\tpane %s went away or ended during the settle window\n' "$pane"
     return
   fi
 

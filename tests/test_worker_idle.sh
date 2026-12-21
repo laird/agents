@@ -87,7 +87,7 @@ GONE_PANE=$($TM list-panes -t gone -F '#{pane_id}' | head -1)
 OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$GONE_PANE" --settle-seconds 5 2>&1); RC=$?
 wait
 assert_eq "pane that goes away between the samples is UNKNOWN" "2 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
-assert_contains "and the second sample is what noticed" "went away during the settle window" "$OUT"
+assert_contains "and the second sample is what noticed" "during the settle window" "$OUT"
 
 # A pane with nothing on its screen is still there: it is judged, not UNKNOWN.
 $TM new-session -d -s blank -x 100 -y 20 "sleep 600" >/dev/null 2>&1
@@ -95,6 +95,25 @@ BLANK_PANE=$($TM list-panes -t blank -F '#{pane_id}' | head -1)
 sleep 1
 OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$BLANK_PANE" --settle-seconds 1 2>&1); RC=$?
 assert_eq "blank but live pane is still IDLE" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+
+# ── Test 2c (#691): with remain-on-exit, a pane whose process has ended stays on
+#    screen and can still be captured. It is a dead worker, not a free one.
+$TM new-session -d -s dead -x 100 -y 20 "printf 'IDLE_NO_WORK_AVAILABLE\n'; read -r _" >/dev/null 2>&1
+$TM set-option -w -t dead remain-on-exit on
+DEAD_PANE=$($TM list-panes -t dead -F '#{pane_id}' | head -1)
+sleep 1
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$DEAD_PANE" --settle-seconds 0.2 2>&1); RC=$?
+assert_eq "remain-on-exit pane is IDLE while its process runs" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+$TM send-keys -t "$DEAD_PANE" Enter
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ "$($TM display-message -p -t "$DEAD_PANE" '#{pane_dead}')" = 1 ] && break
+  sleep 0.5
+done
+assert_eq "fixture: the pane is dead but still on screen" "1" "$($TM display-message -p -t "$DEAD_PANE" '#{pane_dead}')"
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$DEAD_PANE" --settle-seconds 0.2 2>&1); RC=$?
+assert_eq "dead pane kept by remain-on-exit is UNKNOWN (exit 2)" "2 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --all --settle-seconds 0.2 2>&1)
+assert_eq "--all reports the dead pane UNKNOWN too" "UNKNOWN" "$(awk -v p="$DEAD_PANE" '$1 == p {print $2}' <<< "$OUT")"
 
 # ── Test 3: the caller's own pane is refused as a dispatch target. This is the
 #    bug where the manager typed a worker prompt into its own input box.
