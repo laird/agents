@@ -20,11 +20,13 @@ source "$SCRIPT_DIR/worker-heartbeat-lib.sh"
 usage() { sed -n '5,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 bad_usage() { echo "worker-heartbeat: $1" >&2; usage >&2; exit 64; }
 
+# The live heartbeat's state, or nothing. No jq: a host without it would be left in `testing`. The quotes
+# inside a JSON string are escaped, so only the real field matches.
+current_state() { heartbeat_read "$PWD" | sed -n 's/.*"state":"\([a-z_]*\)".*/\1/p'; }
+
 # Put back the state recorded before `testing`, unless the command itself recorded another one.
 restore() {
-  local now
-  now=$(heartbeat_read "$PWD" | jq -r .state 2>/dev/null) || now=""
-  [ "$now" = testing ] || return 0
+  [ "$(current_state)" = testing ] || return 0
   if [ -n "$BEFORE" ]; then heartbeat_write "$BEFORE"; else _heartbeat_remove; fi
 }
 
@@ -48,10 +50,10 @@ case "$CMD" in
   testing)
     { [ "${1:-}" = "--" ] && [ $# -ge 2 ]; } || bad_usage "testing needs -- and a command"
     shift
-    BEFORE=$(heartbeat_read "$PWD" | jq -r .state 2>/dev/null) || BEFORE=""
-    # Restore on a signal too: bash runs these once the command has ended.
+    BEFORE=$(current_state)
+    # bash runs the EXIT trap when a signal ends it too. Do not trap TERM or HUP themselves: bash would then
+    # hold the signal until the command ended, which can be a whole test run.
     trap restore EXIT
-    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
     heartbeat_write testing
     "$@"
     exit $?

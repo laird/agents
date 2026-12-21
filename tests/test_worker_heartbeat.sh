@@ -76,7 +76,8 @@ is "once that CLI has ended it is stale (2)" "$(rc_of hb get)" 2
 
 # ── stale and corrupt ──
 owner; hb set working issue=5; is "a live owner reads 0" "$(rc_of hb get)" 0
-edit '.pid_start_time -= 2'; is "a 2 s start difference is still live" "$(rc_of hb get)" 0
+# 1 s, not the full 2 s allowance: etime's rounding can move a reading by one more second.
+edit '.pid_start_time -= 1'; is "a 1 s start difference is still live" "$(rc_of hb get)" 0
 edit '.pid_start_time -= 60'; is "a reused pid with another start time is stale (2)" "$(rc_of hb get)" 2
 is "a stale heartbeat prints nothing" "$(hb get)" ""
 is "list leaves a stale heartbeat out" "$(hb list)" ""
@@ -136,8 +137,14 @@ is "arguments and stdin reach the command" "$(echo in | hb testing -- bash -c 'c
 [a b][]"
 hb testing -- bash "$CMD" set compact_requested; is "a state the command set itself is kept" "$(field state)" compact_requested
 hb set working
-bash "$CMD" testing -- sleep 2 & W=$!; sleep 1; kill -TERM "$W"; wait "$W"; is "TERM is reported" "$?" 143
+bash "$CMD" testing -- bash -c 'echo $$ > "$1"; exec sleep 30' _ "$TMP/child" & W=$!
+until [ -s "$TMP/child" ]; do sleep 0.05; done; PIDS="$PIDS $(cat "$TMP/child")"
+T0=$SECONDS; kill -TERM "$W"; wait "$W"; is "TERM is reported" "$?" 143
+[ $((SECONDS - T0)) -lt 15 ] && ok "TERM does not wait for the command to end" || bad "TERM waited $((SECONDS - T0)) s for the command"
 is "the earlier state is back after TERM" "$(field state)" working
+mkdir "$TMP/nojq"; printf '#!/bin/sh\nexit 127\n' > "$TMP/nojq/jq"; chmod +x "$TMP/nojq/jq"
+PATH="$TMP/nojq:$PATH" hb testing -- true; is "the earlier state is back without jq" "$(field state)" working
+hb set working last_error_text='{"state":"idle"}'; hb testing -- true; is "error text naming a state is not read as the state" "$(field state)" working
 rm -f "$FILE"; hb testing -- true; is "with no earlier heartbeat none is left" "$(rc_of hb get)" 1
 
 # ── a write never fails its caller ──

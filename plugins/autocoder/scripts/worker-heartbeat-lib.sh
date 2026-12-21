@@ -226,7 +226,7 @@ def write(base, rel, states, state, pid, mode, worktree, mux, pane, agents, *pai
         if value == "":
             given[key] = None
         elif key in ("issue", "turn_started_at", "last_exit_code"):
-            if not re.match(r"^\d+$", value):
+            if not re.fullmatch(r"[0-9]+", value):
                 die("%s must be a number" % key)
             given[key] = int(value)
         elif key == "last_error_class":
