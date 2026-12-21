@@ -210,7 +210,7 @@ read_plan() {
     return 1
   fi
   local parsed
-  parsed="$(python3 - "$AUTOCODER_WORK_JSON" <<'PY'
+  parsed="$(python3 -I - "$AUTOCODER_WORK_JSON" <<'PY'
 import json, sys
 plan = json.load(open(sys.argv[1]))
 phase = str(plan.get("phase") or "")

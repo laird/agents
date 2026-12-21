@@ -67,7 +67,7 @@ SLUG=$(printf '%s' "$SLUG" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]
 [ -n "$SLUG" ] || SLUG=project
 
 # ── Parse the plan into one JSON object per phase ────────────────────────────
-PHASES=$(python3 - "$PLAN" "$SLUG" <<'PY'
+PHASES=$(python3 -I - "$PLAN" "$SLUG" <<'PY'
 import json, re, sys
 
 path, slug = sys.argv[1], sys.argv[2]
