@@ -669,16 +669,16 @@ def carried_proof(cfg: Config, tip, ref=None, others=()) -> str:
                 <tip> must change a path no custom merge driver owns: driver-owned differences are ignored, so
                 a tip with nothing else would have no evidence of its own.
 
-    Only tips with <tip>'s own merge base with <ref> are asked. A later one can already hold <tip>'s work from a
+    Only tips with <tip>'s own merge bases with <ref> are asked (a stack's tip that merged a newer <ref> is not). A later one can already hold <tip>'s work from a
     landing <ref> has since reverted: the merge then shows no change of <tip>'s, and the revert reads as landed.
 
     Only a strict proof of the other tip or the merge counts (_strict_proof), so <others> need not have been in
     the same landing: the proof is always of content <ref> holds."""
     ref = ref or cfg.ref
     contains = lambda a, b: git(cfg.repo, "merge-base", "--is-ancestor", a, b).returncode == 0
-    base = lambda t: git(cfg.repo, "merge-base", ref, t).stdout.strip()
-    own = base(tip)
-    others = [o for o in dict.fromkeys(others) if o and o != tip and own and base(o) == own]
+    bases = lambda t: sorted(git(cfg.repo, "merge-base", "--all", ref, t).stdout.split())   # a criss-cross has several
+    own = bases(tip)
+    others = [o for o in dict.fromkeys(others) if o and o != tip and own and bases(o) == own]
     above = [o for o in others if contains(tip, o)]
     plain = _changes_a_plain_path(cfg, ref, tip)
     for o in above:
