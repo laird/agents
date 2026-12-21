@@ -658,7 +658,7 @@ if [ "$MUX" = "tmux" ]; then
     if [ "$WORKER_LAUNCH_MODE" = "interactive" ] && [ -n "$AGENT_LAUNCH_CMD" ]; then
       send_tmux_command "$target" "$(worker_launch_cmd_for "${WORKER_DIRS[$i]}")"
       sleep 5
-      WORKER_JSONS[$i]="$(echo "${WORKER_JSONS[$i]}" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
+      WORKER_JSONS[$i]="$(echo "${WORKER_JSONS[$i]}" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
     fi
   done
 
@@ -854,7 +854,7 @@ elif [ "$MUX" = "cmux" ]; then
       echo "   Starting $AGENT in worker $i..."
       send_cmux_command "$WS_REF" "$(worker_launch_cmd_for "$WORKER_DIR")"
       sleep 5
-      WORKER_JSONS[$((i-1))]="$(echo "${WORKER_JSONS[$((i-1))]}" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
+      WORKER_JSONS[$((i-1))]="$(echo "${WORKER_JSONS[$((i-1))]}" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
     fi
 
     if [ "$PAUSED" = false ] && [ "$SEND_WORKER_LOOP" = true ]; then
@@ -1003,7 +1003,7 @@ elif [ "$MUX" = "herdr" ]; then
   # workspace is the send target recorded in the manifest, and its workspace id
   # is always recoverable as the pane id's prefix (w3:p1 -> w3).
   parse_herdr_pane_id() {
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null
+    python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null
   }
 
   WORKER_PANE_IDS=()
@@ -1052,7 +1052,7 @@ elif [ "$MUX" = "herdr" ]; then
     if [ "$WORKER_LAUNCH_MODE" = "interactive" ] && [ -n "$AGENT_LAUNCH_CMD" ]; then
       echo "   Starting $AGENT in worker $i..."
       launch_herdr_agent "$(herdr_agent_name "wt${i}-${PROJECT_NAME}")" "$AGENT" "$PANE_ID" "$(worker_launch_cmd_for "$WORKER_DIR")"
-      WORKER_JSONS[$((i-1))]="$(echo "${WORKER_JSONS[$((i-1))]}" | python3 -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
+      WORKER_JSONS[$((i-1))]="$(echo "${WORKER_JSONS[$((i-1))]}" | python3 -I -c 'import json,sys; d=json.load(sys.stdin); d["agentLaunched"]=True; print(json.dumps(d))')"
     fi
 
     if [ "$PAUSED" = false ] && [ "$SEND_WORKER_LOOP" = true ]; then

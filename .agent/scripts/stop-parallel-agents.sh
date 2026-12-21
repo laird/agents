@@ -91,7 +91,7 @@ elif [ "$MUX" = "cmux" ]; then
 
   # Get all workspaces as JSON and find ones matching our project
   # Worker workspaces are named "wt<N>-<project>", manager is "<project>"
-  WORKSPACES_TO_CLOSE=$(cmux --json list-workspaces 2>/dev/null | python3 -c "
+  WORKSPACES_TO_CLOSE=$(cmux --json list-workspaces 2>/dev/null | python3 -I -c "
 import sys, json
 
 project = '$PROJECT_NAME'
@@ -146,7 +146,7 @@ elif [ "$MUX" = "herdr" ]; then
   fi
 
   # Worker workspaces are labeled "wt<N>-<project>", manager "manager-<project>"
-  WORKSPACES_TO_CLOSE=$(herdr workspace list 2>/dev/null | python3 -c "
+  WORKSPACES_TO_CLOSE=$(herdr workspace list 2>/dev/null | python3 -I -c "
 import sys, json, re
 
 project = '$PROJECT_NAME'

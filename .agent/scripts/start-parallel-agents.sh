@@ -793,7 +793,7 @@ elif [ "$MUX" = "herdr" ]; then
   # workspace is the send target, and its workspace id is always recoverable
   # as the pane id's prefix (w3:p1 -> w3).
   parse_herdr_pane_id() {
-    python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null
+    python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null
   }
 
   WORKER_PANE_IDS=()

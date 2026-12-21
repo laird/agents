@@ -106,7 +106,7 @@ if [ -n "$SESSION" ]; then
   [ -f "$MANIFEST" ] || { note "no manifest for session '$SESSION'; nothing to register"; exit 0; }
 else
   # The manifest that already lists this worktree wins; otherwise the only one.
-  MANIFEST=$(python3 - "$SWARM_DIR" "$WORKTREE" <<'PY'
+  MANIFEST=$(python3 -I - "$SWARM_DIR" "$WORKTREE" <<'PY'
 import glob, json, os, sys
 d, wt = sys.argv[1], os.path.realpath(sys.argv[2])
 paths = sorted(glob.glob(os.path.join(d, "*.json")))
@@ -195,7 +195,7 @@ LOCK="${MANIFEST%.json}.lock"
   # the write below would replace.
   LIVE_MGR_START=""
   if [ "$ROLE" = manager ]; then
-    _mpid=$(python3 -c 'import json,sys; m=json.load(open(sys.argv[1])).get("manager") or {}; print(m.get("pid") or "")' "$MANIFEST" 2>/dev/null)
+    _mpid=$(python3 -I -c 'import json,sys; m=json.load(open(sys.argv[1])).get("manager") or {}; print(m.get("pid") or "")' "$MANIFEST" 2>/dev/null)
     case "$_mpid" in   # a recorded 0/1 is never live: init has every agent under it (#577)
       ''|*[!0-9]*|0|1) ;;
       *) if agent_at_or_under "$_mpid" && ! pid_is_agent_daemon "$_mpid"; then
@@ -203,7 +203,7 @@ LOCK="${MANIFEST%.json}.lock"
          fi ;;
     esac
   fi
-  python3 - "$MANIFEST" "$ROLE" "$WORKTREE" "$PROJECT_ROOT" "$BRANCH" "$MARKER_NUMBER" \
+  python3 -I - "$MANIFEST" "$ROLE" "$WORKTREE" "$PROJECT_ROOT" "$BRANCH" "$MARKER_NUMBER" \
     "$PID" "$PID_START" "$STATE" "$NOW" "${TMUX_PANE:-}" "${HERDR_PANE_ID:-}" "${CMUX_WORKSPACE_ID:-}" \
     "${AUTOCODER_MANAGER:+AUTOCODER_MANAGER=${AUTOCODER_MANAGER}}" "$ALLOW_NEW" \
     "$ANCESTORS" "$LIVE_MGR_START" <<'PY'

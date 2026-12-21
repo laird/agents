@@ -114,7 +114,7 @@ SWARM_MANIFEST_LOCK_HELD="$LOCK_PATH"   # the manifest helpers must not lock aga
 SELECTED_FILE=$(mktemp)
 trap 'rm -f "$SELECTED_FILE"' EXIT
 
-python3 - "$MANIFEST_PATH" "$CMD_NAME" "${WORKER_NUMBER:-}" "$YES" "${AUTOCODER_STARTING_STALE_SECONDS:-300}" > "$SELECTED_FILE" <<'PY'
+python3 -I - "$MANIFEST_PATH" "$CMD_NAME" "${WORKER_NUMBER:-}" "$YES" "${AUTOCODER_STARTING_STALE_SECONDS:-300}" > "$SELECTED_FILE" <<'PY'
 from datetime import datetime, timezone
 import json
 import os
@@ -234,11 +234,11 @@ report_delivery_failure() {  # <number> <target> <rc>
 delivery_failed=0
 while IFS= read -r worker_json; do
   [ -z "$worker_json" ] && continue
-  number=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["number"])' "$worker_json")
-  command_mode=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["commandMode"])' "$worker_json")
-  tmux_target=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("tmuxTarget") or "")' "$worker_json")
-  cmux_workspace=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("cmuxWorkspace") or "")' "$worker_json")
-  herdr_pane=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("herdrPane") or "")' "$worker_json")
+  number=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["number"])' "$worker_json")
+  command_mode=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["commandMode"])' "$worker_json")
+  tmux_target=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("tmuxTarget") or "")' "$worker_json")
+  cmux_workspace=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("cmuxWorkspace") or "")' "$worker_json")
+  herdr_pane=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("herdrPane") or "")' "$worker_json")
 
   echo "Starting worker $number..."
   if [ "$MANIFEST_MUX" = "tmux" ]; then

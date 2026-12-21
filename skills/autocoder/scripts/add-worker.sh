@@ -134,7 +134,7 @@ if [ "$HAS_MANIFEST" = true ]; then
     echo "▶️  Starting idle worker $IDLE_WORKER_NUM in $SESSION_NAME..."
     bash "$SCRIPT_DIR/start-workers.sh" "$IDLE_WORKER_NUM" --session "$SESSION_NAME" --agent "$AGENT" --mux "$MUX"
     STARTED_EXISTING=$((STARTED_EXISTING + 1))
-  done < <(python3 - "$MANIFEST_PATH" <<'PY'
+  done < <(python3 -I - "$MANIFEST_PATH" <<'PY'
 import json
 import sys
 
@@ -340,7 +340,7 @@ elif [ "$MUX" = "herdr" ]; then
   # One workspace per worker, labeled wt<N>-<project> like the cmux layout.
   # The workspace's root pane is the send target.
   PANE_ID=$(herdr workspace create --cwd "$WORKER_DIR" --label "wt${WORKER_NUM}-${PROJECT_NAME}" --no-focus \
-    | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
+    | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
 
   if [ -z "$PANE_ID" ]; then
     echo "❌ Could not create herdr workspace" >&2

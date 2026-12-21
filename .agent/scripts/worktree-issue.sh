@@ -58,7 +58,7 @@ done
 marker_orphan() {
   local host
   host=$(hostname 2>/dev/null || echo host); host="${host//[[:space:]]/_}"
-  HOST_ID="${AUTOCODER_HOST_ID:-$host}" python3 -c '
+  HOST_ID="${AUTOCODER_HOST_ID:-$host}" python3 -I -c '
 import json, os, re, sys
 host = os.environ["HOST_ID"]
 # Claims since the last release. The claim race lets the EARLIEST live marker
@@ -113,7 +113,7 @@ if [ "$MODE" = orphans ]; then
   # `--state working`, not `open`: the open state is the claimable queue, which drops
   # every `working` issue before a label filter sees it (#474). The label filter stays:
   # the file backend's working/ bucket also holds merging and parked issues.
-  claims=$(issue_list --state working --label working --limit 200 2>/dev/null | python3 -c '
+  claims=$(issue_list --state working --label working --limit 200 2>/dev/null | python3 -I -c '
 import json, sys
 try:
     for i in json.load(sys.stdin):
@@ -155,7 +155,7 @@ while IFS='	' read -r path branch; do
   elif ! json=$(issue_get "$n" 2>/dev/null) || [ -z "$json" ]; then
     state=unknown
   else
-    state=$(printf '%s' "$json" | python3 -c '
+    state=$(printf '%s' "$json" | python3 -I -c '
 import json, sys
 d = json.load(sys.stdin)
 if str(d.get("state", "")).lower() == "closed":

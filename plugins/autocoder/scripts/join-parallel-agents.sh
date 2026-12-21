@@ -246,7 +246,7 @@ elif [ "$MUX" = "herdr" ]; then
   echo ""
 
   # Pretty-print the workspace list (label + workspace id)
-  herdr workspace list 2>/dev/null | python3 -c '
+  herdr workspace list 2>/dev/null | python3 -I -c '
 import json, sys
 data = json.load(sys.stdin)
 for ws in data.get("result", {}).get("workspaces", []):
@@ -257,7 +257,7 @@ for ws in data.get("result", {}).get("workspaces", []):
   if [ -n "$SESSION_NAME" ]; then
     echo ""
     echo "🔗 Focusing workspace matching: $SESSION_NAME"
-    WS_ID=$(herdr workspace list 2>/dev/null | python3 -c "
+    WS_ID=$(herdr workspace list 2>/dev/null | python3 -I -c "
 import json, sys
 wanted = '$SESSION_NAME'
 data = json.load(sys.stdin)

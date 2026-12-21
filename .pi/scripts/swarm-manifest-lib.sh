@@ -16,7 +16,7 @@ manifest_lock_path_for_session() {
 }
 
 now_utc_iso() {
-  python3 - <<'PY'
+  python3 -I - <<'PY'
 from datetime import datetime, timezone
 print(datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"))
 PY
@@ -199,7 +199,7 @@ write_swarm_manifest() {
   mkdir -p "$(dirname "$manifest_path")"
   (
     flock -x 9
-    python3 - "$manifest_path" "$session" "$project_root" "$project_name" "$agent" "$mux" \
+    python3 -I - "$manifest_path" "$session" "$project_root" "$project_name" "$agent" "$mux" \
       "$issue_source" "$issue_source_origin" "$issue_backend" "$issue_dir" "$task_list_id" \
       "$integration_branch" "$workers_json" "$manager_json" "$state" <<'PY'
 import json
@@ -265,7 +265,7 @@ manifest_set_manager() {
   (
     flock -x 9
     [ -f "$manifest_path" ] || exit 2
-    python3 - "$manifest_path" "$manager_json" <<'PY'
+    python3 -I - "$manifest_path" "$manager_json" <<'PY'
 import json
 import os
 import sys
@@ -302,7 +302,7 @@ manifest_set_state() {
   (
     flock -x 9
     [ -f "$manifest_path" ] || exit 2
-    python3 - "$manifest_path" "$state" <<'PY'
+    python3 -I - "$manifest_path" "$state" <<'PY'
 import json
 import os
 import sys
@@ -334,7 +334,7 @@ PY
 manifest_manager_field() {
   local manifest_path="$1"
   local field="$2"
-  python3 - "$manifest_path" "$field" <<'PY'
+  python3 -I - "$manifest_path" "$field" <<'PY'
 import json
 import sys
 
@@ -388,7 +388,7 @@ manifest_set_worker_field() {
 }
 
 _manifest_set_worker_field_unlocked() {
-  python3 - "$1" "$2" "$3" "$4" <<'PY'
+  python3 -I - "$1" "$2" "$3" "$4" <<'PY'
 import json, os, sys, tempfile
 path, number, field, value = sys.argv[1:]
 with open(path, encoding="utf-8") as f:
@@ -415,7 +415,7 @@ PY
 manifest_get() {
   local manifest_path="$1"
   local expr="$2"
-  python3 - "$manifest_path" "$expr" <<'PY'
+  python3 -I - "$manifest_path" "$expr" <<'PY'
 import json
 import sys
 
@@ -440,7 +440,7 @@ _manifest_update_worker_state_unlocked() {
   local manifest_path="$1"
   local worker_number="$2"
   local state="$3"
-  python3 - "$manifest_path" "$worker_number" "$state" "$(now_utc_iso)" <<'PY'
+  python3 -I - "$manifest_path" "$worker_number" "$state" "$(now_utc_iso)" <<'PY'
 import json
 import os
 import sys
@@ -485,7 +485,7 @@ PY
 _manifest_add_worker_json_unlocked() {
   local manifest_path="$1"
   local worker_json="$2"
-  python3 - "$manifest_path" "$worker_json" <<'PY'
+  python3 -I - "$manifest_path" "$worker_json" <<'PY'
 import json
 import os
 import sys
@@ -516,7 +516,7 @@ PY
 _manifest_remove_workers_unlocked() {
   local manifest_path="$1"
   shift
-  python3 - "$manifest_path" "$@" <<'PY'
+  python3 -I - "$manifest_path" "$@" <<'PY'
 import json
 import os
 import sys
@@ -558,7 +558,7 @@ PY
 manifest_starting_is_stale() {
   local timestamp="$1"
   local threshold="${AUTOCODER_STARTING_STALE_SECONDS:-300}"
-  python3 - "$timestamp" "$threshold" <<'PY'
+  python3 -I - "$timestamp" "$threshold" <<'PY'
 from datetime import datetime, timezone
 import sys
 
@@ -582,7 +582,7 @@ PY
 manifest_find_worker() {
   local worktree="$1"; shift
   [ $# -gt 0 ] || return 1
-  python3 - "$worktree" "$@" <<'PY'
+  python3 -I - "$worktree" "$@" <<'PY'
 import json, os, sys
 want = os.path.realpath(sys.argv[1])
 for path in sys.argv[2:]:
@@ -610,7 +610,7 @@ manifest_worker_json() {
   local cmux_workspace="$7"
   local state="${8:-paused}"
   local herdr_pane="${9:-}"
-  python3 - "$number" "$worktree" "$launch_mode" "$command_mode" "$agent_launched" \
+  python3 -I - "$number" "$worktree" "$launch_mode" "$command_mode" "$agent_launched" \
     "$tmux_target" "$cmux_workspace" "$state" "$herdr_pane" "$(now_utc_iso)" <<'PY'
 import json
 import sys
@@ -655,7 +655,7 @@ manifest_manager_json() {
   if [ -z "$spawned_at" ]; then
     spawned_at="$(now_utc_iso)"
   fi
-  python3 - "$launch_mode" "$agent_launched" "$readiness_mode" "$ready_file" "$tmux_target" "$cmux_workspace" "$herdr_pane" \
+  python3 -I - "$launch_mode" "$agent_launched" "$readiness_mode" "$ready_file" "$tmux_target" "$cmux_workspace" "$herdr_pane" \
     "$pid" "$pid_start_time" "$marker" "$spawned_at" <<'PY'
 import json
 import sys
@@ -680,7 +680,7 @@ PY
 }
 
 json_array_from_lines() {
-  python3 -c '
+  python3 -I -c '
 import json
 import sys
 items = [json.loads(line) for line in sys.stdin if line.strip()]
@@ -698,7 +698,7 @@ print(json.dumps(items))
 next_worker_number() {
   local manifest="$1" root="$2" use_wt="$3" taken="" n=1
   if [ -n "$manifest" ] && [ -f "$manifest" ]; then
-    taken=$(python3 - "$manifest" <<'PY' 2>/dev/null
+    taken=$(python3 -I - "$manifest" <<'PY' 2>/dev/null
 import json, sys
 try:
     workers = json.load(open(sys.argv[1], encoding="utf-8")).get("workers") or []

@@ -85,7 +85,7 @@ _ctlw_find() {
   # One row per worker whose worktree resolves to the same directory: python does
   # the resolving, so a manifest that recorded the path through a symlink still matches.
   local rows
-  rows=$(python3 - "$want" "${manifests[@]}" <<'PY'
+  rows=$(python3 -I - "$want" "${manifests[@]}" <<'PY'
 import json, os, sys
 want, paths = sys.argv[1], sys.argv[2:]
 for path in paths:

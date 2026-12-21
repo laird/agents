@@ -111,7 +111,7 @@ SELECTED_FILE=$(mktemp)
 REMOVED_FILE=$(mktemp)
 trap 'rm -f "$SELECTED_FILE" "$REMOVED_FILE"' EXIT
 
-python3 - "$MANIFEST_PATH" "${WORKERS[@]}" > "$SELECTED_FILE" <<'PY'
+python3 -I - "$MANIFEST_PATH" "${WORKERS[@]}" > "$SELECTED_FILE" <<'PY'
 import json
 import sys
 
@@ -131,11 +131,11 @@ PY
 remove_failed=0
 while IFS= read -r worker_json; do
   [ -z "$worker_json" ] && continue
-  number=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["number"])' "$worker_json")
-  worktree=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("worktree") or "")' "$worker_json")
-  tmux_target=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("tmuxTarget") or "")' "$worker_json")
-  cmux_workspace=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("cmuxWorkspace") or "")' "$worker_json")
-  herdr_pane=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("herdrPane") or "")' "$worker_json")
+  number=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1])["number"])' "$worker_json")
+  worktree=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("worktree") or "")' "$worker_json")
+  tmux_target=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("tmuxTarget") or "")' "$worker_json")
+  cmux_workspace=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("cmuxWorkspace") or "")' "$worker_json")
+  herdr_pane=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("herdrPane") or "")' "$worker_json")
 
   echo "Removing worker $number..."
   if [ "$MUX" = "tmux" ]; then
