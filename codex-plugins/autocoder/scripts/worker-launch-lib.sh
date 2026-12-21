@@ -244,11 +244,26 @@ claude_env_exports() {
   return 0
 }
 
+# _wll_codex_goals <repo_root> <pane mode>: whether a codex worker takes a /goal. A pane that
+# already runs decides by its recorded command mode: agent-input is a Codex TUI, shell is a
+# shell. Only for a new pane (no mode, or neither of those) is codex asked (#668).
+_wll_codex_goals() {
+  case "$2" in
+    agent-input) return 0 ;;
+    shell) return 1 ;;
+  esac
+  local probe; probe="$(_wll_script probe-codex-goals.sh "$1")"
+  [ -f "$probe" ] && bash "$probe" 2>/dev/null
+}
+
+# resolve_worker_launch <agent> <repo_root> [mux] [target_dir] [pane mode]
+# <pane mode> is the commandMode the manifest records for a pane that is already set up.
 resolve_worker_launch() {
   local agent="$1"
   local repo_root="$2"
   local mux="${3:-}"
   local target_dir="${4:-$PWD}"
+  local pane_mode="${5:-}"
 
   WORKER_LAUNCH_AGENT="$agent"
   AGENT_LAUNCH_CMD=""
@@ -311,8 +326,7 @@ resolve_worker_launch() {
       MANAGER_COMMAND_MODE="agent-input"
       ;;
     codex)
-      local probe_script="$(_wll_script probe-codex-goals.sh "$repo_root")"
-      if [ -f "$probe_script" ] && bash "$probe_script" 2>/dev/null; then
+      if _wll_codex_goals "$repo_root" "$pane_mode"; then
         # Current codex rejects --full-auto ("unexpected argument"). Approval-never
         # is --ask-for-approval never, which is the same idea: do not stop for a
         # tool-approval prompt. The shell-loop fallback sets the same flag on

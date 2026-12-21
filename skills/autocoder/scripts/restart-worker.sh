@@ -412,3 +412,10 @@ else
   echo "❌ Unknown multiplexer '$MUX'. Use 'tmux', 'cmux', or 'herdr'" >&2
   exit 1
 fi
+
+# The relaunched pane may take the other kind of command than the old one did (Codex's goals
+# flag, #668); start-workers.sh sends what the manifest records.
+if [ -n "$WORKER_NUM" ]; then
+  manifest_set_worker_field "$MANIFEST_PATH" "$WORKER_NUM" commandMode "$WORKER_COMMAND_MODE" \
+    || echo "   ⚠️  Could not record the worker's command mode in the manifest" >&2
+fi

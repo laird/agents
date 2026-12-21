@@ -240,18 +240,9 @@ while IFS= read -r worker_json; do
   cmux_workspace=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("cmuxWorkspace") or "")' "$worker_json")
   herdr_pane=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("herdrPane") or "")' "$worker_json")
 
-  # The pane was set up for one kind of command when the swarm was created. If the agent
-  # now resolves to the other (Codex's goals flag changed, #668), its command would be
-  # typed into the wrong program: a shell line into the agent, or a prompt into a shell.
-  if [ "$command_mode" != "$WORKER_COMMAND_MODE" ]; then
-    worktree=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1]).get("worktree") or "")' "$worker_json")
-    echo "❌ Worker $number was set up for a '$command_mode' command, but $MANIFEST_AGENT now needs '$WORKER_COMMAND_MODE'; nothing was sent." >&2
-    printf '   Relaunch it: %q --worktree %q --session %q --agent %q --mux %q\n' \
-      "$SCRIPT_DIR/restart-worker.sh" "$worktree" "$SESSION" "$MANIFEST_AGENT" "$MANIFEST_MUX" >&2
-    manifest_update_worker_state "$MANIFEST_PATH" "$number" failed || true
-    delivery_failed=1
-    continue
-  fi
+  # The pane was set up for one kind of command when it was launched; Codex's goals flag may
+  # have changed since (#668). Resolve the command for that kind, not for the flag now.
+  resolve_worker_launch "$MANIFEST_AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$MAIN_WORKTREE" "$command_mode" </dev/null || exit 1
 
   echo "Starting worker $number..."
   if [ "$MANIFEST_MUX" = "tmux" ]; then
