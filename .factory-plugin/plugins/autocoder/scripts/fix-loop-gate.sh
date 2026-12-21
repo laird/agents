@@ -86,8 +86,13 @@ MAX_TRIES="${AUTOCODER_CLAIM_MAX_TRIES:-10}"
 CLAIM_WINDOW_S="${AUTOCODER_CLAIM_WINDOW_S:-120}"
 
 # Source backend dispatch (defines issue_list, issue_update, ...)
+# With no issue source configured, issue-config.sh exits 1 from inside this `source`,
+# and 1 means "idle" to a caller, which would sleep forever on a misconfigured
+# worktree. The trap makes it 2 (#667). Off the terminal it never prompts.
+trap 'exit 2' EXIT
 # shellcheck source=issue-fns.sh
-source "${SCRIPT_DIR}/issue-fns.sh"
+source "${SCRIPT_DIR}/issue-fns.sh" </dev/null >/dev/null
+trap - EXIT
 
 # The claim names the process that outlives it (the worker loop or the agent
 # session), never this gate's own pid: the gate exits seconds after claiming,

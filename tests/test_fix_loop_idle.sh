@@ -80,5 +80,39 @@ else
 fi
 
 echo ""
+# ── No issue source configured: exit 2, a configuration error, not idle (#667) ─
+NOSRC="$TMP/nosrc"
+mkdir -p "$NOSRC/.issues/open"
+cd "$NOSRC" || exit 1
+git init --quiet
+rm -f "$WORK_JSON"
+ERR=$(env -u ISSUE_SOURCE -u ISSUE_BACKEND AUTOCODER_WORK_JSON="$WORK_JSON" \
+  bash "$SCRIPT_DIR/fix-loop-gate.sh" 2>&1 >/dev/null </dev/null)
+assert_eq "gate exit code with no issue source" "2" "$?"
+assert_eq "the gate says why, once" "1" "$(printf '%s\n' "$ERR" | grep -c 'No issue source configured')"
+[ -f "$WORK_JSON" ]; assert_eq "no work plan is written" "1" "$?"
+
+# With a terminal attached the gate must still exit 2, never stop at a prompt.
+TTY_RC=$(env -u ISSUE_SOURCE -u ISSUE_BACKEND AUTOCODER_WORK_JSON="$WORK_JSON" \
+  python3 - "$SCRIPT_DIR/fix-loop-gate.sh" <<'PY_TTY'
+import os, pty, subprocess, sys
+_, tty = pty.openpty()
+p = subprocess.Popen(["bash", sys.argv[1]], stdin=tty, stdout=tty, stderr=subprocess.DEVNULL)
+try:
+    print(p.wait(timeout=10))
+except subprocess.TimeoutExpired:
+    p.kill()
+    print("hung")
+PY_TTY
+)
+assert_eq "gate exit code with no issue source, on a terminal" "2" "$TTY_RC"
+[ -e "$NOSRC/.autocoder.json" ]; assert_eq "the gate writes no config" "1" "$?"
+
+# An ISSUE_SOURCE in the environment is still a configured source: empty queue, idle.
+env ISSUE_SOURCE=file ISSUE_DIR_PATH="$NOSRC/.issues" AUTOCODER_WORK_JSON="$WORK_JSON" \
+  bash "$SCRIPT_DIR/fix-loop-gate.sh" >/dev/null 2>&1 </dev/null
+assert_eq "gate exit code with ISSUE_SOURCE only in the environment" "1" "$?"
+cd "$MAIN" || exit 1
+
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]
