@@ -39,7 +39,7 @@ merge_event() {
   local f
   f=$(merge_events_file)
   mkdir -p "$(dirname "$f")" 2>/dev/null || return 0
-  python3 - "$f" "$@" <<'PY' 2>/dev/null || true
+  python3 -I - "$f" "$@" <<'PY' 2>/dev/null || true
 import json, os, sys, time, datetime
 path, args = sys.argv[1], sys.argv[2:]
 ev = {"ts": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}

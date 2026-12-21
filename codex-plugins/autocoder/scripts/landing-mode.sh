@@ -58,7 +58,7 @@ else
   CONFIG=""
 fi
 
-CONFIG="$CONFIG" BASE="$BASE" HEAD_REF="$HEAD_REF" MODE="$MODE" python3 - <<'PY'
+CONFIG="$CONFIG" BASE="$BASE" HEAD_REF="$HEAD_REF" MODE="$MODE" python3 -I - <<'PY'
 import json, os, re, subprocess, sys
 
 def fail(msg):

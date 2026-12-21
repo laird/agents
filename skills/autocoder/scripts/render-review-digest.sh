@@ -110,7 +110,7 @@ MAX_LINES="${AUTOCODER_REVIEW_MAX_LINES:-}"
 MAX_FILES="${AUTOCODER_REVIEW_MAX_FILES:-}"
 if [ -z "$MAX_LINES" ] || [ -z "$MAX_FILES" ]; then
   _top=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-  read -r _jl _jf < <(python3 - "$_top/.autocoder.json" <<'PY' 2>/dev/null || echo "400 10"
+  read -r _jl _jf < <(python3 -I - "$_top/.autocoder.json" <<'PY' 2>/dev/null || echo "400 10"
 import json, sys
 try:
     fit = json.load(open(sys.argv[1])).get("reviewFit") or {}

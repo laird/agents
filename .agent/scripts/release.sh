@@ -74,7 +74,7 @@ fi
 MAIN_WT=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p' || true)
 CONFIG="${AUTOCODER_CONFIG:-${MAIN_WT:-$TOP}/.autocoder.json}"
 release_settings() {
-  python3 - "$CONFIG" <<'PY' 2>/dev/null || echo "date release"
+  python3 -I - "$CONFIG" <<'PY' 2>/dev/null || echo "date release"
 import json, sys
 try:
     with open(sys.argv[1], encoding="utf-8") as f:

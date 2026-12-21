@@ -110,7 +110,7 @@ _main_worktree() { git worktree list --porcelain 2>/dev/null | sed -n 's/^worktr
 _cfg() {  # <dotted key>: the value of .autocoder.json's key, empty when absent
   local path; path="$(_main_worktree)/.autocoder.json"
   [ -f "$path" ] || return 0
-  python3 - "$path" "$1" <<'PY' 2>/dev/null
+  python3 -I - "$path" "$1" <<'PY' 2>/dev/null
 import json, sys
 try:
     v = json.load(open(sys.argv[1]))

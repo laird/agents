@@ -644,13 +644,13 @@ GATE_BOUNCE=0
 _sha1() {
   if command -v sha1sum >/dev/null 2>&1; then sha1sum
   elif command -v shasum >/dev/null 2>&1; then shasum -a 1
-  else python3 -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())'
+  else python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())'
   fi | cut -c1-40
 }
 # "<kind> <sig>" of the newest bounce marker already on the issue, or nothing. Reads the
 # body as well as the comments: the file backend folds comments into the body.
 _last_bounce() {
-  issue_get "$ISSUE_NUM" 2>/dev/null | python3 -c '
+  issue_get "$ISSUE_NUM" 2>/dev/null | python3 -I -c '
 import json, re, sys
 try:
     d = json.load(sys.stdin)

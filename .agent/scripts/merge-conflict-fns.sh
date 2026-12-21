@@ -60,7 +60,7 @@ _cf_config() {
   main=$(git -C "$dir" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
   json="${main:-$dir}/.autocoder.json"
   [ -f "$json" ] || return 0
-  python3 - "$json" "$key" <<'PY' 2>/dev/null
+  python3 -I - "$json" "$key" <<'PY' 2>/dev/null
 import json, sys
 try:
     v = json.load(open(sys.argv[1])).get(sys.argv[2])
@@ -168,7 +168,7 @@ _cf_timeout_bin() {
 _cf_strays() {
   local out
   out=$( { git diff --name-only -z; git ls-files -z --others --exclude-standard; } 2>/dev/null \
-    | python3 -c '
+    | python3 -I -c '
 import sys
 allowed = set(sys.argv[1].splitlines())
 for p in sorted({p for p in sys.stdin.buffer.read().decode("utf-8", "replace").split("\0") if p}):

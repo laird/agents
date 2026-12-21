@@ -31,7 +31,7 @@ autocoder_repo_id() {
 _autocoder_sha1() {
   if command -v sha1sum >/dev/null 2>&1; then sha1sum
   elif command -v shasum >/dev/null 2>&1; then shasum -a 1
-  else python3 -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())'
+  else python3 -I -c 'import hashlib,sys; print(hashlib.sha1(sys.stdin.buffer.read()).hexdigest())'
   fi
 }
 

@@ -243,7 +243,7 @@ labelled_open() { issue_list_open_labelled "$1" 2>/dev/null; }
 open_issues_with_label() {
   local rows
   rows=$(labelled_open "$1") || return 1
-  printf '%s' "$rows" | python3 -c '
+  printf '%s' "$rows" | python3 -I -c '
 import json, sys
 try:
     rows = json.load(sys.stdin)
@@ -259,7 +259,7 @@ for r in rows:
 find_open_p0() {
   local rows
   rows=$(labelled_open test-failure) || return 1
-  printf '%s' "$rows" | python3 -c '
+  printf '%s' "$rows" | python3 -I -c '
 import json, sys
 p = sys.argv[1]
 try:
