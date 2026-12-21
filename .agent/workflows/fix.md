@@ -232,7 +232,7 @@ SCRIPT_DIR=$(
   for d in "$(pwd)/.agent/scripts" \
            "$(pwd)/plugins/autocoder/scripts" \
            "$(pwd)/.claude-plugin/plugins/autocoder/scripts"; do
-    if [ -f "$d/issue-fns.sh" ]; then echo "$d"; exit 0; fi
+    if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"; exit 0; fi
   done
   # Fallback: the installed plugin. Only <ver>/scripts is a complete tree;
   # <ver>/skills/autocoder/scripts is a subset that sorts after it (#142).
@@ -240,14 +240,14 @@ SCRIPT_DIR=$(
   # in the cache, a whole-path sort lets the marketplace name decide (#201).
   found=$(
   find "$HOME/.agent/plugins/cache" -type d -name "scripts" -path "*/autocoder/*" -not -path "*/skills/*" 2>/dev/null \
-    | while read -r d; do if [ -f "$d/issue-fns.sh" ]; then echo "$d"; fi; done \
+    | while read -r d; do if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"; fi; done \
     | awk -F/ '{print $(NF-1) "\t" $0}' | sort -V -t$'\t' -k1,1 | tail -1 | cut -f2-
   )
   if [ -n "$found" ]; then echo "$found"; exit 0; fi
   # Grok installs to ~/.grok/installed-plugins/<name>-<hash>/. The hash is in
   # the directory name, so the Claude cache glob */autocoder/* does not match.
   find "$HOME/.grok/installed-plugins" -type d -name "scripts" -path "*/autocoder-*/*" -not -path "*/skills/*" 2>/dev/null \
-    | while read -r d; do if [ -f "$d/issue-fns.sh" ]; then echo "$d"; fi; done \
+    | while read -r d; do if [ -f "$d/issue-fns.sh" ] && [ -f "$d/fix-loop-gate.sh" ]; then echo "$d"; fi; done \
     | awk -F/ '{print $(NF-1) "\t" $0}' | sort -V -t$'\t' -k1,1 | tail -1 | cut -f2-
 )
 if [ ! -f "${SCRIPT_DIR}/issue-fns.sh" ]; then
@@ -270,7 +270,7 @@ esac
 
 ```bash
 # Configuration and setup live in fix-config.sh (#293): the project config
-# (TEST_COMMAND, BUILD_COMMAND, MERGE_MODE),
+# (TEST_COMMAND, BUILD_COMMAND, MERGE_MODE, INTEGRATION_BRANCH),
 # appending the autocoder section to GEMINI.md when it is missing; the gh identity
 # check; model tiers (MANAGER/WORKER/FAST_MODEL); superpowers/quint detection
 # (SUPERPOWERS_AVAILABLE, QUINT_AVAILABLE); label reconciliation; and the
@@ -370,6 +370,8 @@ echo ""
 - **0 with `CLAIM_STATUS=closed`:** the issue you named is already closed (#449). Nothing was written; stop.
 - **1, refused or failed:** the message says why (issue not found, dependencies still open, another agent's remote branch or start marker, a lost claim race, a fetch or branch failure). Any lock this run took has been released, and a lock held by another agent is left alone. Do not work the issue.
 - **2, resumed claim with a rebase conflict:** the worktree is mid-rebase on `feature/issue-$ISSUE_NUM` and keeps `working`. Resolve the conflicting files keeping both sides' behaviour, run `git rebase --continue`, re-run the tests, and carry on with this issue (the variables are set as for exit 0).
+
+**⚠️ The claim sequence above (working label → `feature/issue-<N>` branch → work-started comment) is mandatory and runs FIRST for every issue — bug OR enhancement.** Do not begin triage analysis, brainstorming, or implementation until all three exist. Priority-labeled enhancements (P0–P3) are handled by this standard path, **not** by the "No Priority Issues Found → 5C" flow (that flow only applies when there are no priority issues left). If you ever notice you are editing files while still on the parent branch (`main`, `main-wt-N`, etc.), stop immediately and run the claim sequence — committing on the parent branch strands the `working` lock with no matching branch and makes peers treat it as stale.
 
 **Build from the body *and* the comments — a later comment overrides the body.** The specification printed above (`issue-spec.sh`) is the issue body followed by every comment, oldest first, with autocoder's claim and work-started markers filtered out. Review deltas, corrected API contracts, narrowed scope and "that earlier instruction was wrong" all arrive as comments, so the body alone is the stalest spec on the page (#134). Read the whole thread before writing code, and re-read it (`issue-spec.sh "$ISSUE_NUM"`) immediately before launching the merge, in case a correction landed while you worked. In the merge summary or PR body, name the comment you built to (e.g. "built to comment 3 by `<author>`, which supersedes the body's `onConflict` default"), or say "body only — no correcting comments" — so a worker that missed a correction is caught in review, not after merge.
 
@@ -764,36 +766,65 @@ Moved to `.agent/shared/fix-complex-issues.md` (#240). Read it when Step 1 rates
 
 ### Step 3: Commit and Close
 
-**Never wait on a background-job notification for a verdict you need (#7134).** A pre-check
-(the project's prebank, a scratch typecheck) launched in a background shell finishes without
-you when the shell's completion notification is lost, and four such losses in one day cost a
-fleet about four worker-hours of idle time. Run it in the FOREGROUND within your tool's time
-ceiling (the project may offer a one-command bank step that does so, e.g. the plugin's
-`enqueue.sh`); when the run is longer than the ceiling, background it and then POLL ITS
-VERDICT LINE on a timer from the foreground, in chunks under the ceiling, until it appears:
+After verification passes, and before the branch is banked (pushed, READY'd or handed to
+`merge-to-integration.sh`), apply the **pre-merge rule**. The gate's job is to test, not to
+merge: a branch that arrives already merged with the integration branch spends no gate pass
+on a conflict, and a train that is launched right after the hotfixes have landed spends no
+pass re-syncing (a five-branch train once took 65 minutes in three re-sync passes).
 
-```bash
-until grep -qE '^=== (prebank|pre-check)[^:]*: (PASS|FAIL)' "$LOG" || ! kill -0 "$PID" 2>/dev/null; do sleep 30; done
-tail -40 "$LOG"   # the block: act on PASS or FAIL now, never on "it will notify me"
-```
+1. **Merge the freshly fetched integration branch into the branch first, with the merge
+   drivers installed** (`git fetch origin && git merge origin/<integration>`, or a rebase onto
+   it), build and run the cheap prefix on the combined tree, and only then push and READY.
+   A READY branch has already absorbed the integration branch; the gate only tests it.
+2. **When the train planner reports `does not merge clean onto master plus the train so far
+   (<file>)`**, the branch conflicts with a sibling already on the train, not with the
+   integration branch. The owner (or the manager) pre-merges the branch onto that sibling's
+   tip in a scratch worktree, resolves it there, pushes with `--force-with-lease`, and
+   re-READYs **with its own branch named first in backticks** (the queue takes the first
+   backticked branch that exists on origin from the newest READY comment, and it can pick a
+   sibling's branch out of a manager comment that named the sibling first). After
+   the sibling lands, a rebase onto the integration branch drops the duplicate commits by
+   patch-id. Such skips (a shared generated section, a registry row) clear in minutes this way.
+3. **Trains for an operator-priority item are small** (3 to 4 members) **and are launched
+   right after the hotfix landings, never before them**: every landing under a running gate is
+   a re-sync pass over the whole train, so padding the priority item with more branches, or
+   launching while a hotfix is about to land, buys only churn.
+4. **Never `pgrep -f` a pattern your own command line contains when killing a stale run.**
+   `pkill -f merge-to-integration` from a shell whose own command mentions that name kills
+   the shell; name the pid from the pidfile (`/tmp/autocoder-merge-<issue>.pid`) or bracket
+   the pattern (`merge-to-integratio[n]`).
+5. **Never wait on a background-job notification for a verdict you need (#7134).** A
+   pre-check (the project's prebank, a scratch typecheck) launched in a background shell
+   finishes without you when the shell's completion notification is lost, and four such
+   losses in one day cost a fleet about four worker-hours of idle time. Run it in the
+   FOREGROUND within your tool's time ceiling (the project may offer a one-command bank step
+   that does so, e.g. the plugin's `enqueue.sh`); when the run is longer than the ceiling,
+   background it and then POLL ITS VERDICT LINE on a timer from the foreground, in chunks
+   under the ceiling, until it appears:
 
-A run with no verdict and no live process is dead: re-run it, do not wait. The manager's
-`worker-verdict-watchdog.sh` re-prompts a pane that sat idle past a verdict, and its nudge is
-a defect report against this rule, not a service to rely on.
+   ```bash
+   until grep -qE '^=== (prebank|pre-check)[^:]*: (PASS|FAIL)' "$LOG" || ! kill -0 "$PID" 2>/dev/null; do sleep 30; done
+   tail -40 "$LOG"   # the block: act on PASS or FAIL now, never on "it will notify me"
+   ```
 
-When the step after a verdict belongs to the manager and not to you (it launches the
-train, or decides what a FAIL means), record the verdict on the issue first, then signal
-the manager's inbox (#640) so it need not wait for its next tick:
+   A run with no verdict and no live process is dead: re-run it, do not wait. The manager's
+   `worker-verdict-watchdog.sh` re-prompts a pane that sat idle past a verdict, and its
+   nudge is a defect report against this rule, not a service to rely on.
 
-```bash
-: "${SCRIPT_DIR:?re-run the setup block above}" "${ISSUE_NUM:?}" "${VERDICT:?set it to what the run printed, PASS or FAIL}"
-bash "${SCRIPT_DIR}/manager-signal.sh" "$ISSUE_NUM" verdict-ready "pre-check ${VERDICT}" >/dev/null 2>&1 || true
-```
+   When the step after a verdict belongs to the manager and not to you (it launches the
+   train, or decides what a FAIL means), record the verdict on the issue first, then signal
+   the manager's inbox (#640) so it need not wait for its next tick:
 
-This appends a line to a local file, and does nothing unless `manager.eventWatch` is on. It
-is not a message to another session. Don't signal for a verdict you act on yourself.
+   ```bash
+   : "${SCRIPT_DIR:?re-run the setup block above}" "${ISSUE_NUM:?}" "${VERDICT:?set it to what the run printed, PASS or FAIL}"
+   bash "${SCRIPT_DIR}/manager-signal.sh" "$ISSUE_NUM" verdict-ready "pre-check ${VERDICT}" >/dev/null 2>&1 || true
+   ```
 
-After verification passes:
+   This appends a line to a local file, and does nothing unless `manager.eventWatch` is on. It
+   is not a message to another session: the `SendMessage` rule below still holds. Don't
+   signal for a verdict you act on yourself.
+
+Then:
 
 ```bash
 # Commit changes
@@ -1299,6 +1330,8 @@ This signals the stop hook to sleep (default 15 minutes) before checking again f
 - Blocked issues reviewed and approved (blocking label removed)
 
 **The only way this workflow stops is if the user manually interrupts it.**
+
+**Do NOT send messages to other sessions when idle.** Do not use `SendMessage` (or any tool) to report your idle status, empty backlog, or completed issues to another session. Silent idle is correct behavior. Only use `SendMessage` if you hit a genuine blocker the manager must resolve.
 
 ---
 

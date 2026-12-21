@@ -65,6 +65,45 @@ C_BL=$(grep '^blocking_labels = ' "$CLAUDE"); A_BL=$(grep '^blocking_labels = ' 
   && ok "the blocking_labels lists match (the merge job's 'merging' keeps a landing issue unclaimable)" \
   || bad "the blocking_labels lists differ between the copies"
 
+echo "Whole-file parity (#665)"
+# The Antigravity copy may differ from the Claude copy only by these platform
+# substitutions. Map each Antigravity form back to the Claude form and the two
+# files must then be identical; any other difference is drift.
+WHOLE_DIFF=$(python3 - "$CLAUDE" "$AG" <<'PY2'
+import difflib, sys
+claude = open(sys.argv[1]).read()
+ag = open(sys.argv[2]).read()
+subs = [
+    (".agent/shared/", "autocoder:references/"),
+    ("$HOME/.agent/plugins/cache", "$HOME/.claude/plugins/cache"),
+    ("GEMINI.md", "CLAUDE.md"),
+    ('fix-config.sh" --platform gemini --out', 'fix-config.sh" --out'),
+    ("using the platform's question tool", "using AskUserQuestion"),
+    ("Run `/code-review` on the branch where your platform provides it (or", "Run `/code-review` on the branch (or"),
+    ("running Gemini/Antigravity session", "running Claude Code session"),
+    ("**Antigravity:** run `/compact`", "**Claude Code:** run `/compact`"),
+    ("Run `/compact` (Antigravity)", "Run `/compact` (Claude Code)"),
+    ("Generated with [Antigravity]", "Generated with [Claude Code]"),
+    ("Co-Authored-By: Antigravity <noreply@antigravity.ai>", "Co-Authored-By: Claude <noreply@anthropic.com>"),
+    ("| Tier | Default (Gemini/Antigravity) | Used for |\n|------|-----------------------------|---------|",
+     "| Tier | Default (Claude Code) | Used for |\n|------|-----------------------|---------|"),
+    ("| `pro` | P0/P1", "| `opus` | P0/P1"),
+    ("| **Balanced** (`$WORKER_MODEL`) | `flash` |", "| **Balanced** (`$WORKER_MODEL`) | `sonnet` |"),
+    ("| **Fast** (`$FAST_MODEL`) | `flash` |", "| **Fast** (`$FAST_MODEL`) | `haiku` |"),
+]
+for a, c in subs:
+    ag = ag.replace(a, c)
+sys.stdout.writelines(difflib.unified_diff(claude.splitlines(True), ag.splitlines(True),
+                                           "claude", "antigravity (normalised)", n=0))
+PY2
+)
+if [ -z "$WHOLE_DIFF" ]; then
+  ok "the Antigravity fix.md differs from the Claude copy only by the listed platform substitutions"
+else
+  bad "the Antigravity fix.md has drifted from the Claude copy (beyond the platform substitutions):"
+  echo "$WHOLE_DIFF" | head -40 | sed 's/^/      /'
+fi
+
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]
