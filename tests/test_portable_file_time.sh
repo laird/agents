@@ -24,9 +24,10 @@ age=$(( now - $(mtime "$T/c") ))
 
 # A touch -d whose argument is not an ISO timestamp (YYYY-MM-DD...) fails on macOS.
 # This file is left out: its own messages quote the pattern.
-bad=$(grep -nE 'touch[[:space:]]+(-[a-z]*d|--date)[[:space:]=]+' $(ls "$HERE"/test_*.sh | grep -v '/test_portable_file_time\.sh$') \
+files=(); for f in "$HERE"/test_*.sh; do [ "$f" = "$HERE/test_portable_file_time.sh" ] || files+=("$f"); done
+bad=$(grep -nE 'touch[[:space:]]+(-[a-z]*d|--date)([[:space:]=]|["'\''@0-9])' "${files[@]}" \
   | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' \
-  | grep -vE 'touch[[:space:]]+(-[a-z]*d|--date)[[:space:]=]+["'\'']?[0-9]{4}-[0-9]{2}-[0-9]{2}' || true)
+  | grep -vE 'touch[[:space:]]+(-[a-z]*d|--date)[[:space:]=]*["'\'']?[0-9]{4}-[0-9]{2}-[0-9]{2}' || true)
 [ -z "$bad" ] && pass "no test passes touch -d a GNU-only time (use touch_at / touch_ago)" \
   || fail "GNU-only touch -d in: $bad"
 
