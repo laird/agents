@@ -228,6 +228,55 @@ assert_eq "shell loop: the claim is kept" "1" "$(ls "$ISSUES/working/808.md" | w
 OUT="$(RESTART_SHELL_LOOP=1 run --rows - --json <<<"$R808")"
 assert_eq "shell loop: a rerun of the same row restarts nothing" "2" "$(grep -c 'wt-808' "$STUB_LOG")"
 
+# ── A headless worker's pane is never restarted (#702): restart-worker.sh would make it interactive ─
+: > "$STUB_LOG"
+for n in 901 902 903; do
+  printf -- '---\nnumber: %s\ntitle: issue %s\nlabels: [P2, working]\n---\nbody of %s\n' "$n" "$n" "$n" > "$ISSUES/working/$n.md"
+  git -C "$REPO" worktree add -q "$T/wt-$n" -b "feature/issue-$n" HEAD 2>/dev/null
+done
+RH="$(rows "$(row 901 refresh CONTEXT_SATURATED 1797058000 | with_mode headless)" \
+           "$(row 902 restaff LOOPING 1797058000 | with_mode headless)" \
+           "$(row 903 escalate OVERBUDGET 1797058000 | with_mode headless)")"
+OUT="$(run --rows - --dry-run <<<"$RH")"
+assert_contains "headless dry run: refresh posts the handoff only" "would post the handoff only (headless worker" "$OUT"
+assert_contains "headless dry run: restaff does not restart" "post a handoff (headless worker, its pane is not restarted)" "$OUT"
+assert_contains "headless dry run: escalate leaves the worker running" "leave the headless worker running" "$OUT"
+OUT="$(run --rows - --json <<<"$RH")"; RC=$?
+hres() { jq -r --argjson n "$1" 'select(.issue == $n) | .result' <<<"$OUT"; }
+assert_eq "headless: exit 0" "0" "$RC"
+assert_eq "headless: no pane is restarted" "" "$(grep '^restart' "$STUB_LOG")"
+assert_eq "headless refresh: commented, not restarted" "commented" "$(hres 901)"
+assert_contains "headless refresh: the handoff is on the issue" "Handoff for #901" "$(issue_text 901)"
+assert_eq "headless refresh: the claim is kept" "1" "$(ls "$ISSUES/working/901.md" | wc -l | tr -d ' ')"
+assert_eq "headless restaff: restaffed" "restaffed" "$(hres 902)"
+assert_contains "headless restaff: still dispatched to the worktree" "dispatch args=902 --worktree $T/wt-902" "$(stub)"
+assert_not_contains "headless restaff: the claim is released" "working" "$(sed -n '/^labels/p' "$ISSUES"/*/902.md)"
+assert_contains "headless restaff: the comment says the loop takes it" "headless loop, whose next session takes it" "$(issue_text 902)"
+assert_not_contains "headless restaff: the comment does not claim a deep-tier restart" "the previous session is stopped" "$(issue_text 902)"
+assert_eq "headless escalate: escalated" "escalated" "$(hres 903)"
+assert_contains "headless escalate: labelled" "too-complex" "$(sed -n '/^labels/p' "$ISSUES"/*/903.md)"
+assert_contains "headless escalate: the report says it was not restarted" "headless worker not restarted" "$(jq -r 'select(.issue == 903) | .detail' <<<"$OUT")"
+
+# ── A restart keeps the worker on its swarm's agent (#702) ──────────────────────────────
+: > "$STUB_LOG"
+mkdir -p "$REPO/.autocoder/swarm"
+for n in 911 912; do
+  printf -- '---\nnumber: %s\ntitle: issue %s\nlabels: [P2, working]\n---\nbody of %s\n' "$n" "$n" "$n" > "$ISSUES/working/$n.md"
+  git -C "$REPO" worktree add -q "$T/wt-$n" -b "feature/issue-$n" HEAD 2>/dev/null
+done
+jq -n --arg wt "$T/wt-911" '{agent: "codex", workers: [{number: 1, worktree: $wt, tmuxTarget: "pane-911"}]}' > "$REPO/.autocoder/swarm/codex-repo.json"
+jq -n --arg wt "$T/wt-911" '{agent: "gemini", workers: [{number: 1, worktree: $wt}]}' > "$REPO/.autocoder/swarm/b-other.json"
+jq -n --arg wt "$T/wt-912" '{agent: "not-an-agent", workers: [{number: 2, worktree: $wt}]}' > "$REPO/.autocoder/swarm/bad.json"
+OUT="$(run --rows - --json --session codex-repo <<<"$(rows "$(row 911 refresh CONTEXT_SATURATED 1797059000)")")"
+assert_eq "agent: the refresh completes" "restarted" "$(jq -r .result <<<"$OUT")"
+assert_contains "agent: --session's manifest names the agent" "args=--worktree $T/wt-911 --mux tmux --pane pane-911 --session codex-repo --agent codex --prompt /autocoder:fix 911" "$(stub)"
+: > "$STUB_LOG"
+OUT="$(run --rows - --json <<<"$(rows "$(row 911 refresh CONTEXT_SATURATED 1797059100 2026-12-14T13:00:00Z)")")"
+assert_contains "agent: without --session, the first manifest that lists the worktree" "--agent gemini" "$(stub)"
+OUT="$(run --rows - --json <<<"$(rows "$(row 912 refresh CONTEXT_SATURATED 1797059000)")")"
+assert_not_contains "agent: a manifest whose agent is unknown passes none" "--agent" "$(grep 'wt-912' "$STUB_LOG")"
+rm -rf "$REPO/.autocoder"
+
 # A comment that cannot be posted (the issue is missing from the tracker) fails the run; the pane prompt
 # already sent is not sent again when the rerun posts it.
 : > "$STUB_LOG"
