@@ -13,9 +13,9 @@
 # The error text is never the whole log: a session's own work quotes these very strings (a worker on this
 # repo reads this file), and quota-failover.sh acts on a headless quota_exhausted without looking at a pane.
 # From a stream-json log (one JSON object per line) only the error events count: a `result` with is_error set
-# or an error subtype, a top-level `error`, and an event of type `error`. Tool results and assistant text
-# never count. Lines that are not JSON count only among the last WORKER_ERROR_TAIL_LINES (default 10), where
-# a CLI prints the error it stopped on.
+# or an error subtype (its `result` and `errors`), a top-level `error`, and an event of type `error`. Tool
+# results and assistant text never count. Lines that are not JSON count only among the last
+# WORKER_ERROR_TAIL_LINES (default 10), where a CLI prints the error it stopped on.
 
 # shellcheck source=quota-failover-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/quota-failover-lib.sh"
@@ -34,6 +34,8 @@ def texts(ev):
     kind = ev.get("type")
     if kind == "result" and (ev.get("is_error") is True or str(ev.get("subtype") or "").startswith("error")):
         out.append(ev.get("result"))
+        errs = ev.get("errors")
+        out.extend(errs if isinstance(errs, list) else [errs])
     err = ev.get("error")
     if isinstance(err, dict):
         err = err.get("message") or json.dumps(err)
@@ -52,7 +54,7 @@ with open(sys.argv[1], errors="replace") as f:
         line = line.rstrip("\n")
         try:
             ev = json.loads(line)
-        except ValueError:
+        except Exception:   # not JSON, or nested past the parser (RecursionError)
             ev = None
         if isinstance(ev, dict):
             found.extend(texts(ev))

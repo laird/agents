@@ -219,6 +219,10 @@ check "classifier: a stream-json error result with the quota banner" quota_exhau
   "$(classify claude '{"type":"result","is_error":true,"result":"You'"'"'ve hit your weekly limit · resets 3pm"}' | cut -f1)"
 check "classifier: a successful result quoting a banner is other" other \
   "$(classify claude '{"type":"result","subtype":"success","is_error":false,"result":"You'"'"'ve hit your weekly limit"}' | cut -f1)"
+check "classifier: an errors array on a result" auth_error \
+  "$(classify claude '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["OAuth token has expired"]}' | cut -f1)"
+check "classifier: a deeply nested JSON line does not stop the rest being read" auth_error \
+  "$(classify claude "$(printf '%*s' 5000 '' | tr ' ' '[')\nInvalid API key" | cut -f1)"
 check "classifier: a top-level error object" auth_error \
   "$(classify claude '{"type":"system","error":{"type":"authentication_error","message":"OAuth token has expired"}}' | cut -f1)"
 check "classifier: no log" "other${TAB}" "$(bash -c 'source "$1/worker-error-class.sh" && worker_error_class claude /nonexistent' _ "$SCRIPTS")"
@@ -269,7 +273,7 @@ OUT=$(run "$SCRIPTS" fix-loop-gate.sh 2>/dev/null); RC=$?
 check "unwritable: an idle gate still exits 1" 1 "$RC"
 # The loop's stdout, less what differs between any two runs: clock times, its pid and the temp paths.
 mask() { sed -e 's/[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/T/g' -e 's/PID: *[0-9]*/PID/' -e "s#$TMP/[a-z0-9]*#DIR#g"; }
-BAD_OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null | mask); BAD_RC=$?
+BAD_OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null | mask; exit "${PIPESTATUS[0]}"); BAD_RC=$?
 check "unwritable: an idle loop still ends 0" 0 "$BAD_RC"
 has   "unwritable: ... and still idles" "IDLE_NO_WORK_AVAILABLE" "$BAD_OUT"
 SAVED_ENV=("${RUN_ENV[@]}"); RUN_ENV=()
@@ -280,7 +284,7 @@ check "unwritable: an idle loop's stdout is unchanged" "$GOOD_OUT" "$BAD_OUT"
 new_repo ro4
 add_issue 1
 RUN_ENV=(XDG_STATE_HOME="$TMP/notadir/state" STUB_EXIT=3 "STUB_LOG_TEXT=Invalid API key")
-BAD_OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null | mask); BAD_RC=$?
+BAD_OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null | mask; exit "${PIPESTATUS[0]}"); BAD_RC=$?
 RUN_ENV=(STUB_EXIT=3 "STUB_LOG_TEXT=Invalid API key")
 new_repo rw4
 add_issue 1
