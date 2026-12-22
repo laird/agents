@@ -21,8 +21,17 @@
 # or AUTOCODER_REQUIRE_PYTEST=1.
 #
 # Arguments, optional: test file names (test_x.sh, test_x.py, or tests/...) to run
-# instead of all of them. The merge gate's flaky re-run uses this
-# (AUTOCODER_GATE_RERUN_CMD, #191).
+# instead of all of them (a gate cache AUTOCODER_GATE_RERUN_CMD, #191, passes them so).
+#
+# The merge gate's retest list (#298, #530, #698). With no arguments, when
+# AUTOCODER_GATE_RETEST_FILES is set and AUTOCODER_GATE_RETEST_DIR names this checkout,
+# the runner runs only the listed files: merge-to-integration.sh sets both when it
+# re-runs the files that failed (on the same tree, or on the integration branch alone),
+# so one flaky file costs one file, not a second full suite. A list for another
+# directory, or one naming anything that is not a test file (a suite-wide check such
+# as state-isolation), runs the full suite. Both variables are unset before any test
+# starts (tests/lib/merge-job-env.sh), so a test that runs the gate command never
+# inherits the list.
 #
 # Exit status: 0 when every test passed, 1 otherwise.
 
@@ -35,6 +44,27 @@ cd "$ROOT" || exit 1
 # .autocoder.json and send a test's issue calls to the real tracker (#257).
 # Drop every variable git itself clears when it changes repository.
 unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE
+
+# The retest list (#698): read it before merge-job-env.sh unsets it. Honoured only in
+# the directory it names and only when every entry is a test file; otherwise full suite.
+if [ "$#" -eq 0 ] && [ -n "${AUTOCODER_GATE_RETEST_FILES:-}" ]; then
+    retest_root=$(cd "${AUTOCODER_GATE_RETEST_DIR:-/nonexistent}" 2>/dev/null && pwd -P)
+    if [ -n "$retest_root" ] && [ "$retest_root" = "$(pwd -P)" ]; then
+        retest_list=()
+        for a in $AUTOCODER_GATE_RETEST_FILES; do
+            case "$(basename "$a")" in
+                test_*.sh|test_*.py) retest_list+=("$a") ;;
+                *) retest_list=(); break ;;
+            esac
+        done
+        if [ "${#retest_list[@]}" -gt 0 ]; then
+            echo "run-shell-suite: AUTOCODER_GATE_RETEST_FILES: running only the ${#retest_list[@]} listed file(s): ${retest_list[*]}"
+            set -- "${retest_list[@]}"
+        else
+            echo "run-shell-suite: the retest list names a non-test entry; running the full suite"
+        fi
+    fi
+fi
 
 # The merge job's own context (#327): a retest file list, ledger repo and train ids,
 # a stage-timings file. Tests that run a merge or the gate cache must not inherit them.
