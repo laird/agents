@@ -424,8 +424,7 @@ def cmd_comment(args):
         bucket, p = resolve_path(issues_dir, args.number)
     except FileNotFoundError:
         sys.exit(1)
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-    blockquote = f"\n> **{ts}** {args.body}"
+    blockquote = _comment_line(args.body)
     with open(p, "r+") as f:
         lock_ex(f.fileno())
         try:
@@ -450,8 +449,7 @@ def cmd_close(args):
             # A closed issue is owned by nobody: drop every lock label.
             data["labels"] = [l for l in (data.get("labels") or []) if l not in LOCK_LABELS]
             if args.comment:
-                ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-                data["body"] = (data.get("body") or "") + f"\n> **{ts}** {args.comment}"
+                data["body"] = (data.get("body") or "") + _comment_line(args.comment)
             write_issue_file_fd(f, data)
         finally:
             unlock(f.fileno())
@@ -566,8 +564,11 @@ def cmd_release(args):
 
 
 def _comment_line(text: str) -> str:
+    """A comment as appended to the body: `> **date time** first line`, and every later line
+    quoted with `> ` too, so no line of the text can read as the next comment's header (#701)."""
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
-    return f"\n> **{ts}** {text}"
+    first, *rest = str(text).split("\n")
+    return f"\n> **{ts}** {first}" + "".join(f"\n> {line}" for line in rest)
 
 
 def _transition(number: int, add, remove, status: str, comment, target_bucket) -> None:

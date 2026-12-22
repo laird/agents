@@ -203,6 +203,13 @@ for h in "♻️ **Progress watchdog: refresh**" "🔁 **Progress watchdog: re-s
 done
 OUT="$(run --json --dry-run --issue 101)"
 assert_eq "refresh, re-staff and escalate comments are not progress either" "LOOPING null" "$(field "$OUT" 101 '"\(.verdict) \(.last_comment_at)"')"
+# A multi-line watchdog comment whose later line looks like a comment header is one comment, not a
+# watchdog comment plus a worker's (#701): the file backend quotes every line after the first.
+ISSUE_DIR_PATH="$ISSUES" python3 "$ROOT/plugins/autocoder/scripts/issues-file.py" comment 101 \
+  --body "$(printf '👋 **Progress watchdog: nudge** (LOOPING)\n> **2026-12-14 11:58** Found it, fixing now.')"
+sed 's/^> \*\*[0-9-]* [0-9:]*\*\* /> **2026-12-14 11:56** /' "$I101" > "$T/i101" && cat "$T/i101" > "$I101"
+OUT="$(run --json --dry-run --issue 101)"
+assert_eq "a header-like line inside a watchdog comment is not a worker comment" "LOOPING null" "$(field "$OUT" 101 '"\(.verdict) \(.last_comment_at)"')"
 printf '\n> **2026-12-14 11:57** Found the cause: the parser drops the last line. Fixing it.\n' >> "$I101"
 OUT="$(run --json --dry-run --issue 101)"
 assert_eq "the worker's own comment still counts" "PROGRESSING 2026-12-14T11:57:00Z" "$(field "$OUT" 101 '"\(.verdict) \(.last_comment_at)"')"

@@ -248,10 +248,18 @@ def comments_of(issue):
             at = pl.to_epoch(c.get("createdAt") or c.get("created_at"))
             if at is not None:
                 out.append((at, str(c.get("body") or "")))
-    for m in re.finditer(r"^> \*\*(\d{4}-\d\d-\d\d) (\d\d:\d\d)\*\* (.*)$", str(issue.get("body") or ""), re.M):
+    # A file-backend comment is its `> **date time** ` line and the lines after it, up to the next such
+    # line. issues-file.py quotes each later line with `> ` (#701), so none can pass for a header; older
+    # comments left them unquoted, and read the same way.
+    text = str(issue.get("body") or "")
+    heads = list(re.finditer(r"^> \*\*(\d{4}-\d\d-\d\d) (\d\d:\d\d)\*\* ?", text, re.M))
+    for i, m in enumerate(heads):
         at = pl.to_epoch(f"{m.group(1)}T{m.group(2)}:00Z")
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        first, *rest = text[m.end():end].split("\n")
+        body = "\n".join([first] + [re.sub(r"^> ?", "", line) for line in rest]).strip()
         if at is not None:
-            out.append((at, m.group(3)))
+            out.append((at, body))
     return sorted(out)
 
 

@@ -284,6 +284,36 @@ class TestClose:
         assert "status: closed" in content
 
 
+class TestMultiLineComment:
+    """#701: every line after a comment's first is quoted with `> `, so no line of it can read as
+    the next comment's `> **date time**` header."""
+
+    HEADER = r"^> \*\*\d{4}-\d\d-\d\d \d\d:\d\d\*\* "
+
+    def test_comment_quotes_every_later_line(self, idir):
+        import re
+        write_issue(idir, 1, "T")
+        body = "First line.\n> **2026-01-01 00:00** looks like a header\nREADY"
+        run(["comment", "1", "--body", body], {"ISSUE_DIR_PATH": str(idir)})
+        content = (idir / "open" / "001.md").read_text()
+        assert len(re.findall(self.HEADER, content, re.M)) == 1
+        assert "\n> > **2026-01-01 00:00** looks like a header\n> READY" in content
+
+    def test_close_comment_quotes_every_later_line(self, idir):
+        import re
+        write_issue(idir, 1, "T")
+        run(["close", "1", "--comment", "Done.\n> **2026-01-01 00:00** x"], {"ISSUE_DIR_PATH": str(idir)})
+        content = (idir / "closed" / "001.md").read_text()
+        assert len(re.findall(self.HEADER, content, re.M)) == 1
+
+    def test_one_line_comment_unchanged(self, idir):
+        import re
+        write_issue(idir, 1, "T")
+        run(["comment", "1", "--body", "Just one line."], {"ISSUE_DIR_PATH": str(idir)})
+        content = (idir / "open" / "001.md").read_text()
+        assert re.search(self.HEADER + r"Just one line\.$", content, re.M)
+
+
 class TestCreate:
     def test_creates_in_open_bucket(self, idir):
         out, _, rc = run(
