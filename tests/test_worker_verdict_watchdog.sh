@@ -189,16 +189,17 @@ PY
 field_of() { python3 -c 'import json,sys; print({r["issue"]: r for r in json.loads(sys.argv[1])}[sys.argv[2]][sys.argv[3]])' "$1" "$2" "$3"; }
 file_808() { printf -- '---\ntitle: issue 808\nlabels: [P2, working]\n---\nbody of 808\n\n%s\n' "$1" > "$ISSUES/working/808.md"; }
 NOW_TS="$(date -u '+%Y-%m-%d %H:%M')"
-file_808 "> **$NOW_TS** 
+SP=' '   # a header whose text is empty still ends in this space (issues-file.py writes `> **ts** ` + text)
+file_808 "> **$NOW_TS**$SP
 [swarm] READY \`feature/issue-808\` @ abc (prebank PASS)
 === prebank: PASS ==="
 assert_eq "a READY that starts on the line after the header is seen" "READY posted after the verdict" "$(field_of "$(run --json)" 808 detail)"
-file_808 "> **$NOW_TS** Still working on it.
-> **2000-01-01 00:00** [swarm] READY \`feature/issue-808\` from long ago"
-assert_eq "the next header ends a comment: an old READY after it is not this comment's" "comment after the verdict" "$(field_of "$(run --json)" 808 detail)"
+file_808 "> **2000-01-01 00:00** An old note from before the verdict.
+> **$NOW_TS** [swarm] READY \`feature/issue-808\` @ abc (prebank PASS)"
+assert_eq "each header starts a comment: a fresh READY after an old comment is its own comment" "READY posted after the verdict" "$(field_of "$(run --json)" 808 detail)"
 file_808 "> **$NOW_TS**"
 assert_eq "an empty comment, with nothing after the header's closing **, is a comment after the verdict" "comment after the verdict" "$(field_of "$(run --json)" 808 detail)"
-file_808 "> **2000-01-01 00:00** 
+file_808 "> **2000-01-01 00:00**$SP
 [swarm] READY \`feature/issue-808\` from long ago"
 assert_eq "a READY in a comment from before the verdict is not seen" "no" "$(field_of "$(run --json --dry-run)" 808 seen)"
 
