@@ -19,6 +19,11 @@
 # approach is hostage to. Pattern matching is kept only as a fast path that can
 # prove BUSY early; it is never allowed to prove IDLE on its own.
 #
+# A worker loop's heartbeat goes first (#687): a live `headless` heartbeat for the
+# pane decides without a capture (`idle` is IDLE; claiming, working, testing and the
+# error states are BUSY, the state named in the reason). An `interactive`, stale or
+# absent heartbeat changes nothing: the pane is scraped as below.
+#
 # The caller's own pane is always excluded. The manager runs inside the same
 # tmux server as its workers, so `--all` without this exclusion has the manager
 # classify itself, and a dispatch aimed at that pane types the prompt into the
@@ -62,6 +67,8 @@ done
 SCRIPT_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
 # shellcheck source=mux-send-lib.sh
 source "$SCRIPT_DIR/mux-send-lib.sh"
+# shellcheck source=worker-heartbeat-lib.sh
+source "$SCRIPT_DIR/worker-heartbeat-lib.sh"
 
 SETTLE_SECONDS="${AUTOCODER_IDLE_SETTLE_SECONDS:-4}"
 CAPTURE_LINES="${AUTOCODER_IDLE_CAPTURE_LINES:-40}"
@@ -218,9 +225,58 @@ herdr_agent_status() {
     '.result.agents[] | select(.pane_id==$p) | .agent_status // "unknown"' 2>/dev/null
 }
 
+# The heartbeat (#687, part of #651). A live `headless` heartbeat is written by the worker loop that owns the
+# pane, so it decides without a capture: `idle` is IDLE; `claiming`, `working` and `testing` are BUSY however
+# quiet the pane is; an error state (auth_error, quota_exhausted, compact_requested) is BUSY with the state in
+# the reason, since the loop handles it itself and a dispatch would only be typed over it. An `interactive`
+# heartbeat is not trusted (its session outlives a turn that died on an error), and a stale, absent or
+# unreadable one is no heartbeat: those panes are scraped as before.
+# Prints "<STATE>\t<reason>" when the heartbeat decides, nothing otherwise.
+heartbeat_verdict() {
+  local name hb=""
+  for name in $(pane_names "$1"); do
+    hb="$(heartbeat_for_pane "$MUX" "$name" 2>/dev/null)" && [ -n "$hb" ] && break
+    hb=""
+  done
+  [ -n "$hb" ] || return 0
+  printf '%s' "$hb" | python3 -I -c '
+import json, sys
+try:
+    h = json.load(sys.stdin)
+except ValueError:
+    sys.exit()
+if not isinstance(h, dict) or h.get("mode") != "headless":
+    sys.exit()
+state, issue = h.get("state"), h.get("issue")
+tag = "headless heartbeat: %s%s" % (state, " #%s" % issue if issue is not None else "")
+if state == "idle":
+    print("IDLE\t" + tag)
+elif state in ("claiming", "working", "testing"):
+    print("BUSY\t" + tag)
+elif state in ("auth_error", "quota_exhausted", "compact_requested"):
+    print("BUSY\t%s (its worker loop handles it; do not dispatch or type into it)" % tag)
+' 2>/dev/null || true
+}
+
+# The names a heartbeat may give this pane: a cmux workspace has a ref and a UUID, and CMUX_WORKSPACE_ID
+# (what the heartbeat records) may be either.
+pane_names() {
+  if [ "$MUX" = "cmux" ]; then
+    printf '%s' "$CMUX_TREE" | jq -r --arg p "$(lower "$1")" '.windows[].workspaces[]?
+      | select(any(.id, .ref; (. // "" | ascii_downcase) == $p)) | (.id, .ref) // empty' 2>/dev/null
+  fi
+  printf '%s\n' "$1"
+}
+
 # Prints IDLE or BUSY plus the reason, tab-separated.
 classify_pane() {
-  local pane="$1" first second
+  local pane="$1" first second verdict
+
+  verdict="$(heartbeat_verdict "$pane")"
+  if [ -n "$verdict" ]; then
+    printf '%s\n' "$verdict"
+    return
+  fi
 
   # herdr fast path: native state can prove BUSY early (never IDLE — a worker
   # parked at a permission prompt also reports "idle"/"blocked").

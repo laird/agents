@@ -37,6 +37,16 @@
 #     OPEN with the error means an answer that merely quotes the signatures
 #     (e.g. an agent discussing an outage) is not mistaken for one.
 #
+# HEADLESS WORKERS (#687, part of #651): a worker loop (worker-loop.sh) writes a
+#   `headless` heartbeat (worker-heartbeat-lib.sh), read with heartbeat_list on
+#   any multiplexer or none. A live headless heartbeat in `auth_error` counts
+#   towards the once-per-outage notification, but nothing is ever sent to its
+#   pane: the loop retries with its own backoff. Its pane is not scraped either.
+#   Interactive panes, including those whose `interactive` heartbeat says
+#   `working`, are scraped as above: a session outlives a turn that died on a
+#   credential error. With herdr unreachable, a tick still reports the headless
+#   workers; with no heartbeats as well, it fails as before.
+#
 # RECOVERY:
 #   1. Probe the credentials (AUTH_WATCHDOG_PROBE_CMD; default: mint an ADC
 #      token with gcloud when an ADC file exists, otherwise assume valid).
@@ -92,6 +102,8 @@ SELF_PATH="$SCRIPT_DIR/$(basename "$SOURCE_PATH")"
 source "$SCRIPT_DIR/mux-send-lib.sh"
 # shellcheck source=scheduler-ensure.sh
 source "$SCRIPT_DIR/scheduler-ensure.sh"
+# shellcheck source=worker-heartbeat-lib.sh
+source "$SCRIPT_DIR/worker-heartbeat-lib.sh"
 
 STATE_DIR="${AUTH_WATCHDOG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/auth-watchdog}"
 COOLDOWN="${AUTH_WATCHDOG_COOLDOWN:-600}"
@@ -191,6 +203,26 @@ for a in json.load(sys.stdin)["result"]["agents"]:
 ' <<<"$json"
 }
 
+# Live headless heartbeats (#687), from heartbeat_list on stdin. Prints "pane <mux> <pane>" for each one that
+# names its pane, and "auth <issue or -> <worktree>" for each one in auth_error.
+headless_heartbeats() {
+  python3 -I -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        h = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(h, dict) or h.get("mode") != "headless":
+        continue
+    if h.get("mux") and h.get("pane"):
+        print("pane", h["mux"], h["pane"])
+    if h.get("state") == "auth_error":
+        issue = h.get("issue")
+        print("auth", "-" if issue is None else issue, h.get("worktree") or "?")
+'
+}
+
 # ── State (cooldowns + outage flag) ──────────────────────────────────────────
 pane_key() { printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_'; }
 
@@ -211,11 +243,28 @@ notify() {
 # ── One tick ─────────────────────────────────────────────────────────────────
 tick() {
   local dry="$1" panes pane status text action stalled=() requested=()
+  local beats headless skip_panes=" " headless_auth=() kind a b
 
-  panes=$(list_agent_panes) || { log "❌ herdr unreachable (herdr agent list failed)"; return 1; }
+  beats=$(heartbeat_list 2>/dev/null) || beats=""
+  headless=$(printf '%s\n' "$beats" | headless_heartbeats)
+  while read -r kind a b; do
+    case "$kind" in
+      pane) [ "$a" != herdr ] || skip_panes="$skip_panes$b " ;;
+      auth) if [ "$a" = - ]; then headless_auth+=("$b"); else headless_auth+=("$b (#$a)"); fi ;;
+    esac
+  done <<<"$headless"
+
+  if ! panes=$(list_agent_panes); then
+    # Headless workers run on any multiplexer or none, so herdr being down does not hide them.
+    [ -n "$beats" ] || { log "❌ herdr unreachable (herdr agent list failed)"; return 1; }
+    log "herdr unreachable (herdr agent list failed); checking worker heartbeats only"
+    panes=""
+  fi
 
   while read -r pane status; do
     [ -n "$pane" ] || continue
+    # A headless worker's pane is never scraped or typed at: its loop recovers on its own.
+    case "$skip_panes" in *" $pane "*) continue ;; esac
     case "$status" in idle|done) ;; *) continue ;; esac
     text=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" \
       herdr pane read "$pane" --source recent-unwrapped --lines 80 2>/dev/null) || continue
@@ -241,28 +290,32 @@ tick() {
     fi
   done
 
-  if [ ${#stalled[@]} -eq 0 ]; then
+  local n_stalled=$(( ${#stalled[@]} + ${#headless_auth[@]} )) entry
+  if [ "$n_stalled" -eq 0 ]; then
     [ "$dry" = true ] || rm -f "$STATE_DIR/outage"
     log "OK no worker stalled on a credential error"
     return 0
   fi
+  for entry in ${headless_auth[@]+"${headless_auth[@]}"}; do
+    log "HEADLESS $entry in auth_error — its worker loop retries on its own; nothing is sent to it"
+  done
 
   if ! credentials_valid; then
-    log "STALLED ${#stalled[@]} worker(s) on a credential error; credentials still INVALID — waiting for a human reauth"
+    log "STALLED $n_stalled worker(s) on a credential error; credentials still INVALID — waiting for a human reauth"
     if [ "$dry" = true ]; then
       log "DRY-RUN would notify (once per outage)"
     elif [ ! -f "$STATE_DIR/outage" ]; then
       date +%s > "$STATE_DIR/outage"
       notify "Workers stalled: credentials expired" \
-        "${#stalled[@]} worker(s) hit an API credential error. Run: gcloud auth application-default login — the watchdog resumes them once it succeeds."
+        "$n_stalled worker(s) hit an API credential error. Run: gcloud auth application-default login — the watchdog resumes them once it succeeds."
       log "NOTIFIED human"
     fi
     return 0
   fi
 
   [ "$dry" = true ] || rm -f "$STATE_DIR/outage"
-  local entry msg
-  for entry in "${stalled[@]}"; do
+  local msg
+  for entry in ${stalled[@]+"${stalled[@]}"}; do
     pane="${entry%:*}"; action="${entry##*:}"
     if in_cooldown "$pane"; then
       log "SKIP $pane ($action) — nudged within the last ${COOLDOWN}s"

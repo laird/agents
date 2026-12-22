@@ -251,6 +251,60 @@ rm -f "$T/agents.json"
 if OUT=$(run 0 --once); then fail "unreachable herdr exits non-zero"; else pass "unreachable herdr exits non-zero"; fi
 assert_contains "unreachable herdr is named" "herdr unreachable" "$OUT"
 
+# ── Worker heartbeats (#687) ─────────────────────────────────────────────────
+# Written through the library, owned by a throwaway sleep. AUTOCODER_OWNER_PID makes a heartbeat headless; an
+# interactive one is the same file with its mode rewritten.
+LIB="$ROOT/plugins/autocoder/scripts/worker-heartbeat-lib.sh"
+sleep 300 & OWNER=$!
+trap 'kill "$OWNER" 2>/dev/null; rm -rf "$T"' EXIT
+beat() { # beat <dir> <mode> <herdr pane or -> <state> [key=value ...]
+  local dir="$1" mode="$2" pane="$3" f; shift 3
+  local at=(HERDR_PANE_ID=)
+  [ "$pane" = - ] || at=(HERDR_PANE_ID="$pane")
+  mkdir -p "$dir"
+  ( cd "$dir" && env -u TMUX_PANE -u CMUX_WORKSPACE_ID "${at[@]}" AUTOCODER_OWNER_PID="$OWNER" \
+      bash -c 'source "$1"; shift; heartbeat_write "$@"' _ "$LIB" "$@" )
+  [ "$mode" = interactive ] || return 0
+  f=$(cd "$dir" && bash -c 'source "$1"; heartbeat_path' _ "$LIB")
+  python3 -I -c 'import json, sys; h = json.load(open(sys.argv[1])); h["mode"] = "interactive"
+json.dump(h, open(sys.argv[1], "w"))' "$f"
+}
+
+unbeat() { # unbeat <dir>: drop its heartbeat file, then the directory
+  rm -f "$(cd "$1" && bash -c 'source "$1"; heartbeat_path' _ "$LIB")"; rm -rf "$1"
+}
+
+rm -rf "$T/state"
+beat "$T/wt-headless" headless - auth_error issue=42
+OUT=$(run 1 --once); RC=$?
+[ "$RC" -eq 0 ] && pass "herdr down: a tick with a headless heartbeat completes" || fail "herdr down: tick exit $RC — $OUT"
+assert_contains "herdr down: the headless auth_error is reported" "HEADLESS $T/wt-headless (#42) in auth_error" "$OUT"
+assert_contains "herdr down: it counts as a stalled worker" "STALLED 1 worker(s)" "$OUT"
+assert_contains "herdr down: the human is notified" "notification show" "$(cat "$T/argv")"
+
+rm -rf "$T/state"; unbeat "$T/wt-headless"
+agents_json wT:p1:done w13:p1:done > "$T/agents.json"
+beat "$T/wt-headless" headless wT:p1 auth_error issue=42
+OUT=$(run 1 --once)
+assert_contains "headless auth_error on a stalled pane counts once" "STALLED 1 worker(s)" "$OUT"
+assert_contains "headless auth_error raises the outage notification" "notification show" "$(cat "$T/argv")"
+OUT=$(run 1 --once)
+assert_not_contains "headless auth_error notifies once per outage" "notification show" "$(cat "$T/argv")"
+OUT=$(run 0 --once)
+[ -z "$(sends)" ] && pass "a headless worker's pane is never typed at" || fail "a headless worker's pane is never typed at — $(sends)"
+assert_contains "valid credentials: the headless worker is left to its loop" "its worker loop retries on its own" "$OUT"
+
+beat "$T/wt-headless" headless wT:p1 working issue=42
+OUT=$(run 0 --once)
+[ -z "$(sends)" ] && pass "a headless working pane is not scraped" || fail "a headless working pane is not scraped — $(sends)"
+assert_contains "a headless working pane is not a stall" "OK no worker stalled" "$OUT"
+
+rm -rf "$T/state"; unbeat "$T/wt-headless"
+beat "$T/wt-interactive" interactive wT:p1 working issue=43
+OUT=$(run 0 --once)
+assert_contains "an interactive pane saying working is still scraped and nudged" "pane send-text wT:p1 Your last turn failed" "$(sends)"
+rm -rf "$T/state"; unbeat "$T/wt-interactive"
+
 # ── --ensure installs one cron entry, idempotently ───────────────────────────
 mkdir -p "$T/home"
 # A cron daemon is "running", so --ensure picks crontab even when this host's

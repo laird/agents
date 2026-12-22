@@ -174,6 +174,57 @@ sleep 1
 OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --pane "$BLANK_PANE" --settle-seconds 1 2>&1); RC=$?
 assert_eq "blank but live pane is still IDLE" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
 
+# ── Test 2d (#687): a live headless heartbeat decides without a capture. Written through the library and owned
+#    by a throwaway sleep; AUTOCODER_OWNER_PID makes it headless, and an interactive one is the same file with
+#    its mode rewritten. The test's private XDG_STATE_HOME holds them.
+LIB="$ROOT/plugins/autocoder/scripts/worker-heartbeat-lib.sh"
+HB_DIR=$(mktemp -d)
+trap 'cleanup; kill $HB_OWNERS 2>/dev/null; rm -rf "$HB_DIR"' EXIT
+HB_OWNERS=""
+beat() { # beat <tmux pane> <mode> <state> [key=value ...]; starts a new owner, in $HB_OWNER
+  local pane="$1" mode="$2" f; shift 2
+  sleep 300 & HB_OWNER=$!; HB_OWNERS="$HB_OWNERS $HB_OWNER"
+  ( cd "$HB_DIR" && env -u HERDR_PANE_ID -u CMUX_WORKSPACE_ID TMUX_PANE="$pane" AUTOCODER_OWNER_PID="$HB_OWNER" \
+      bash -c 'source "$1"; shift; heartbeat_write "$@"' _ "$LIB" "$@" )
+  [ "$mode" = interactive ] || return 0
+  f=$(cd "$HB_DIR" && bash -c 'source "$1"; heartbeat_path' _ "$LIB")
+  python3 -I -c 'import json, sys; h = json.load(open(sys.argv[1])); h["mode"] = "interactive"
+json.dump(h, open(sys.argv[1], "w"))' "$f"
+}
+verdict() { env -u TMUX -u TMUX_PANE "$IDLE" --pane "$1" --settle-seconds 1 2>&1; }
+
+beat "$BLANK_PANE" headless working issue=7
+OUT=$(verdict "$BLANK_PANE"); RC=$?
+assert_eq "a silent pane with a live headless working heartbeat is BUSY" "1 BUSY" "$RC $(awk '{print $2}' <<< "$OUT")"
+assert_contains "the heartbeat is the reason" "headless heartbeat: working #7" "$OUT"
+kill "$HB_OWNER"; wait "$HB_OWNER" 2>/dev/null
+OUT=$(verdict "$BLANK_PANE"); RC=$?
+assert_eq "the same pane with a stale heartbeat falls back to scraping" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+assert_contains "and says why" "no output for" "$OUT"
+
+beat "$BLANK_PANE" headless testing issue=7
+OUT=$(verdict "$BLANK_PANE"); RC=$?
+assert_eq "a headless testing heartbeat is BUSY" "1 BUSY" "$RC $(awk '{print $2}' <<< "$OUT")"
+kill "$HB_OWNER"; wait "$HB_OWNER" 2>/dev/null
+
+beat "$BUSY_PANE" headless idle
+OUT=$(verdict "$BUSY_PANE"); RC=$?
+assert_eq "a live headless idle heartbeat is IDLE without a capture" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+kill "$HB_OWNER"; wait "$HB_OWNER" 2>/dev/null
+
+beat "$BLANK_PANE" headless auth_error issue=7
+OUT=$(verdict "$BLANK_PANE"); RC=$?
+assert_eq "a headless auth_error is not IDLE" "1 BUSY" "$RC $(awk '{print $2}' <<< "$OUT")"
+assert_contains "the error state is named in the reason" "headless heartbeat: auth_error #7" "$OUT"
+kill "$HB_OWNER"; wait "$HB_OWNER" 2>/dev/null
+
+beat "$BLANK_PANE" interactive working issue=7
+OUT=$(verdict "$BLANK_PANE"); RC=$?
+assert_eq "an interactive working heartbeat is not trusted: the pane is scraped" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+OUT=$(env -u TMUX -u TMUX_PANE "$IDLE" --all --json --settle-seconds 0.2 2>&1)
+assert_contains "--all scrapes it too" "\"pane\":\"$BLANK_PANE\",\"state\":\"IDLE\"" "$OUT"
+kill "$HB_OWNER"; wait "$HB_OWNER" 2>/dev/null
+
 # ── Test 2c (#691): with remain-on-exit, a pane whose process has ended stays on
 #    screen and can still be captured. It is a dead worker, not a free one.
 $TM new-session -d -s dead -x 100 -y 20 "printf 'IDLE_NO_WORK_AVAILABLE\n'; read -r _" >/dev/null 2>&1
