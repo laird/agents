@@ -24,6 +24,8 @@
 #   last_error_text   the matched error line, at most 300 characters, or null
 #   worktree          absolute path
 #   mux, pane         the pane named by HERDR_PANE_ID, TMUX_PANE or CMUX_WORKSPACE_ID (in that order), or null
+#   socket            for a tmux pane, its server's socket path (from $TMUX, before the first comma), else null.
+#                     Pane ids are per server: two servers on one host can both have a %3 (#704).
 #
 # TRUST: only a `headless` heartbeat is authoritative. An interactive session outlives its turn, so a turn that
 # died on an expired credential leaves `working` under a live pid. Readers keep scraping those panes.
@@ -37,7 +39,10 @@
 #                                          a failed write costs one warning per shell, never the caller's work.
 #                                          Two writers at once: the last one wins.
 #   heartbeat_read <worktree>              print it; 0 live, 1 absent or unparsable, 2 stale (prints nothing)
-#   heartbeat_for_pane <mux> <pane>        the same, by pane; the newest live one when several name it
+#   heartbeat_for_pane <mux> <pane>        the same, by pane; the newest live one when several name it. For
+#                                          tmux, a heartbeat that records a socket must name the caller's
+#                                          server: AUTOCODER_TMUX_SOCKET (a -L name, or a path), else $TMUX.
+#                                          With neither known, or a heartbeat without one, the pane id decides.
 #   heartbeat_list                         every live heartbeat on the host, one compact JSON object per line
 #
 # Stale: the pid is dead (or a zombie), or it started more than 2 s away from pid_start_time (a reused pid;
@@ -88,18 +93,18 @@ heartbeat_path() {
 }
 
 heartbeat_write() {
-  local state="${1:-}" base wt pid mode=interactive mux="" pane="" err
+  local state="${1:-}" base wt pid mode=interactive mux="" pane="" socket="" err
   [ $# -eq 0 ] || shift
   base=$(_heartbeat_base) || { _heartbeat_warn "neither XDG_STATE_HOME nor HOME is set"; return 0; }
   wt=$(_heartbeat_worktree "$PWD") || { _heartbeat_warn "cannot read the current directory"; return 0; }
   pid=$(claim_owner_pid "$$") || pid="$$"
   [ "$pid" != "${AUTOCODER_OWNER_PID:-}" ] || mode=headless
   if [ -n "${HERDR_PANE_ID:-}" ]; then mux=herdr; pane="$HERDR_PANE_ID"
-  elif [ -n "${TMUX_PANE:-}" ]; then mux=tmux; pane="$TMUX_PANE"
+  elif [ -n "${TMUX_PANE:-}" ]; then mux=tmux; pane="$TMUX_PANE"; socket="${TMUX:+${TMUX%%,*}}"
   elif [ -n "${CMUX_WORKSPACE_ID:-}" ]; then mux=cmux; pane="$CMUX_WORKSPACE_ID"
   fi
   err=$(_heartbeat_py write "$base" "$(_heartbeat_rel "$wt")" "$HEARTBEAT_STATES" "$state" \
-        "$pid" "$mode" "$wt" "$mux" "$pane" "$CLAIM_OWNER_AGENTS" "$@" 2>&1) \
+        "$pid" "$mode" "$wt" "$mux" "$pane" "$socket" "$CLAIM_OWNER_AGENTS" "$@" 2>&1) \
     || _heartbeat_warn "${err##*$'\n'}"
   return 0
 }
@@ -111,10 +116,21 @@ heartbeat_read() {
   _heartbeat_py read "$base" "$(_heartbeat_rel "$wt")"
 }
 
+# _heartbeat_tmux_socket — the socket path of the tmux server the caller means: AUTOCODER_TMUX_SOCKET (a
+# `tmux -L` name, as worker-idle.sh uses it, or a path), else $TMUX's, else nothing.
+_heartbeat_tmux_socket() {
+  case "${AUTOCODER_TMUX_SOCKET:-}" in
+    "") [ -z "${TMUX:-}" ] || printf '%s\n' "${TMUX%%,*}" ;;
+    */*) printf '%s\n' "$AUTOCODER_TMUX_SOCKET" ;;
+    *) printf '%s/tmux-%s/%s\n' "${TMUX_TMPDIR:-/tmp}" "$(id -u)" "$AUTOCODER_TMUX_SOCKET" ;;
+  esac
+}
+
 heartbeat_for_pane() {
-  local base
+  local base socket=""
   base=$(_heartbeat_base) || return 1
-  _heartbeat_py pane "$base" "${1:-}" "${2:-}"
+  [ "${1:-}" != tmux ] || socket=$(_heartbeat_tmux_socket)
+  _heartbeat_py pane "$base" "${1:-}" "${2:-}" "$socket"
 }
 
 heartbeat_list() {
@@ -190,6 +206,13 @@ def same_process(hb, pid, live):
     return a is None or b is None or abs(a - b) <= SLACK
 
 
+def same_socket(recorded, wanted):
+    """A tmux pane id names a pane on one server only. Unknown on either side: the pane id decides."""
+    if not recorded or not wanted or not isinstance(recorded, str):
+        return True
+    return os.path.realpath(recorded) == os.path.realpath(wanted)
+
+
 def show(hb):
     print(json.dumps(hb, separators=(",", ":"), sort_keys=True))
 
@@ -214,7 +237,7 @@ def private_dir(base, rel_dir):
     return path
 
 
-def write(base, rel, states, state, pid, mode, worktree, mux, pane, agents, *pairs):
+def write(base, rel, states, state, pid, mode, worktree, mux, pane, socket, agents, *pairs):
     os.umask(0o077)
     if state not in states.split():
         die("unknown state '%s'" % state)
@@ -246,7 +269,7 @@ def write(base, rel, states, state, pid, mode, worktree, mux, pane, agents, *pai
         old = None
     old = old or {}
     hb = {"schema": 1, "pid": pid, "mode": mode, "state": state, "updated_at": int(time.time()),
-          "worktree": worktree, "mux": mux or None, "pane": pane or None}
+          "worktree": worktree, "mux": mux or None, "pane": pane or None, "socket": socket or None}
     # Keep the first reading for the same process: re-reading etime would let it drift by a second per write.
     start = old.get("pid_start_time")
     hb["pid_start_time"] = live.get(pid) if start is None else start
@@ -298,7 +321,8 @@ def main(cmd, base, *args):
             hb = load(os.path.join(base, "autocoder", "workers", args[0]))
             found = [] if hb is None else [(hb, same_process(hb, hb["pid"], processes({hb["pid"]})))]
         else:
-            found = [(hb, alive) for hb, alive in every(base) if args[1] and [hb.get("mux"), hb.get("pane")] == list(args)]
+            found = [(hb, alive) for hb, alive in every(base) if args[1] and [hb.get("mux"), hb.get("pane")] == list(args[:2])
+                     and same_socket(hb.get("socket"), args[2])]
         if not found:
             sys.exit(1)
         alive = [hb for hb, ok in found if ok]

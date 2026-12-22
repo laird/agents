@@ -17,7 +17,7 @@ TMP=$(mktemp -d); TMP=$(cd "$TMP" && pwd -P)
 PIDS=""
 trap 'for p in $PIDS; do kill "$p" 2>/dev/null; done; rm -rf "$TMP"' EXIT
 export XDG_STATE_HOME="$TMP/state"
-unset TMUX TMUX_PANE HERDR_PANE_ID HERDR_ENV CMUX_WORKSPACE_ID AUTOCODER_OWNER_PID AUTOCODER_WORKER_ID CLAIM_OWNER_AGENTS
+unset TMUX TMUX_PANE TMUX_TMPDIR AUTOCODER_TMUX_SOCKET HERDR_PANE_ID HERDR_ENV CMUX_WORKSPACE_ID AUTOCODER_OWNER_PID AUTOCODER_WORKER_ID CLAIM_OWNER_AGENTS
 export GIT_AUTHOR_NAME=T GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=T GIT_COMMITTER_EMAIL=t@example.com
 
 git init -q "$TMP/proj"; git -C "$TMP/proj" commit -q --allow-empty -m init
@@ -51,7 +51,7 @@ owner; BEFORE_S=$(date +%s)
 TMUX_PANE=%7 hb set working agent=codex issue=42 turn_started_at=1700000000 last_exit_code=3 \
   last_error_class=other last_error_text="$(printf 'line\none\t%0400d' 1)"
 is "all fields are present" "$(hb get | jq -r 'keys|join(" ")')" \
-  "agent issue last_error_class last_error_text last_exit_code mode mux pane pid pid_start_time schema state turn_started_at updated_at worktree"
+  "agent issue last_error_class last_error_text last_exit_code mode mux pane pid pid_start_time schema socket state turn_started_at updated_at worktree"
 is "the values are recorded" "$(hb get | jq -c '[.schema,.pid,.agent,.mode,.state,.issue,.turn_started_at,.last_exit_code,.last_error_class,.worktree,.mux,.pane]')" \
   "[1,$OWNER,\"codex\",\"headless\",\"working\",42,1700000000,3,\"other\",\"$WT\",\"tmux\",\"%7\"]"
 is "error text is one line of at most 300 characters" "$(hb get | jq -c '[(.last_error_text|length),(.last_error_text|startswith("line one 0"))]')" "[300,true]"
@@ -126,6 +126,24 @@ is "an unknown pane is absent (1)" "$(rc_of pane tmux %7)" 1
 is "an empty pane id matches nothing" "$(rc_of pane tmux "")" 1
 is "list prints one line per live worker" "$(hb list | jq -r .worktree | sort)" "$(printf '%s\n' "$TMP/other" "$WT" | sort)"
 edit '.pid_start_time -= 60'; is "a pane whose only heartbeat is stale is 2" "$(rc_of pane herdr w1:p2)" 2
+
+# ── tmux panes name their server (#704) ──
+hb set working; is "a non-tmux heartbeat records no socket" "$(field socket)" null
+TMUX="$TMP/srvA,111,0" TMUX_PANE=%3 hb set working issue=21
+is "a tmux heartbeat records its server's socket" "$(field socket)" "$TMP/srvA"
+(cd "$TMP/other" && TMUX="$TMP/srvB,222,0" TMUX_PANE=%3 hb set working issue=22)
+is "the caller's server picks its own %3" "$(TMUX="$TMP/srvA,9,0" pane tmux %3 | jq .issue)" 21
+is "another server's caller gets its own %3" "$(TMUX="$TMP/srvB,9,0" pane tmux %3 | jq .issue)" 22
+is "a server with no %3 heartbeat finds none (1)" "$(TMUX="$TMP/srvC,9,0" rc_of pane tmux %3)" 1
+is "AUTOCODER_TMUX_SOCKET as a path wins over \$TMUX" "$(AUTOCODER_TMUX_SOCKET="$TMP/srvB" TMUX="$TMP/srvA,9,0" pane tmux %3 | jq .issue)" 22
+mkdir -p "$TMP/tt/tmux-$(id -u)"
+(cd "$TMP/other" && TMUX="$TMP/tt/tmux-$(id -u)/named,333,0" TMUX_PANE=%3 hb set working issue=23)
+is "AUTOCODER_TMUX_SOCKET as a -L name is found under TMUX_TMPDIR" "$(TMUX_TMPDIR="$TMP/tt" AUTOCODER_TMUX_SOCKET=named pane tmux %3 | jq .issue)" 23
+is "a -L name of another server does not match" "$(TMUX_TMPDIR="$TMP/tt" AUTOCODER_TMUX_SOCKET=elsewhere rc_of pane tmux %3)" 1
+is "with no server known the pane id alone decides (the newest %3)" "$(pane tmux %3 | jq .issue)" 23
+TMUX_PANE=%9 hb set working issue=24
+is "a tmux heartbeat without a socket still matches by pane id" "$(TMUX="$TMP/srvA,9,0" pane tmux %9 | jq .issue)" 24
+is "a herdr lookup ignores the tmux server" "$(HERDR_PANE_ID=w9:p1 hb set idle; TMUX="$TMP/srvA,9,0" pane herdr w9:p1 | jq -r .state)" idle
 
 # ── testing -- ──
 hb set working issue=12
