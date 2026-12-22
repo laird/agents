@@ -59,6 +59,14 @@ fi
 exec "$REAL_GIT" "\$@"
 EOF
 chmod +x "$BIN/claude" "$BIN/sleep" "$BIN/git"
+# A second copy where the stub stands in for the claude adapter, so the shared classifier reads the log with
+# claude's quota patterns, and whose gate hands the loop a regression plan.
+cp -R "$TMP/scripts" "$TMP/scripts-claude"
+cp "$TMP/scripts/worker-loop-adapters/stub.sh" "$TMP/scripts-claude/worker-loop-adapters/claude.sh"
+cat > "$TMP/scripts-regression.gate" <<'EOF'
+#!/bin/bash
+printf '{"phase":"regression"}\n' | AUTOCODER_WORK_JSON="$AUTOCODER_WORK_JSON" bash "$(dirname "$0")/work-plan.sh" write
+EOF
 
 # new_repo <name>: a private repo with the file backend; sets R, STUB_DIR and HB_FILE.
 new_repo() {
@@ -148,14 +156,25 @@ check "auth: last_exit_code" 3 "$(field last_exit_code)"
 has   "auth: the matched line is kept" "Invalid API key" "$(field last_error_text)"
 has   "auth: still backs off" "backing off 60s" "$OUT"
 
-# The stub adapter's agent is not a known CLI, so quota is read with claude's patterns through the hook
-# below; the shared classifier is exercised with claude's banner in case 4.
+# The adapter's own verdict (adapter_classify_error) wins.
 fail_pass quota "Working\nYou've hit your weekly limit · resets Nov 27, 12am (America/New_York)" \
   'quota_exhausted\tYou'"'"'ve hit your weekly limit · resets Nov 27, 12am (America/New_York)'
 check "quota (adapter hook): state quota_exhausted" quota_exhausted "$(field state)"
 check "quota (adapter hook): last_error_class" quota_exhausted "$(field last_error_class)"
 has   "quota (adapter hook): the reset time is kept" "resets Nov 27, 12am" "$(field last_error_text)"
 has   "quota (adapter hook): still backs off" "backing off 60s" "$OUT"
+
+# The shared classifier, end to end: --agent claude (the stub, standing in for it) and claude's real banner.
+new_repo quotashared
+add_issue 1
+RUN_ENV=(STUB_EXIT=1 "STUB_LOG_TEXT=Working\nYou've hit your weekly limit · resets Nov 27, 12am (America/New_York)")
+OUT=$(run "$TMP/scripts-claude" worker-loop.sh --agent claude --sleep 1 --max-iterations 1 2>&1); RC=$?
+RUN_ENV=()
+check "quota (shared classifier): state quota_exhausted" quota_exhausted "$(field state)"
+check "quota (shared classifier): last_error_class" quota_exhausted "$(field last_error_class)"
+has   "quota (shared classifier): the banner is kept" "You've hit your weekly limit" "$(field last_error_text)"
+check "quota (shared classifier): last_exit_code" 1 "$(field last_exit_code)"
+has   "quota (shared classifier): still backs off" "backing off 60s" "$OUT"
 
 fail_pass other "Working\nsomething else went wrong"
 check "other: state idle" idle "$(field state)"
@@ -166,6 +185,15 @@ has   "other: still backs off" "backing off 60s" "$OUT"
 
 fail_pass hookjunk "Invalid API key" "not-a-class"
 check "an adapter hook printing no known class falls back to the shared classifier" auth_error "$(field last_error_class)"
+
+# A regression pass records `testing`.
+new_repo regression
+cp "$TMP/scripts-regression.gate" "$TMP/scripts-claude/fix-loop-gate.sh"
+OUT=$(run "$TMP/scripts-claude" worker-loop.sh --agent claude --sleep 1 --max-iterations 1 2>&1); RC=$?
+check "regression: one regression pass" "regression " "$(cat "$STUB_DIR/runs.log")"
+check "regression: the session sees state testing" testing "$(field state "$STUB_DIR/during.log")"
+check "regression: no issue" null "$(field issue "$STUB_DIR/during.log")"
+check "regression: idle after it" idle "$(field state)"
 
 # ── 3. The shared classifier ─────────────────────────────────────────────
 classify() {   # classify <agent> <log text>
@@ -179,7 +207,20 @@ check "classifier: codex quota banner" "quota_exhausted${TAB}You've hit your usa
 check "classifier: auth beats quota" auth_error "$(classify claude "You've hit your weekly limit\nOAuth token has expired" | cut -f1)"
 check "classifier: a GitHub rate limit is not a quota hit" other "$(classify codex "gh: API rate limit exceeded for user" | cut -f1)"
 check "classifier: auth text far above the tail is not read" other \
-  "$(classify claude "Invalid API key$(printf '\\nline %s' $(seq 1 80))" | cut -f1)"
+  "$(classify claude "Invalid API key$(printf '\\nline %s' $(seq 1 20))" | cut -f1)"
+# A stream-json log: only its error events count, never a tool result or assistant text quoting the patterns.
+check "classifier: a tool result quoting the auth patterns, then max-turns, is other" other \
+  "$(classify claude '{"type":"user","message":{"content":[{"type":"tool_result","content":"Please run /login|Invalid API key"}]}}\n{"type":"result","subtype":"error_max_turns","is_error":true,"result":""}' | cut -f1)"
+check "classifier: assistant text quoting a quota banner is other" other \
+  "$(classify claude '{"type":"assistant","message":{"content":[{"type":"text","text":"You'"'"'ve hit your weekly limit"}]}}\n{"type":"result","subtype":"error_during_execution","is_error":true}' | cut -f1)"
+check "classifier: a stream-json error result with the auth error" "auth_error${TAB}Invalid API key · Please run /login" \
+  "$(classify claude '{"type":"assistant","message":{}}\n{"type":"result","is_error":true,"result":"Invalid API key · Please run /login"}')"
+check "classifier: a stream-json error result with the quota banner" quota_exhausted \
+  "$(classify claude '{"type":"result","is_error":true,"result":"You'"'"'ve hit your weekly limit · resets 3pm"}' | cut -f1)"
+check "classifier: a successful result quoting a banner is other" other \
+  "$(classify claude '{"type":"result","subtype":"success","is_error":false,"result":"You'"'"'ve hit your weekly limit"}' | cut -f1)"
+check "classifier: a top-level error object" auth_error \
+  "$(classify claude '{"type":"system","error":{"type":"authentication_error","message":"OAuth token has expired"}}' | cut -f1)"
 check "classifier: no log" "other${TAB}" "$(bash -c 'source "$1/worker-error-class.sh" && worker_error_class claude /nonexistent' _ "$SCRIPTS")"
 WATCHDOG_RE=$(sed -n 's/^ERROR_RE="\${AUTH_WATCHDOG_ERROR_RE:-\(.*\)}"$/\1/p' "$SCRIPTS/worker-auth-watchdog.sh")
 CLASS_RE=$(bash -c 'source "$1/worker-error-class.sh" && printf %s "$WORKER_AUTH_ERROR_RE"' _ "$SCRIPTS")
@@ -226,17 +267,28 @@ check "unwritable: the gate still claimed" yes "$([ -f "$R/.issues/working/001.m
 new_repo ro3
 OUT=$(run "$SCRIPTS" fix-loop-gate.sh 2>/dev/null); RC=$?
 check "unwritable: an idle gate still exits 1" 1 "$RC"
-OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null); RC=$?
-check "unwritable: an idle loop still ends 0" 0 "$RC"
-has   "unwritable: ... and still idles" "IDLE_NO_WORK_AVAILABLE" "$OUT"
+# The loop's stdout, less what differs between any two runs: clock times, its pid and the temp paths.
+mask() { sed -e 's/[0-9][0-9]:[0-9][0-9]:[0-9][0-9]/T/g' -e 's/PID: *[0-9]*/PID/' -e "s#$TMP/[a-z0-9]*#DIR#g"; }
+BAD_OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null | mask); BAD_RC=$?
+check "unwritable: an idle loop still ends 0" 0 "$BAD_RC"
+has   "unwritable: ... and still idles" "IDLE_NO_WORK_AVAILABLE" "$BAD_OUT"
+SAVED_ENV=("${RUN_ENV[@]}"); RUN_ENV=()
+new_repo rw3
+GOOD_OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null | mask)
+RUN_ENV=("${SAVED_ENV[@]}")
+check "unwritable: an idle loop's stdout is unchanged" "$GOOD_OUT" "$BAD_OUT"
 new_repo ro4
 add_issue 1
 RUN_ENV=(XDG_STATE_HOME="$TMP/notadir/state" STUB_EXIT=3 "STUB_LOG_TEXT=Invalid API key")
-OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null); RC=$?
+BAD_OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null | mask); BAD_RC=$?
+RUN_ENV=(STUB_EXIT=3 "STUB_LOG_TEXT=Invalid API key")
+new_repo rw4
+add_issue 1
+GOOD_OUT=$(run "$TMP/scripts" worker-loop.sh --agent stub --sleep 1 --max-iterations 1 2>/dev/null | mask)
 RUN_ENV=()
-check "unwritable: a failing loop still ends 0" 0 "$RC"
-has   "unwritable: ... ran the pass" "session ended (exit 3)" "$OUT"
-has   "unwritable: ... and still backs off" "backing off 60s" "$OUT"
+check "unwritable: a failing loop still ends 0" 0 "$BAD_RC"
+has   "unwritable: ... and still backs off" "backing off 60s" "$BAD_OUT"
+check "unwritable: a failing loop's stdout is unchanged" "$GOOD_OUT" "$BAD_OUT"
 
 echo ""
 echo "Tests: $FAIL failed, $PASS passed, $((PASS + FAIL)) total"

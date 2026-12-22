@@ -5,13 +5,17 @@
 # non-zero, unless the agent's adapter defines adapter_classify_error (see worker-loop.sh's adapter contract).
 #
 #   worker_error_class <agent> <log>
-#       Prints "<class><TAB><matched line>". The class is auth_error when the log's tail matches
+#       Prints "<class><TAB><matched line>". The class is auth_error when the log's error text matches
 #       WORKER_AUTH_ERROR_RE, quota_exhausted when it shows that agent's usage-limit banner (quota_py, the
 #       patterns quota-failover.sh reads panes with), and other otherwise, with an empty line. A missing or
 #       empty log is other. Always returns 0.
 #
-# Only the last WORKER_ERROR_TAIL_LINES lines (default 60) are read: a session that failed on its credentials
-# or its allowance says so at the end, and the work before it may quote these very strings.
+# The error text is never the whole log: a session's own work quotes these very strings (a worker on this
+# repo reads this file), and quota-failover.sh acts on a headless quota_exhausted without looking at a pane.
+# From a stream-json log (one JSON object per line) only the error events count: a `result` with is_error set
+# or an error subtype, a top-level `error`, and an event of type `error`. Tool results and assistant text
+# never count. Lines that are not JSON count only among the last WORKER_ERROR_TAIL_LINES (default 10), where
+# a CLI prints the error it stopped on.
 
 # shellcheck source=quota-failover-lib.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/quota-failover-lib.sh"
@@ -20,11 +24,49 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/quota-failover-lib.sh"
 # two lists equal.
 WORKER_AUTH_ERROR_RE='Could not load Google Cloud credentials|invalid_rapt|reauth related error|OAuth token has expired|Please run /login|authentication_error|Invalid API key'
 
+# _worker_error_text <log>: the lines of the log that can carry the error the session stopped on.
+_worker_error_text() {
+  python3 -I -c '
+import json, sys
+
+def texts(ev):
+    out = []
+    kind = ev.get("type")
+    if kind == "result" and (ev.get("is_error") is True or str(ev.get("subtype") or "").startswith("error")):
+        out.append(ev.get("result"))
+    err = ev.get("error")
+    if isinstance(err, dict):
+        err = err.get("message") or json.dumps(err)
+    out.append(err)
+    if kind == "error":
+        out.append(ev.get("message"))
+    return [t for t in out if isinstance(t, str) and t.strip()]
+
+try:
+    tail = max(0, int(sys.argv[2]))
+except ValueError:
+    tail = 10
+found, plain = [], []
+with open(sys.argv[1], errors="replace") as f:
+    for line in f:
+        line = line.rstrip("\n")
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            ev = None
+        if isinstance(ev, dict):
+            found.extend(texts(ev))
+        elif line.strip():
+            plain.append(line)
+for t in found + (plain[-tail:] if tail else []):
+    print(t)
+' "$1" "${WORKER_ERROR_TAIL_LINES:-10}" 2>/dev/null
+}
+
 worker_error_class() {
-  local agent="${1:-}" log="${2:-}" text="" line="" lines="${WORKER_ERROR_TAIL_LINES:-60}"
-  case "$lines" in ''|*[!0-9]*) lines=60 ;; esac
+  local agent="${1:-}" log="${2:-}" text="" line=""
   if [ -n "$log" ] && [ -s "$log" ]; then
-    text=$(tail -n "$lines" "$log" 2>/dev/null) || text=""
+    text=$(_worker_error_text "$log") || text=""
   fi
   if [ -n "$text" ]; then
     line=$(printf '%s\n' "$text" | grep -E -- "$WORKER_AUTH_ERROR_RE" | tail -n 1) || line=""
