@@ -25,6 +25,8 @@
 #      row and the packet. A `headless` one is trusted: a worker without a transcript (codex, gemini, ...)
 #      is judged on it and on its artifacts, and a Claude transcript left by an earlier session is not read
 #      as another agent's (its tokens still count as the issue's spend). An `interactive` one is only shown.
+#      A heartbeat naming another issue is dropped from the row, but its mode stays in `worker_mode`
+#      (#697): the loop or session it describes is still the one in the worktree.
 #   4. Pre-check logs (`workers.verdictLogs`, as the verdict watchdog reads them): runs that FAILed on
 #      the same stage, one run per log (its last verdict line), in logs naming the issue written inside the window.
 #   5. Spend, in tokens: the transcript's tokens since the claim (capped at a week), against the median
@@ -186,11 +188,16 @@ try:
     heartbeat = json.loads(os.environ.get("HEARTBEAT") or "null")
 except ValueError:
     heartbeat = None
+if not isinstance(heartbeat, dict):
+    heartbeat = None
+# What runs in the worktree (a headless loop or an interactive session) holds whichever issue it is on.
+mode = heartbeat.get("mode") if heartbeat else None
 if heartbeat and heartbeat.get("issue") not in (None, int(n)):
     heartbeat = None   # the worker is on another issue: it says nothing about this one
 print(json.dumps({"issue": int(n), "priority": prio or None, "worktree": wt or None, "pane": pane or None,
                   "worker_state": state_line or None, "head_ts": int(head_ts) if head_ts.isdigit() else None,
-                  "dirty": int(dirty) if dirty.isdigit() else None, "heartbeat": heartbeat, "tracker": issue}))
+                  "dirty": int(dirty) if dirty.isdigit() else None, "heartbeat": heartbeat,
+                  "worker_mode": mode if mode in ("headless", "interactive") else None, "tracker": issue}))
 ' "$n" "$prio" "$wt" "$pane" "$state_line" "$head_ts" "$dirty"
   done < <(printf '%s' "$listing" | jq -r '.[] | [(.number|tostring), ([.labels[]?.name? // empty | select(test("^P[0-3]$"))] | first // "")] | @tsv')
 }
@@ -481,7 +488,7 @@ for r, lr in zip(records, ladder_rows):
     rows.append({
         "issue": n, "priority": r["priority"], "verdict": lr["verdict"], "evidence": evidence,
         "action": lr["action"], "rung": lr["rung"], "acted_at": st.get("acted_at"), "tick": now,
-        "worktree": x["g"].get("worktree"), "pane": x["g"].get("pane"),
+        "worktree": x["g"].get("worktree"), "pane": x["g"].get("pane"), "worker_mode": x["g"].get("worker_mode"),
         "claimed_at": iso(r["claimed_at"]), "last_comment_at": iso(r["last_comment_at"]),
         "last_commit_at": iso(r["last_commit_at"]), "ready": r["ready"], "dirty": r["dirty"],
         "transcript": t["transcript"] if t else None, "transcript_note": x["how"],

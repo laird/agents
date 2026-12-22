@@ -150,7 +150,8 @@ assert_contains "the packet carries the spend" "Cost since claim:" "$PK"
 sleep 300 & OWNER=$!
 HB="$ROOT/plugins/autocoder/scripts/worker-heartbeat.sh"
 hb() { local n="$1"; shift; (cd "$T/wt-$n" && AUTOCODER_OWNER_PID="$OWNER" bash "$HB" set "$@"); }
-assert_eq "no heartbeat: the row says null" "null" "$(field "$(run --json --dry-run --issue 303)" 303 .heartbeat)"
+OUT="$(run --json --dry-run --issue 303)"
+assert_eq "no heartbeat: the row says null" "null null" "$(field "$OUT" 303 '"\(.heartbeat) \(.worker_mode)"')"
 TURN="$(epoch 2026-12-14T11:48:00Z)"
 hb 303 working agent=codex issue=303 turn_started_at="$TURN" last_exit_code=1 last_error_class=other
 OUT="$(run --json --dry-run --issue 303)"
@@ -164,12 +165,14 @@ assert_contains "the packet carries the heartbeat" "Heartbeat: codex heartbeat (
 hb 303 working turn_started_at="${TURN}000"
 assert_eq "a turn start in milliseconds does not end the tick" "working null" "$(field "$(run --json --dry-run)" 303 '"\(.heartbeat.state) \(.heartbeat.turn_started_at)"')"
 hb 303 working issue=999
-assert_eq "a heartbeat for another issue is not this row's" "UNKNOWN null" "$(field "$(run --json --dry-run)" 303 '"\(.verdict) \(.heartbeat)"')"
+OUT="$(run --json --dry-run)"
+assert_eq "a heartbeat for another issue is not this row's" "UNKNOWN null" "$(field "$OUT" 303 '"\(.verdict) \(.heartbeat)"')"
+assert_eq "its mode stays in the row (#697)" "headless" "$(field "$OUT" 303 .worker_mode)"
 # An interactive session outlives its turn: shown, not trusted.
 hb_file="$(ls "$T"/xdg/autocoder/workers/*/wt-303-*.json)"
 jq -c --argjson p "$OWNER" '.mode = "interactive" | .pid = $p | .pid_start_time = null | .issue = 303' "$hb_file" > "$T/hb" && cat "$T/hb" > "$hb_file"
 OUT="$(run --json --dry-run --issue 303)"
-assert_eq "an interactive heartbeat is shown but does not judge" "UNKNOWN working" "$(field "$OUT" 303 '"\(.verdict) \(.heartbeat.state)"')"
+assert_eq "an interactive heartbeat is shown but does not judge" "UNKNOWN working interactive" "$(field "$OUT" 303 '"\(.verdict) \(.heartbeat.state) \(.worker_mode)"')"
 # 101's looping Claude transcript predates the codex loop that now owns the worktree.
 hb 101 working agent=codex issue=101
 OUT="$(run --json --dry-run --issue 101)"
