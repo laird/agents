@@ -273,10 +273,11 @@ stop_session() { # stop_session <worktree> <issue>: end the agent session a head
   # loop sees a failed pass and starts its next session from its gate, which resumes the claim (refresh),
   # takes the dispatch (re-staff) or cannot take the blocked issue (escalate).
   if [ -n "${AUTOCODER_PROGRESS_STOP:-}" ]; then $AUTOCODER_PROGRESS_STOP "$1" "$2"; return; fi
-  local hb loop pids p stopped=""
+  local hb loop pids p stopped="" alive=""
   hb="$(heartbeat_read "$1")" || { echo "no live heartbeat for $1: no session to stop"; return 0; }
   [ "$(jq -r .mode <<<"$hb")" = headless ] || { echo "the heartbeat for $1 is not headless; not stopping it"; return 1; }
-  [ "$(jq -r '.issue // empty' <<<"$hb")" = "$2" ] || { echo "the loop in $1 is not on #$2: no session to stop"; return 0; }
+  # An issue left unnamed counts as this one, as the watchdog reads it (worker-progress-watchdog.sh).
+  case "$(jq -r '.issue // empty' <<<"$hb")" in ""|"$2") ;; *) echo "the loop in $1 is on another issue, not #$2: no session to stop"; return 0 ;; esac
   loop="$(jq -r .pid <<<"$hb")"
   # The loop's descendants that are agent CLIs (claim-owner.sh's _co_is_agent); never the loop itself.
   pids="$(ps -e -o pid=,ppid= 2>/dev/null | awk -v root="$loop" '
@@ -287,6 +288,16 @@ stop_session() { # stop_session <worktree> <issue>: end the agent session a head
     _co_is_agent "$p" || continue
     kill -TERM "$p" 2>/dev/null && stopped="$stopped $p"
   done
+  # An agent that ignores SIGTERM for 5 s gets SIGKILL; one still alive after that is a failed step.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    alive=""; for p in $stopped; do kill -0 "$p" 2>/dev/null && alive="$alive $p"; done
+    [ -n "$alive" ] || break; sleep 0.5
+  done
+  if [ -n "${alive:-}" ]; then
+    for p in $alive; do kill -KILL "$p" 2>/dev/null || true; done
+    sleep 0.5
+    for p in $alive; do kill -0 "$p" 2>/dev/null && { echo "agent process $p of the headless loop $loop would not stop"; return 1; }; done
+  fi
   echo "stopped the session of the headless loop $loop:${stopped:- none was running}"
 }
 

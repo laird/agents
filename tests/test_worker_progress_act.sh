@@ -21,7 +21,8 @@ assert_contains() { if printf '%s' "$3" | grep -qF -- "$2"; then pass "$1"; else
 assert_not_contains() { if printf '%s' "$3" | grep -qF -- "$2"; then fail "$1 — '$2' unexpectedly in: $3"; else pass "$1"; fi; }
 
 T=$(mktemp -d)
-trap 'rm -rf "$T"' EXIT
+LOOP_PID=""; AGENT_PID=""
+trap 'kill $LOOP_PID $AGENT_PID 2>/dev/null; rm -rf "$T"' EXIT
 export AUTOCODER_ISSUE_EVENTS="$T/issue-events.jsonl"
 export PROGRESS_WATCHDOG_STATE_DIR="$T/state"
 unset AUTOCODER_MANAGER_MODEL MANAGER_MODEL AUTOCODER_WORKER_MODEL WORKER_MODEL
@@ -311,7 +312,27 @@ for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$AGENT_PID" 2>/dev/null || break; sle
 assert_eq "real stop: the agent process is gone" "gone" "$(kill -0 "$AGENT_PID" 2>/dev/null && echo alive || echo gone)"
 assert_eq "real stop: the loop keeps running" "alive" "$(kill -0 "$LOOP_PID" 2>/dev/null && echo alive || echo gone)"
 assert_eq "real stop: no pane restarted" "" "$(grep '^restart' "$STUB_LOG")"
+# A heartbeat that names no issue counts as this issue (as the watchdog reads it); one on another issue does not.
+start_fake_loop() {
+  rm -f "$T/agent.pid"
+  PATH="$T/fakebin:$PATH" bash -c 'claude & echo $! > "$1"; while :; do sleep 1; done' _ "$T/agent.pid" >/dev/null 2>&1 &
+  LOOP_PID=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/agent.pid" ] && break; sleep 0.2; done
+  AGENT_PID="$(cat "$T/agent.pid")"
+}
 kill "$LOOP_PID" "$AGENT_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null
+for case in "null:issue=:gone" "other:issue=999:alive"; do
+  IFS=: read -r label kv want <<<"$case"
+  start_fake_loop
+  (cd "$T/wt-921" && source "$ROOT/plugins/autocoder/scripts/worker-heartbeat-lib.sh" \
+    && AUTOCODER_OWNER_PID="$LOOP_PID" heartbeat_write working "$kv")
+  printf -- '---\nnumber: 921\ntitle: issue 921\nlabels: [P2, working]\n---\nbody of 921\n' > "$ISSUES/working/921.md"; rm -f "$ISSUES/blocked/921.md"
+  OUT="$(AUTOCODER_PROGRESS_STOP= run --rows - --json <<<"$(rows "$(row 921 refresh CONTEXT_SATURATED "17970600${#label}0" "2026-12-14T14:0${#label}:00Z" | with_mode headless)")")"
+  for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$AGENT_PID" 2>/dev/null || break; sleep 0.2; done
+  assert_eq "real stop, heartbeat issue $label: the agent is $want" "$want" "$(kill -0 "$AGENT_PID" 2>/dev/null && echo alive || echo gone)"
+  kill "$LOOP_PID" "$AGENT_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null
+done
+LOOP_PID=""; AGENT_PID=""
 
 # A comment that cannot be posted (the issue is missing from the tracker) fails the run; the pane prompt
 # already sent is not sent again when the rerun posts it.
