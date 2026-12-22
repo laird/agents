@@ -20,6 +20,7 @@ fail() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 assert_contains() { if printf '%s' "$3" | grep -qF -- "$2"; then pass "$1"; else fail "$1 — '$2' not in: $3"; fi; }
 assert_not_contains() { if printf '%s' "$3" | grep -qF -- "$2"; then fail "$1 — unexpected '$2' in: $3"; else pass "$1"; fi; }
 assert_match() { if printf '%s' "$3" | grep -qE -- "$2"; then pass "$1"; else fail "$1 — /$2/ not in: $3"; fi; }
+assert_eq() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1 — expected '$2', got '$3'"; fi; }
 
 T=$(mktemp -d)
 HOLDER_PID=""
@@ -182,6 +183,24 @@ assert by["202"]["verdict"] == "DEAD" and by["303"]["action"] == "BUSY" and by["
 assert by["606"]["verdict"] == "RUNNING" and by["707"]["action"] == "WAIT" and by["808"]["action"] == "SEEN" and by["909"]["seen"] == "yes"
 assert set(by) == {"101", "202", "303", "404", "505", "606", "707", "808", "909"}, sorted(by)
 PY
+
+# ── A file-backend comment is read whole, not just its header line (#703) ─────────────────
+# A comment is its `> **date time**` line and the lines after it, up to the next header (#701).
+field_of() { python3 -c 'import json,sys; print({r["issue"]: r for r in json.loads(sys.argv[1])}[sys.argv[2]][sys.argv[3]])' "$1" "$2" "$3"; }
+file_808() { printf -- '---\ntitle: issue 808\nlabels: [P2, working]\n---\nbody of 808\n\n%s\n' "$1" > "$ISSUES/working/808.md"; }
+NOW_TS="$(date -u '+%Y-%m-%d %H:%M')"
+file_808 "> **$NOW_TS** 
+[swarm] READY \`feature/issue-808\` @ abc (prebank PASS)
+=== prebank: PASS ==="
+assert_eq "a READY that starts on the line after the header is seen" "READY posted after the verdict" "$(field_of "$(run --json)" 808 detail)"
+file_808 "> **$NOW_TS** Still working on it.
+> **2000-01-01 00:00** [swarm] READY \`feature/issue-808\` from long ago"
+assert_eq "the next header ends a comment: an old READY after it is not this comment's" "comment after the verdict" "$(field_of "$(run --json)" 808 detail)"
+file_808 "> **$NOW_TS**"
+assert_eq "an empty comment, with nothing after the header's closing **, is a comment after the verdict" "comment after the verdict" "$(field_of "$(run --json)" 808 detail)"
+file_808 "> **2000-01-01 00:00** 
+[swarm] READY \`feature/issue-808\` from long ago"
+assert_eq "a READY in a comment from before the verdict is not seen" "no" "$(field_of "$(run --json --dry-run)" 808 seen)"
 
 # ── Refusals ─────────────────────────────────────────────────────────────────────────────
 OUT=$(PATH="$T/bin:$PATH" HOME="$T/home" bash "$SCRIPT" --repo "$T/nowhere" 2>&1); RC=$?

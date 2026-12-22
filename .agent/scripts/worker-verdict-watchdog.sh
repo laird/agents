@@ -188,10 +188,16 @@ def ts(s):
     except Exception:
         return 0
 later = [c for c in d.get("comments") or [] if ts(str(c.get("createdAt") or c.get("created_at") or "")) > at]
-# The file backend folds comments into the body as `> **YYYY-MM-DD HH:MM** text` blockquotes.
-for m in re.finditer(r"^> \*\*(\d{4}-\d\d-\d\d) (\d\d:\d\d)\*\* (.*)$", str(d.get("body") or ""), re.M):
+# The file backend folds comments into the body as `> **YYYY-MM-DD HH:MM** text` blockquotes. A comment
+# is its header line and the lines after it, up to the next header, as the progress watchdog's
+# comments_of reads it (#701, #703): a READY that starts on the next line counts. An empty comment
+# has no text after the closing `**`.
+text = str(d.get("body") or "")
+heads = list(re.finditer(r"^> \*\*(\d{4}-\d\d-\d\d) (\d\d:\d\d)\*\*(?: |$)", text, re.M))
+for i, m in enumerate(heads):
     if ts(f"{m.group(1)}T{m.group(2)}:00") > at:
-        later.append({"body": m.group(3)})
+        end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
+        later.append({"body": text[m.end():end].strip()})
 if any(ready.search(str(c.get("body") or "")) for c in later):
     print("READY posted after the verdict"); sys.exit(0)
 if later:
