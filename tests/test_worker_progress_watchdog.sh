@@ -204,7 +204,7 @@ done
 OUT="$(run --json --dry-run --issue 101)"
 assert_eq "refresh, re-staff and escalate comments are not progress either" "LOOPING null" "$(field "$OUT" 101 '"\(.verdict) \(.last_comment_at)"')"
 # A multi-line watchdog comment whose later line looks like a comment header is one comment, not a
-# watchdog comment plus a worker's (#701): the file backend quotes every line after the first.
+# watchdog comment plus a worker's (#701): the file backend writes such a line as `> > **...`.
 ISSUE_DIR_PATH="$ISSUES" python3 "$ROOT/plugins/autocoder/scripts/issues-file.py" comment 101 \
   --body "$(printf '👋 **Progress watchdog: nudge** (LOOPING)\n> **2026-12-14 11:58** Found it, fixing now.')"
 sed 's/^> \*\*[0-9-]* [0-9:]*\*\* /> **2026-12-14 11:56** /' "$I101" > "$T/i101" && cat "$T/i101" > "$I101"
