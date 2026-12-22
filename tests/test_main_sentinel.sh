@@ -1,5 +1,6 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+source "$(dirname "${BASH_SOURCE[0]}")/lib/file-time.sh"  # #694: touch_at / touch_ago, portable file times
 # tests/test_main_sentinel.sh — main-sentinel.sh gates the integration tip after merges,
 # reuses worker verdicts, bisects over the tip refs the pipeline recorded, reverts exactly
 # the culprit push, files the P0 against its issue, survives a crash between push and
@@ -275,7 +276,7 @@ echo "$DEAD" > "$(J 8).pid"; printf '#!/bin/bash\necho reran > %q\n' "$AUTOCODER
 echo "$DEAD" > "$(J 9).pid"
 echo "$$"   > "$(J 10).pid"
 echo "$DEAD" > "$AUTOCODER_TMP/autocoder-merge-11.pid"
-echo "$DEAD" > "$(J 12).pid"; echo 0 > "$(J 12).exit"; : > "$(J 12).run.sh"; : > "$(J 12).log"; touch -d '2 days ago' "$(J 12).exit"
+echo "$DEAD" > "$(J 12).pid"; echo 0 > "$(J 12).exit"; : > "$(J 12).run.sh"; : > "$(J 12).log"; touch_ago 172800 "$(J 12).exit"
 echo "$DEAD" > "$(J 13).pid"; printf '#!/bin/bash\n' > "$(J 13).run.sh"; : > "$(J 13).rerun"
 echo "$DEAD" > "$(J 14).pid"
 cp "$ISSUES/open/014.md" "$TMP/014.before"

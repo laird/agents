@@ -1,5 +1,6 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+source "$(dirname "${BASH_SOURCE[0]}")/lib/file-time.sh"  # #694: touch_at / touch_ago, portable file times
 # tests/test_worker_verdict_watchdog.sh — pins worker-verdict-watchdog.sh (#7134): a worker whose
 # background pre-check finished (or died) and who never saw it is nudged with the verdict; every
 # other state is a row that says why, never a send.
@@ -95,7 +96,7 @@ verdict_log() { # verdict_log <name> <PASS|FAIL|none> <minutes-ago>
     # The closing FAIL line names the other word ("paste the PASS block"), as the real prebank's does.
     FAIL) { echo "=== prebank (scripts/prebank.sh, #5832): FAIL === tree abc on origin/master def === 300s"; echo "=== prebank: FAIL at contracts-check -- fix it on this tree, run again, and paste the PASS block into the READY comment; never baseline it ==="; } >> "$f" ;;
   esac
-  touch -d "-$3 minutes" "$f"
+  touch_ago "$(( $3 * 60 ))" "$f"
 }
 verdict_log prebank-101.log PASS 20          # unread PASS, idle pane: NUDGED
 verdict_log prebank-101-old.log FAIL 60      # an older run of the same issue: superseded, no row

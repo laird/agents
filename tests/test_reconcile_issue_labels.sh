@@ -1,5 +1,6 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+source "$(dirname "${BASH_SOURCE[0]}")/lib/file-time.sh"  # #694: touch_at / touch_ago, portable file times
 # tests/test_reconcile_issue_labels.sh — reconcile-issue-labels.sh (#79) removes
 # `awaiting-integration` from an open issue nothing is waiting on any more (no open
 # PR, no merge job, nothing landed), keeps it everywhere else, changes nothing in a
@@ -138,7 +139,7 @@ echo "$DEAD" > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-18.pid"
 echo 0 > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-18.exit"
 echo true > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-23.run.sh"
 echo true > "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-24.run.sh"
-touch -d "1 hour ago" "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-24.run.sh"
+touch_ago 3600 "$AUTOCODER_TMP/autocoder-merge-${REPO_ID}-24.run.sh"
 
 RUN() { bash "$S/reconcile-issue-labels.sh" --integration master "$@" 2>&1; }
 

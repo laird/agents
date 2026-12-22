@@ -1,5 +1,6 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+source "$(dirname "${BASH_SOURCE[0]}")/lib/file-time.sh"  # #694: touch_at / touch_ago, portable file times
 # tests/test_merge_archive_fns.sh — merge attempts are archived, never lost (#184).
 #
 # merge-launch.sh archives the previous attempt before a relaunch, and main-sentinel.sh
@@ -20,7 +21,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 B="$TMP/autocoder-merge-repo-1a2b-42"
 job() { echo "$2" > "$1.log"; echo "$3" > "$1.exit"; echo 999999 > "$1.pid"; echo x > "$1.run.sh"; }
-old() { touch -d '2 days ago' "$@"; }
+old() { touch_ago 172800 "$@"; }
 
 # ── archive_attempt / next_attempt ─────────────────────────────────────────
 eq "no attempts yet: next is 1" "1" "$(merge_next_attempt "$B")"
@@ -54,22 +55,22 @@ merge_reap_finished "$TMP" is_live
 D="$TMP/autocoder-merge-my.2app-1a2b-9"; job "$D" "dotted" 0; old "$D.exit" "$D.log"
 merge_reap_finished "$TMP" is_live
 eq "a dotted repo id's job is still archived" "dotted" "$(cat "$D.1.log" 2>/dev/null)"
-D2="$TMP/autocoder-merge-my.2app-1a2b-10"; echo live > "$D2.log"; touch -d '20 days ago' "$D2.log"
+D2="$TMP/autocoder-merge-my.2app-1a2b-10"; echo live > "$D2.log"; touch_ago 1728000 "$D2.log"
 merge_reap_finished "$TMP" is_live
 [ -e "$D2.log" ] && ok "a dotted repo id's current log is never pruned as an archive" || bad "current dotted log pruned"
 
 # Retention counts from archiving: an attempt archived late is not pruned at once.
-LT="$TMP/autocoder-merge-repo-1a2b-11"; job "$LT" "late" 1; touch -d '20 days ago' "$LT.log" "$LT.exit"
+LT="$TMP/autocoder-merge-repo-1a2b-11"; job "$LT" "late" 1; touch_ago 1728000 "$LT.log" "$LT.exit"
 merge_archive_attempt "$LT"; merge_reap_finished "$TMP" is_live
 [ -e "$LT.1.log" ] && ok "a late-archived attempt is kept for the full retention" || bad "late archive pruned at once"
 
 # ── archive retention ──────────────────────────────────────────────────────
-touch -d '20 days ago' "$B.1.log" "$B.1.exit"
+touch_ago 1728000 "$B.1.log" "$B.1.exit"
 echo keep > "$B.2.log"; echo 0 > "$B.2.exit"
 merge_reap_finished "$TMP" is_live
 [ ! -e "$B.1.log" ] && [ ! -e "$B.1.exit" ] && ok "archives past 14 days pruned" || bad "old archive kept"
 [ -e "$B.2.log" ] && ok "recent archive kept" || bad "recent archive pruned"
-touch -d '20 days ago' "$B.2.log"
+touch_ago 1728000 "$B.2.log"
 AUTOCODER_MERGE_ARCHIVE_DAYS=30 merge_reap_finished "$TMP" is_live
 [ -e "$B.2.log" ] && ok "AUTOCODER_MERGE_ARCHIVE_DAYS extends retention" || bad "retention override ignored"
 

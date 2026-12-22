@@ -1,5 +1,6 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+source "$(dirname "${BASH_SOURCE[0]}")/lib/file-time.sh"  # #694: touch_at / touch_ago, portable file times
 # quota-status.sh / `autocoder-ctl quota`: how much each agent provider has left,
 # from what each one exposes (Claude's status line snapshot, Codex session logs,
 # quota failover's recorded exhaustion), and which provider new work
@@ -37,7 +38,7 @@ codex_log() {  # codex_log <5h used> <7d used> [5h resets_at] [seconds ago, defa
   local at f="$CODEX/sessions/2026/11/28/rollout-${5:-a}.jsonl"; at=$(iso $((NOW - ${4:-60})))
   printf '{"timestamp":"'"${at%Z}.038Z"'","type":"event_msg","payload":{"type":"token_count","rate_limits":{"limit_id":"codex","primary":{"used_percent":%s,"window_minutes":300,"resets_at":%s},"secondary":{"used_percent":%s,"window_minutes":10080,"resets_at":%s},"credits":{"has_credits":false,"unlimited":false,"balance":"0"}}}}\n' \
     "$1" "${3:-$((NOW + 3600))}" "$2" $((NOW + 86400)) > "$f"
-  touch -d "@$NOW" "$f"
+  touch_at "$NOW" "$f"
 }
 claude_snap() {  # claude_snap <5h used> <7d used> [5h resets_at]; seen a minute ago
   printf '{"rate_limits":{"five_hour":{"used_percentage":%s,"resets_at":%s},"seven_day":{"used_percentage":%s,"resets_at":%s}},"observed_at":"2026-11-28T16:00:00Z","last_seen_at":"%s"}' \
@@ -136,15 +137,15 @@ codex_log 16 91 "" 90000
 check "a stale codex window at 91% is still low" "$(st "$(run)" codex)" low
 codex_log 16 100 "" 90000
 check "a stale codex window at 100% is still exhausted" "$(st "$(run)" codex)" exhausted
-codex_log 20 35 "" 600 b; touch -d "@$((NOW - 5))" "$CODEX/sessions/2026/11/28/rollout-b.jsonl"
+codex_log 20 35 "" 600 b; touch_at "$((NOW - 5))" "$CODEX/sessions/2026/11/28/rollout-b.jsonl"
 check "the newest reading wins over the last log touched" "$(cx "$(run)" '.windows[0]|"\(.used_percent|floor) \(.age_seconds)"')" "20 600"
 codex_log 100 35 "" 31
 printf '{"timestamp":"%s","payload":{"rate_limits":{"limit_id":"premium","primary":null,"secondary":null}}}\n{"timestamp":"2026","payload":{"rate_limits"\n' \
   "$(iso $((NOW - 30)))" >> "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
-touch -d "@$NOW" "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
+touch_at "$NOW" "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
 check "a reading with null windows does not hide the one before it, or let an older log win" "$(cx "$(run)" '"\(.status) \(.windows[0].age_seconds)"')" "exhausted 31"
 printf '{"rate_limits":%s' "$(head -c 200000 /dev/zero | tr '\0' '[')" >> "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
-touch -d "@$NOW" "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
+touch_at "$NOW" "$CODEX/sessions/2026/11/28/rollout-a.jsonl"
 check "nor does a half-written or absurdly nested line" "$(st "$(run)" codex)" exhausted
 rm -f "$CODEX/sessions/2026/11/28/rollout-b.jsonl"
 

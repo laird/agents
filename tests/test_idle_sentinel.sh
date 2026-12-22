@@ -1,5 +1,6 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+source "$(dirname "${BASH_SOURCE[0]}")/lib/file-time.sh"  # #694: touch_at / touch_ago, portable file times
 # tests/test_idle_sentinel.sh — formal suite for the idle-sentinel feature.
 #
 # Subject: plugins/autocoder/scripts/idle-sentinel.sh (spec:
@@ -493,7 +494,7 @@ start_marker_sleeper "$SESSION" "$P"; MPID=$SLEEPER_PID
 MSTART=$(process_start_time "$MPID")
 MF=$(write_manager_manifest "$P" "$SESSION" "$MPID" "$MSTART")
 mkdir -p "$P/.autocoder"
-touch -d @$(( $(date +%s) - 1800 )) "$P/.autocoder/manager-heartbeat"
+touch_ago 1800 "$P/.autocoder/manager-heartbeat"
 printf '#!/bin/bash\nsleep 60\n' > "$P/merge-to-integration.sh"
 chmod +x "$P/merge-to-integration.sh"
 bash -c 'cd "$1" && exec bash "$1/merge-to-integration.sh"' _ "$P" &
@@ -745,7 +746,7 @@ if [ -d /proc/self ]; then
   start_pane_agent "$P" "$PANE"; APID=$PANE_AGENT_PID
   MF=$(write_pane_manifest "$P" "$SESSION" "$DEADPID" "1" "$PANE")
   # The heartbeat is as old as the restart outage.
-  mkdir -p "$P/.autocoder"; touch -d '2 hours ago' "$P/.autocoder/manager-heartbeat"
+  mkdir -p "$P/.autocoder"; touch_ago 7200 "$P/.autocoder/manager-heartbeat"
   run_sentinel "$BASEPATH" -- --once --project "$P" >/dev/null 2>&1
   [ "$(manifest_manager_field "$MF" pid)" = "$APID" ] \
     && [ "$(manifest_manager_field "$MF" pid_start_time)" = "$(process_start_time "$APID")" ] \

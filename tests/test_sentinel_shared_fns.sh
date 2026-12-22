@@ -1,5 +1,6 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
+source "$(dirname "${BASH_SOURCE[0]}")/lib/file-time.sh"  # #694: touch_at / touch_ago, portable file times
 # tests/test_sentinel_shared_fns.sh — the helpers main-sentinel.sh and merge-to-integration.sh
 # share: one repo id per clone across its worktrees, the re-gate rule with its global-path
 # list, seeding a throwaway worktree with node_modules, and gate-cache pruning.
@@ -72,11 +73,11 @@ check "a second seed leaves an existing destination alone" '[ ! -e "$DST/node_mo
 echo "── gate_cache_prune ──"
 export AUTOCODER_GATE_CACHE_DIR="$TMP/cache"
 gate_cache_put aaaa "cmd" pass; gate_cache_put bbbb "cmd" fail
-touch -d '40 days ago' "$(gate_cache_dir)/$(_gate_cache_key bbbb cmd)"
+touch_ago 3456000 "$(gate_cache_dir)/$(_gate_cache_key bbbb cmd)"
 gate_cache_prune
 check "an old record is deleted" '! gate_cache_get bbbb cmd >/dev/null'
 check "a fresh record survives" '[ "$(gate_cache_get aaaa cmd)" = pass ]'
-touch -d '10 days ago' "$(gate_cache_dir)/$(_gate_cache_key aaaa cmd)"
+touch_ago 864000 "$(gate_cache_dir)/$(_gate_cache_key aaaa cmd)"
 gate_cache_prune 7
 check "a custom age applies" '! gate_cache_get aaaa cmd >/dev/null'
 
