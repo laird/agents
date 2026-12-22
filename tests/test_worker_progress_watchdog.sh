@@ -173,6 +173,8 @@ hb_file="$(ls "$T"/xdg/autocoder/workers/*/wt-303-*.json)"
 jq -c --argjson p "$OWNER" '.mode = "interactive" | .pid = $p | .pid_start_time = null | .issue = 303' "$hb_file" > "$T/hb" && cat "$T/hb" > "$hb_file"
 OUT="$(run --json --dry-run --issue 303)"
 assert_eq "an interactive heartbeat is shown but does not judge" "UNKNOWN working interactive" "$(field "$OUT" 303 '"\(.verdict) \(.heartbeat.state) \(.worker_mode)"')"
+jq -c '.issue = 999' "$hb_file" > "$T/hb" && cat "$T/hb" > "$hb_file"
+assert_eq "an interactive session on another issue keeps its mode" "null interactive" "$(field "$(run --json --dry-run --issue 303)" 303 '"\(.heartbeat) \(.worker_mode)"')"
 # 101's looping Claude transcript predates the codex loop that now owns the worktree.
 hb 101 working agent=codex issue=101
 OUT="$(run --json --dry-run --issue 101)"

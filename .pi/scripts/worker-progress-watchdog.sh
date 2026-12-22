@@ -26,7 +26,8 @@
 #      is judged on it and on its artifacts, and a Claude transcript left by an earlier session is not read
 #      as another agent's (its tokens still count as the issue's spend). An `interactive` one is only shown.
 #      A heartbeat naming another issue is dropped from the row, but its mode stays in `worker_mode`
-#      (#697): the loop or session it describes is still the one in the worktree.
+#      (#697): the loop or session it describes is still the one in the worktree. Null means unknown
+#      (no live heartbeat, or no recognised mode), never headless.
 #   4. Pre-check logs (`workers.verdictLogs`, as the verdict watchdog reads them): runs that FAILed on
 #      the same stage, one run per log (its last verdict line), in logs naming the issue written inside the window.
 #   5. Spend, in tokens: the transcript's tokens since the claim (capped at a week), against the median
