@@ -94,6 +94,26 @@ trap 'exit 2' EXIT
 source "${SCRIPT_DIR}/issue-fns.sh" </dev/null >/dev/null
 trap - EXIT
 
+# Heartbeat (#686): `claiming` while the gate picks, then `working` with the plan's issue on exit 0 and
+# GATE_HB_STATE (default `idle`) on any other exit. A failed write is one warning, never a changed exit.
+GATE_HB_STATE=""
+gate_heartbeat() { :; }
+if [ -f "${SCRIPT_DIR}/worker-heartbeat-lib.sh" ]; then
+  # shellcheck source=worker-heartbeat-lib.sh
+  source "${SCRIPT_DIR}/worker-heartbeat-lib.sh"
+  gate_heartbeat() {
+    local hb_issue=""
+    if [ "$1" -eq 0 ]; then
+      hb_issue=$(sed -n 's/.*"issue": *\([0-9][0-9]*\).*/\1/p' "$WORK_JSON" 2>/dev/null | head -n 1) || hb_issue=""
+      heartbeat_write working "issue=$hb_issue"
+    else
+      heartbeat_write "${GATE_HB_STATE:-idle}" issue=
+    fi
+  }
+  heartbeat_write claiming
+fi
+trap 'gate_heartbeat "$?"' EXIT
+
 # The claim names the process that outlives it (the worker loop or the agent
 # session), never this gate's own pid: the gate exits seconds after claiming,
 # and a claim signed by a dead pid cannot be told apart from an orphan (#202).
@@ -197,6 +217,7 @@ fi
 # process, so the request means nothing there.
 if [ -z "${AUTOCODER_NEXT_FIX_FILE:-}" ] && [ -f "${SCRIPT_DIR}/compact-request.sh" ] \
    && PENDING="$(bash "${SCRIPT_DIR}/compact-request.sh" pending)"; then
+  GATE_HB_STATE=compact_requested
   echo "fix-loop-gate: waiting for a requested compaction (${PENDING#compact-request: }); not claiming" >&2
   exit 1
 fi
@@ -238,6 +259,7 @@ on_exit() {
   trap '' HUP INT TERM   # a second signal must not cut the release short
   declare -F release_pending_claim >/dev/null && release_pending_claim "$rc"
   rm -f "$ALL_JSON" ${WORKING_JSON:+"$WORKING_JSON"}
+  gate_heartbeat "$rc"
   exit "$rc"
 }
 trap on_exit EXIT

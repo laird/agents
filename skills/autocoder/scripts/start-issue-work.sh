@@ -63,6 +63,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/issue-fns.sh"
 # shellcheck source=branch-policy-fns.sh
 source "${SCRIPT_DIR}/branch-policy-fns.sh"
+# Heartbeat (#686): `working` with this issue once it runs here. Never fails the start.
+heartbeat_working() { :; }
+if [ -f "${SCRIPT_DIR}/worker-heartbeat-lib.sh" ]; then
+  # shellcheck source=worker-heartbeat-lib.sh
+  source "${SCRIPT_DIR}/worker-heartbeat-lib.sh"
+  heartbeat_working() { heartbeat_write working "issue=$ISSUE_NUM"; }
+fi
 
 # The branch comes from the branch policy (#612, #621): `.autocoder.json` `branch`,
 # default feature/issue-<N> (fix) or enhancement/issue-<N>-auto (enhance). An invalid
@@ -92,6 +99,7 @@ CURRENT_BRANCH="$(current_branch)"
 
 if has_start_comment; then
   if [ "$CURRENT_BRANCH" = "$BRANCH" ]; then
+    heartbeat_working
     echo "Issue #${ISSUE_NUM} is already started on ${BRANCH}; continuing in this worktree."
     exit 0
   fi
@@ -144,4 +152,5 @@ Work in progress..." 2>/dev/null || {
   echo "Warning: could not post start comment for issue #${ISSUE_NUM}." >&2
 }
 
+heartbeat_working
 echo "Started issue #${ISSUE_NUM} on ${BRANCH}."

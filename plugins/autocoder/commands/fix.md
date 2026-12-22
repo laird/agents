@@ -593,7 +593,10 @@ the Review Digest below, on the final committed `HEAD`:
 
 1. Run `$TEST_COMMAND` (and any targeted tests for the change) and read the
    actual result. A suite you did not run, or whose summary you did not read,
-   is not evidence.
+   is not evidence. Run it through the heartbeat (#686), so the worker reads as
+   `testing` while it runs and its earlier state comes back after:
+   `bash "${SCRIPT_DIR}/worker-heartbeat.sh" testing -- bash -c "$TEST_COMMAND"`.
+   It exits with the suite's exit code.
 2. Copy the exact command and its result lines into the digest's
    **Verification** section: the command on a line starting with `$ `, its
    output on the lines after it. The renderer refuses a Verification section

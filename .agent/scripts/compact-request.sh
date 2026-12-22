@@ -37,6 +37,12 @@ case "${1:-}" in
     REASON="${2:-context compaction before the next issue}"
     printf '%s\t%s\t%s\n' "$(date +%s)" "${CLAUDE_CODE_SESSION_ID:--}" "${REASON//$'\t'/ }" > "$FILE" \
       || { echo "compact-request: cannot write $FILE" >&2; exit 2; }
+    # Heartbeat (#686). A failed write is one warning; the request stands.
+    if [ -f "$(dirname "${BASH_SOURCE[0]}")/worker-heartbeat-lib.sh" ]; then
+      # shellcheck source=worker-heartbeat-lib.sh
+      source "$(dirname "${BASH_SOURCE[0]}")/worker-heartbeat-lib.sh"
+      heartbeat_write compact_requested
+    fi
     echo "compact-request: recorded; the gate claims nothing new until this worker is compacted"
     ;;
   pending)

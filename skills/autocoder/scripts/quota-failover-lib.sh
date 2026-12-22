@@ -107,8 +107,10 @@ quota_issue_of_worktree() {
   return 0
 }
 
-# quota_py <exhausted|reset> <agent> <text>
+# quota_py <exhausted|line|reset> <agent> <text>
 # exhausted: exit 0 when the text is that agent's quota banner.
+# line: the same test, but also print the last line that matches (#686); a banner wrapped across lines
+#   matches as a whole and prints an empty line.
 # reset: print "epoch<TAB>snippet" for the reset time, or nothing.
 quota_py() {
   python3 -I - "$1" "$2" "$3" <<'PY'
@@ -327,6 +329,11 @@ def parse_reset(raw):
 
 if cmd == "exhausted":
     sys.exit(0 if exhausted(agent, text) else 1)
+if cmd == "line":
+    if not exhausted(agent, text):
+        sys.exit(1)
+    print(next((l.strip() for l in reversed(text.splitlines()) if exhausted(agent, l)), ""))
+    sys.exit(0)
 if cmd == "reset":
     found = parse_reset(text)
     if found:

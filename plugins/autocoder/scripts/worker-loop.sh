@@ -50,6 +50,11 @@
 #
 #   adapter_describe
 #       Print one line (model, flags) for the startup banner.
+#   adapter_classify_error <exit> <log_file>
+#       Class a failed pass (#686). Print "<class>" or "<class><TAB><matched line>", the class one of
+#       auth_error, quota_exhausted or other. Without it, or when it prints no known class, the loop uses
+#       the shared classifier (worker-error-class.sh: the auth watchdog's and quota failover's patterns).
+#       The class goes in the worker's heartbeat; it never changes the backoff.
 #
 # Adapters read their own settings from the environment (for example
 # AUTOCODER_WORKER_MODEL). They must not sleep, loop, or call the gate themselves.
@@ -88,6 +93,11 @@
 #   AUTOCODER_OWNER_PID       this loop's pid: the owner named in claims (#202)
 #   AUTOCODER_WORK_JSON       the gate's work plan for this worktree (#574)
 #   AUTOCODER_NEXT_FIX_FILE   the handoff file (see Compaction above)
+#
+# Heartbeat (#686, worker-heartbeat-lib.sh): before each pass the loop records `working` (`testing` for a
+# regression pass) with the issue, the agent and turn_started_at; after it, last_exit_code and `idle`, or
+# for a failed pass its class: state auth_error or quota_exhausted, or `idle` with last_error_class other.
+# Written under AUTOCODER_OWNER_PID, so the heartbeat's mode is headless.
 
 set -euo pipefail
 
@@ -227,9 +237,33 @@ PY
   esac
 }
 
+# The heartbeat (#686). Both are no-ops on a partial script tree; neither ever fails the loop.
+loop_heartbeat() { :; }
+worker_error_class() { printf 'other\t\n'; }
+if [ -f "$SCRIPT_DIR/worker-heartbeat-lib.sh" ]; then
+  # shellcheck source=worker-heartbeat-lib.sh
+  source "$SCRIPT_DIR/worker-heartbeat-lib.sh"
+  loop_heartbeat() { heartbeat_write "$@" || true; }
+fi
+# shellcheck source=worker-error-class.sh
+[ ! -f "$SCRIPT_DIR/worker-error-class.sh" ] || source "$SCRIPT_DIR/worker-error-class.sh"
+
+# pass_error_class <exit> <log>: "<class><TAB><line>" for a failed pass, the adapter's word first.
+pass_error_class() {
+  local out=""
+  if declare -F adapter_classify_error >/dev/null; then
+    out="$(adapter_classify_error "$1" "$2" 2>/dev/null | head -n 1)" || out=""
+    case "${out%%$'\t'*}" in
+      auth_error|quota_exhausted|other) case "$out" in *$'\t'*) ;; *) out="$out"$'\t' ;; esac
+                                        printf '%s\n' "$out"; return 0 ;;
+    esac
+  fi
+  worker_error_class "$AGENT" "$2" || printf 'other\t\n'
+}
+
 # run_pass <phase> <issue|''>: one adapter session. Returns its exit code.
 run_pass() {
-  local phase="$1" issue="$2" label log rc=0
+  local phase="$1" issue="$2" label log rc=0 class text hb_state=working
   case "$phase" in
     fix|enhance) label="fix-$issue" ;;
     *)           label="$phase" ;;
@@ -237,8 +271,17 @@ run_pass() {
   log="$LOG_DIR/worker-$$-${label}-$(date +%H%M%S).jsonl"
   set_status "running $phase${issue:+ #$issue}"
   echo "🔨 $(date +%H:%M:%S) $phase${issue:+ #$issue}: starting a fresh $AGENT session"
+  [ "$phase" != regression ] || hb_state=testing
+  loop_heartbeat "$hb_state" "issue=$issue" "agent=$AGENT" "turn_started_at=$(date +%s)"
   adapter_run "$phase" "$issue" "$log" || rc=$?
   echo "   $(date +%H:%M:%S) $phase${issue:+ #$issue}: session ended (exit $rc)"
+  if [ "$rc" -eq 0 ]; then
+    loop_heartbeat idle last_exit_code=0 last_error_class= last_error_text=
+  else
+    IFS=$'\t' read -r class text <<< "$(pass_error_class "$rc" "$log")" || true
+    case "$class" in auth_error|quota_exhausted) hb_state="$class" ;; *) class=other; hb_state=idle ;; esac
+    loop_heartbeat "$hb_state" "last_exit_code=$rc" "last_error_class=$class" "last_error_text=$text"
+  fi
   return "$rc"
 }
 
