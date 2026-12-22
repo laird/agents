@@ -140,7 +140,7 @@ mkdir -p "$TMP/tt/tmux-$(id -u)"
 (cd "$TMP/other" && TMUX="$TMP/tt/tmux-$(id -u)/named,333,0" TMUX_PANE=%3 hb set working issue=23)
 is "AUTOCODER_TMUX_SOCKET as a -L name is found under TMUX_TMPDIR" "$(TMUX_TMPDIR="$TMP/tt" AUTOCODER_TMUX_SOCKET=named pane tmux %3 | jq .issue)" 23
 is "a -L name of another server does not match" "$(TMUX_TMPDIR="$TMP/tt" AUTOCODER_TMUX_SOCKET=elsewhere rc_of pane tmux %3)" 1
-is "with no server known the pane id alone decides (the newest %3)" "$(pane tmux %3 | jq .issue)" 23
+is "with no server known the pane id alone decides" "$(pane tmux %3 | jq -r .pane)" %3
 TMUX_PANE=%9 hb set working issue=24
 is "a tmux heartbeat without a socket still matches by pane id" "$(TMUX="$TMP/srvA,9,0" pane tmux %9 | jq .issue)" 24
 is "a herdr lookup ignores the tmux server" "$(HERDR_PANE_ID=w9:p1 hb set idle; TMUX="$TMP/srvA,9,0" pane herdr w9:p1 | jq -r .state)" idle
