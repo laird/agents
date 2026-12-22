@@ -259,12 +259,18 @@ if [ "${#pytests[@]}" -gt 0 ]; then
     if [ -n "$PYTEST" ]; then
         for t in "${pytests[@]}"; do
             name="$(basename "$t")"
-            # No .pytest_cache or __pycache__ left in the checkout.
-            if PYTHONDONTWRITEBYTECODE=1 $PYTEST -q -p no:cacheprovider "$t" >"$SUITE_LOG" 2>&1; then
+            # No .pytest_cache or __pycache__ left in the checkout. A private --basetemp
+            # under SUITE_TMP (#699): pytest prunes old dirs in the shared
+            # /tmp/pytest-of-$USER, so with other suites running on the host one session
+            # could delete another's live base temp dir and every later tmp_path errored.
+            if PYTHONDONTWRITEBYTECODE=1 $PYTEST -q --basetemp "$SUITE_TMP/pytest-${name%.py}" \
+                -p no:cacheprovider "$t" >"$SUITE_LOG" 2>&1; then
                 echo "PASS  $name"
                 passed=$((passed + 1))
             else
                 echo "FAIL  $name"
+                # The first error lines name the cause; the tail's summary truncates them (#699).
+                grep -m 3 -E '^E ' "$SUITE_LOG" | sed 's/^/      | first error: /'
                 sed 's/^/      | /' "$SUITE_LOG" | tail -20
                 failed=$((failed + 1))
                 failed_names="$failed_names $name"

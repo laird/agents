@@ -25,9 +25,9 @@ cp "$ROOT/tests/run-shell-suite.sh" "$R/tests/"
 cp "$ROOT/tests/lib/private-event-logs.sh" "$R/tests/lib/"
 printf '#!/bin/bash\nexit 0\n' > "$R/tests/test_shell_ok.sh"
 printf 'import sys\nsys.exit(0)\n' > "$R/tests/test_py_ok.py"
-printf 'import sys\nprint("assert 1 == 2")\nsys.exit(1)\n' > "$R/tests/test_py_bad.py"
+printf 'import sys\nprint("E   OSError: boom")\nprint("assert 1 == 2")\nsys.exit(1)\n' > "$R/tests/test_py_bad.py"
 
-# The stub is called as: <cmd> -q -p no:cacheprovider <file>. It logs each call.
+# The stub is called as: <cmd> -q --basetemp <dir> -p no:cacheprovider <file>. It logs each call.
 STUB="$TMP/fake-pytest"
 printf '#!/bin/bash\necho "$*" >> "%s/calls"\nexec python3 "${@: -1}"\n' "$TMP" > "$STUB"
 chmod +x "$STUB"
@@ -44,6 +44,12 @@ echo "$OUT" | grep -qx "Failing suites: test_py_bad.py" && ok "Failing suites na
 echo "$OUT" | grep -qx "Tests: 1 failed, 2 passed, 3 total" && ok "summary counts shell and python files" || bad "summary: $OUT"
 grep -q -- "-p no:cacheprovider tests/test_py_ok.py" "$TMP/calls" && ok "pytest runs without its cache, one file per call" || bad "calls: $(cat "$TMP/calls")"
 [ -z "$(find "$R" -name .pytest_cache -o -name __pycache__)" ] && ok "no cache left in the checkout" || bad "cache dirs left"
+# #699: a private base temp dir per file, under the suite's own scratch dir, so no other
+# pytest on the host prunes it mid-run.
+grep -qE -- "--basetemp $TMP/suite-autocoder-tmp\.[^/ ]+/pytest-test_py_ok -p" "$TMP/calls" \
+  && ok "each file gets a private --basetemp under the suite's scratch dir" || bad "calls: $(cat "$TMP/calls")"
+grep -q -- "/pytest-test_py_bad -p" "$TMP/calls" && ok "the base temp dir is named per file" || bad "calls: $(cat "$TMP/calls")"
+echo "$OUT" | grep -q "| first error: E   OSError: boom" && ok "a failure prints its first error line" || bad "no first error: $OUT"
 
 echo "=== a test_*.py argument runs just that file ==="
 : > "$TMP/calls"
