@@ -48,20 +48,23 @@ unset $(git rev-parse --local-env-vars 2>/dev/null) GIT_DIR GIT_WORK_TREE
 # The retest list (#698): read it before merge-job-env.sh unsets it. Honoured only in
 # the directory it names and only when every entry is a test file; otherwise full suite.
 if [ "$#" -eq 0 ] && [ -n "${AUTOCODER_GATE_RETEST_FILES:-}" ]; then
-    retest_root=$(cd "${AUTOCODER_GATE_RETEST_DIR:-/nonexistent}" 2>/dev/null && pwd -P)
-    if [ -n "$retest_root" ] && [ "$retest_root" = "$(pwd -P)" ]; then
-        retest_list=()
-        for a in $AUTOCODER_GATE_RETEST_FILES; do
+    retest_root=$(CDPATH='' cd -- "${AUTOCODER_GATE_RETEST_DIR:-/nonexistent}" >/dev/null 2>&1 && pwd -P)
+    if [ -n "$retest_root" ] && [ "$retest_root" = "$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")/.." && pwd -P)" ]; then
+        # A listed file missing from this tree is skipped, not failed: the base-alone run
+        # gets the integrated tree's list, and a test the change adds is not on the base.
+        retest_list=(); retest_ok=1
+        read -r -a retest_names <<<"$AUTOCODER_GATE_RETEST_FILES"
+        for a in "${retest_names[@]}"; do
             case "$(basename "$a")" in
-                test_*.sh|test_*.py) retest_list+=("$a") ;;
-                *) retest_list=(); break ;;
+                test_*.sh|test_*.py) [ -f "$(dirname "${BASH_SOURCE[0]:-$0}")/$(basename "$a")" ] && retest_list+=("$a") ;;
+                *) retest_ok=0; break ;;
             esac
         done
-        if [ "${#retest_list[@]}" -gt 0 ]; then
+        if [ "$retest_ok" = 1 ] && [ "${#retest_list[@]}" -gt 0 ]; then
             echo "run-shell-suite: AUTOCODER_GATE_RETEST_FILES: running only the ${#retest_list[@]} listed file(s): ${retest_list[*]}"
             set -- "${retest_list[@]}"
         else
-            echo "run-shell-suite: the retest list names a non-test entry; running the full suite"
+            echo "run-shell-suite: the retest list names no test file in this tree, or a non-test entry; running the full suite"
         fi
     fi
 fi

@@ -57,6 +57,19 @@ echo "=== a non-test entry (a suite-wide check): the full suite runs ==="
 run "test_b.sh state-isolation" "$SANDBOX" >/dev/null
 [ "$(ran)" = "a b c" ] && ok "full suite for a list naming a suite-wide check" || bad "ran: $(ran)"
 
+echo "=== a listed file missing from this tree is skipped, not failed ==="
+out=$(run "test_b.sh test_new.sh" "$SANDBOX")
+[ "$(ran)" = "b" ] && ok "ran the listed file that exists" || bad "ran: $(ran)"
+grep -q '^Tests: 0 failed, 1 passed, 1 total$' <<<"$out" && ok "missing file not counted as a failure" || bad "summary: $out"
+
+echo "=== only missing files listed: the full suite runs ==="
+run "test_new.sh" "$SANDBOX" >/dev/null
+[ "$(ran)" = "a b c" ] && ok "full suite when no listed file exists" || bad "ran: $(ran)"
+
+echo "=== a glob in the list is not expanded ==="
+run 'test_*.sh' "$SANDBOX" >/dev/null
+[ "$(ran)" = "a b c" ] && ok "literal glob runs the full suite" || bad "ran: $(ran)"
+
 echo "=== explicit arguments win over the list ==="
 rm -f "$SEEN"/*
 AUTOCODER_PYTEST=none AUTOCODER_GATE_RETEST_FILES="test_b.sh" AUTOCODER_GATE_RETEST_DIR="$SANDBOX" \
