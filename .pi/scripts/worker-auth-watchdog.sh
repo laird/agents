@@ -45,7 +45,8 @@
 #   Interactive panes, including those whose `interactive` heartbeat says
 #   `working`, are scraped as above: a session outlives a turn that died on a
 #   credential error. With herdr unreachable, a tick still reports the headless
-#   workers; with no heartbeats as well, it fails as before.
+#   workers (and says no pane was scraped); with no live headless heartbeat, it
+#   fails as before.
 #
 # RECOVERY:
 #   1. Probe the credentials (AUTH_WATCHDOG_PROBE_CMD; default: mint an ADC
@@ -203,8 +204,8 @@ for a in json.load(sys.stdin)["result"]["agents"]:
 ' <<<"$json"
 }
 
-# Live headless heartbeats (#687), from heartbeat_list on stdin. Prints "pane <mux> <pane>" for each one that
-# names its pane, and "auth <issue or -> <worktree>" for each one in auth_error.
+# Live headless heartbeats (#687), from heartbeat_list on stdin. Prints "live <state>" for each one,
+# "pane <mux> <pane>" for each one that names its pane, and "auth <issue or -> <worktree>" for each in auth_error.
 headless_heartbeats() {
   python3 -I -c '
 import json, sys
@@ -215,6 +216,7 @@ for line in sys.stdin:
         continue
     if not isinstance(h, dict) or h.get("mode") != "headless":
         continue
+    print("live", h.get("state") or "?")
     if h.get("mux") and h.get("pane"):
         print("pane", h["mux"], h["pane"])
     if h.get("state") == "auth_error":
@@ -255,9 +257,10 @@ tick() {
   done <<<"$headless"
 
   if ! panes=$(list_agent_panes); then
-    # Headless workers run on any multiplexer or none, so herdr being down does not hide them.
-    [ -n "$beats" ] || { log "❌ herdr unreachable (herdr agent list failed)"; return 1; }
-    log "herdr unreachable (herdr agent list failed); checking worker heartbeats only"
+    # Headless workers run on any multiplexer or none, so herdr being down does not hide them. Only a live
+    # headless heartbeat softens the failure: interactive panes need herdr to be checked at all.
+    [ -n "$headless" ] || { log "❌ herdr unreachable (herdr agent list failed)"; return 1; }
+    log "herdr unreachable (herdr agent list failed); no pane was scraped, checking headless worker heartbeats only"
     panes=""
   fi
 

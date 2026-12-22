@@ -282,7 +282,18 @@ assert_contains "herdr down: the headless auth_error is reported" "HEADLESS $T/w
 assert_contains "herdr down: it counts as a stalled worker" "STALLED 1 worker(s)" "$OUT"
 assert_contains "herdr down: the human is notified" "notification show" "$(cat "$T/argv")"
 
-rm -rf "$T/state"; unbeat "$T/wt-headless"
+unbeat "$T/wt-headless"
+beat "$T/wt-headless" headless - working issue=42
+OUT=$(run 1 --once); RC=$?
+[ "$RC" -eq 0 ] && pass "herdr down: a headless working heartbeat still completes a tick" || fail "herdr down, headless working: exit $RC — $OUT"
+assert_contains "herdr down: the tick says no pane was scraped" "no pane was scraped" "$OUT"
+unbeat "$T/wt-headless"
+beat "$T/wt-interactive" interactive - working issue=43
+if OUT=$(run 0 --once); then fail "herdr down with only an interactive heartbeat still fails — $OUT"; else pass "herdr down with only an interactive heartbeat still fails"; fi
+assert_contains "and names herdr" "herdr unreachable" "$OUT"
+unbeat "$T/wt-interactive"
+
+rm -rf "$T/state"
 agents_json wT:p1:done w13:p1:done > "$T/agents.json"
 beat "$T/wt-headless" headless wT:p1 auth_error issue=42
 OUT=$(run 1 --once)
