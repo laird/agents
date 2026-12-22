@@ -297,14 +297,18 @@ def cmd_watch(argv):
     if lock is None:
         note(f"another watch already follows {s.inbox}")
         return 3
+    # A stop signal only sets a flag; the loop sees it and shuts down through its own finally (#705). Raising
+    # SystemExit from the handler is not safe: when the signal lands while a deallocator runs (Popen.__del__),
+    # Python prints the exception as "ignored" and the watch keeps running, holding the lock.
+    stopping = []
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(sig, lambda *_: sys.exit(0))
+        signal.signal(sig, lambda signum, _frame: stopping.append(signum))
     source = Source(Path(__file__).resolve().parent / "manager-pr-events.sh")
     parent, quiet_until = os.getppid(), {}
     note(f"watching {s.inbox} (one wake per subject every {s.window:g}s)")
     try:
         # A watch whose session is gone must not keep the lock from the next manager's.
-        while os.getppid() == parent and not reader_gone():
+        while not stopping and os.getppid() == parent and not reader_gone():
             now = time.monotonic()
             source.tend(now)
             quiet_until = {k: t for k, t in quiet_until.items() if t > now}
@@ -314,11 +318,18 @@ def cmd_watch(argv):
                 quiet_until[subject] = now + s.window
             if due:
                 inbox.delivered(due)
-            time.sleep(a.poll)
+            # Python resumes a sleep after a handled signal (PEP 475), so nap in short steps to stop promptly.
+            end = time.monotonic() + a.poll
+            while not stopping and time.monotonic() < end:
+                time.sleep(min(0.1, max(0.0, end - time.monotonic())))
     except BrokenPipeError:
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())   # no second error at exit
     finally:
         source.stop()
+        # Cleanup is done; a late stop signal must not kill the interpreter on its way out (Python puts the
+        # default handlers back while it shuts down) and turn a clean stop into a 143.
+        for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
     return 0
 
 

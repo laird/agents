@@ -8,7 +8,14 @@ SCRIPTS="$ROOT/plugins/autocoder/scripts"
 TMP=$(mktemp -d "${TMPDIR:-/tmp}/manager-watch.XXXXXX")
 WATCH_PID=""
 export ISSUE_SOURCE=file     # manager-pr-events.sh beside the real watch has nothing to do (#641)
-stop_watch() { [ -z "$WATCH_PID" ] || { kill "$WATCH_PID" 2>/dev/null; wait "$WATCH_PID" 2>/dev/null; WATCH_PID=""; }; }
+# A watch that ignores SIGTERM (#705) fails the test rather than hanging the suite: SIGKILL after 10s.
+stop_watch() {
+  [ -n "$WATCH_PID" ] || return 0
+  local i; kill "$WATCH_PID" 2>/dev/null
+  for i in $(seq 100); do kill -0 "$WATCH_PID" 2>/dev/null || break; sleep 0.1; done
+  if kill -0 "$WATCH_PID" 2>/dev/null; then bad "the watch stops within 10s of SIGTERM"; kill -9 "$WATCH_PID" 2>/dev/null; fi
+  wait "$WATCH_PID" 2>/dev/null; WATCH_PID=""
+}
 trap 'stop_watch; rm -rf "$TMP"' EXIT
 PASS=0; FAIL=0
 ok() { PASS=$((PASS + 1)); echo "  ok: $1"; }
@@ -137,6 +144,40 @@ SRC_PID=$(cat "$TMP/source.pid"); kill -9 "$WATCH_PID"; wait "$WATCH_PID" 2>/dev
 gone "$SRC_PID" && ok "and when the watch is killed outright" || { bad "and when the watch is killed outright"; kill "$SRC_PID"; }
 printf 'echo run >> "%s"; exit 0\n' "$TMP/runs" > "$BOX/manager-pr-events.sh"
 start_watch "$BOX"; sleep 0.5; eq "a source with nothing to do is not restarted" "$(wc -l < "$TMP/runs" | tr -d ' ')" 1
+stop_watch
+# #705: a stop signal sets a flag the loop reads, so the watch always shuts down through its own finally (the
+# source stopped, the lock let go), whenever the signal lands, and however many arrive.
+cat > "$BOX/manager-pr-events.sh" <<SRC
+echo \$\$ > "$TMP/source.pid"
+cat > /dev/null
+SRC
+rm -f "$TMP/source.pid"; start_watch "$BOX"; for _ in $(seq 100); do [ -s "$TMP/source.pid" ] && break; sleep 0.05; done
+SRC_PID=$(cat "$TMP/source.pid"); for _ in $(seq 20); do kill -TERM "$WATCH_PID" 2>/dev/null; sleep 0.01; done
+gone "$WATCH_PID" && ok "a burst of SIGTERMs stops the watch" || bad "a burst of SIGTERMs stops the watch" "$(cat "$ERR")"
+wait "$WATCH_PID" 2>/dev/null; eq "and it exits 0" "$?" 0; WATCH_PID=""
+gone "$SRC_PID" && ok "its event source is stopped on the way out" || { bad "its event source is stopped on the way out"; kill "$SRC_PID"; }
+eq "no exception is ignored on the way out" "$(grep -c 'Exception ignored' "$ERR")" 0
+start_watch "$BOX" && ok "the next watch takes the lock" || bad "the next watch takes the lock" "$(cat "$ERR")"
+stop_watch
+# A second signal while the watch waits for a slow source to stop must not cut that shutdown short: the old
+# handler raised SystemExit out of the wait, skipping the SIGKILL, and left the source running.
+cat > "$BOX/manager-pr-events.sh" <<SRC
+trap '' TERM
+echo \$\$ > "$TMP/source.pid"
+while :; do sleep 0.2; done
+SRC
+rm -f "$TMP/source.pid"; start_watch "$BOX"; for _ in $(seq 100); do [ -s "$TMP/source.pid" ] && break; sleep 0.05; done
+SRC_PID=$(cat "$TMP/source.pid"); kill -TERM "$WATCH_PID"; sleep 1; kill -TERM "$WATCH_PID" 2>/dev/null
+for _ in $(seq 150); do kill -0 "$WATCH_PID" 2>/dev/null || break; sleep 0.1; done
+kill -0 "$WATCH_PID" 2>/dev/null && bad "a watch stopping a slow source exits" || ok "a watch stopping a slow source exits"
+wait "$WATCH_PID" 2>/dev/null; WATCH_PID=""
+gone "$SRC_PID" && ok "a second signal mid-shutdown still kills a source that ignores SIGTERM" \
+  || { bad "a second signal mid-shutdown still kills a source that ignores SIGTERM"; kill -9 "$SRC_PID"; }
+printf 'exit 0\n' > "$BOX/manager-pr-events.sh"
+(cd "$R" && exec bash "$BOX/manager-watch.sh" --poll 30 > "$OUT" 2> "$ERR") & WATCH_PID=$!; wait_for "watching " "$ERR"
+sleep 0.3; T0=$(date +%s); kill "$WATCH_PID"
+for _ in $(seq 50); do kill -0 "$WATCH_PID" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$WATCH_PID" 2>/dev/null; then bad "a watch with a long --poll stops within 5s of SIGTERM"; else ok "a watch with a long --poll stops within 5s of SIGTERM ($(( $(date +%s) - T0 ))s)"; fi
 stop_watch
 mkfifo "$TMP/pipe"
 (cd "$R" && exec bash "$SCRIPTS/manager-watch.sh" --poll 0.05 > "$TMP/pipe" 2> "$ERR") & WATCH_PID=$!
