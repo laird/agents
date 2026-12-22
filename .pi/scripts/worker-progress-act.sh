@@ -21,7 +21,8 @@
 #             A shell-loop worker takes no opening prompt (restart-worker.sh exits 3 for one): it is
 #             restarted without it, as restaff does, and its loop resumes the claimed issue (#696).
 #             A headless worker's pane is not restarted (restart-worker.sh would bring it back as an
-#             interactive session, #702): the handoff alone is posted, for the loop's next session.
+#             interactive session, #702): only the agent session its loop runs is stopped, and the loop's
+#             next session resumes the claim.
 #             Event `progress-refreshed`.
 #   restaff   No progress the tick after a nudge or refresh. Dispatches the issue to the same worktree
 #             through dispatch-issue.sh first (that keeps every other gate off it), then releases the
@@ -31,13 +32,13 @@
 #             model into the pane, so that worker stays on the deep tier for later issues until its next
 #             restart. Once per issue: this script remembers it, and any later flag of a re-staffed issue
 #             (a nudge, refresh or re-staff row: the new claim starts the ladder afresh) escalates instead.
-#             A headless worker is not restarted (#702): its loop's next session takes the dispatch, on the
-#             loop's own model. Event `progress-restaffed`.
+#             A headless worker is not restarted (#702): only its loop's session is stopped, and the loop's
+#             next session takes the dispatch, on the loop's own model. Event `progress-restaffed`.
 #   escalate  A re-staffed worker flagged again, the hard ceiling, or a P0/P1 at the first flag. Labels
 #             the issue (--escalate-label: too-complex, the default, or needs-design) with the diagnosis
 #             and the spend through issue_escalate, which releases `working` in the same step; restarts
-#             the pane so the stuck session stops (its fresh loop cannot take a blocked issue; a headless
-#             worker is left running, #702); and raises
+#             the pane so the stuck session stops (its fresh loop cannot take a blocked issue; for a headless
+#             worker only the loop's session is stopped, #702); and raises
 #             it to the operator: the blocking label puts it in /review-blocked, and the project's
 #             notify hook (sentinel_notify in .autocoder/sentinel-hooks.sh) is called when it has one.
 #             Event `progress-escalated`.
@@ -90,6 +91,8 @@ SCRIPT_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
 source "$SCRIPT_DIR/mux-send-lib.sh"
 # shellcheck source=worker-pane-lib.sh
 source "$SCRIPT_DIR/worker-pane-lib.sh"
+# shellcheck source=worker-heartbeat-lib.sh
+source "$SCRIPT_DIR/worker-heartbeat-lib.sh"
 
 usage() { sed -n '2,/^set -u$/p' "$SOURCE_PATH" | sed '$d' | sed 's/^# \{0,1\}//'; }
 die() { echo "worker-progress-act: $*" >&2; exit 2; }
@@ -265,6 +268,28 @@ restart_pane() { # restart_pane <worktree> <pane> [--prompt TEXT]; extra env com
   "$RESTART" "${args[@]}" "$@"
 }
 
+stop_session() { # stop_session <worktree> <issue>: end the agent session a headless loop runs for the issue (#702)
+  # The loop itself is left running: restart-worker.sh would replace it with an interactive session. The
+  # loop sees a failed pass and starts its next session from its gate, which resumes the claim (refresh),
+  # takes the dispatch (re-staff) or cannot take the blocked issue (escalate).
+  if [ -n "${AUTOCODER_PROGRESS_STOP:-}" ]; then $AUTOCODER_PROGRESS_STOP "$1" "$2"; return; fi
+  local hb loop pids p stopped=""
+  hb="$(heartbeat_read "$1")" || { echo "no live heartbeat for $1: no session to stop"; return 0; }
+  [ "$(jq -r .mode <<<"$hb")" = headless ] || { echo "the heartbeat for $1 is not headless; not stopping it"; return 1; }
+  [ "$(jq -r '.issue // empty' <<<"$hb")" = "$2" ] || { echo "the loop in $1 is not on #$2: no session to stop"; return 0; }
+  loop="$(jq -r .pid <<<"$hb")"
+  # The loop's descendants that are agent CLIs (claim-owner.sh's _co_is_agent); never the loop itself.
+  pids="$(ps -e -o pid=,ppid= 2>/dev/null | awk -v root="$loop" '
+    { parent[$1] = $2; order[NR] = $1 }
+    END { for (i = 1; i <= NR; i++) { p = order[i]; q = parent[p]; hops = 0
+            while (q != "" && q > 1 && hops++ < 64) { if (q == root) { print p; break } q = parent[q] } } }')"
+  for p in $pids; do
+    _co_is_agent "$p" || continue
+    kill -TERM "$p" 2>/dev/null && stopped="$stopped $p"
+  done
+  echo "stopped the session of the headless loop $loop:${stopped:- none was running}"
+}
+
 restart_with_fix() { # restart_with_fix <worktree> <pane> <issue>: a fresh session opening with /fix N
   local out rc=0
   out="$(restart_pane "$1" "$2" --prompt "$FIX_CMD $3" 2>&1)" || rc=$?
@@ -400,7 +425,7 @@ $diagnosis
 ### Next
 Re-read this issue's comments and \`git log\` of the branch, then carry on from the last finished step."
       if [ "$DRY" = true ]; then
-        if [ "$headless" = true ]; then report "$n" "$row_action" refresh dry-run "would post the handoff only (headless worker, its pane is not restarted)"
+        if [ "$headless" = true ]; then report "$n" "$row_action" refresh dry-run "would post the handoff and stop the headless loop's session in $wt (the loop starts a fresh one; its pane is not restarted)"
         else report "$n" "$row_action" refresh dry-run "would post the handoff and restart $wt${pane:+ (pane $pane)} with '$FIX_CMD $n'"; fi
         continue
       fi
@@ -413,12 +438,13 @@ $handoff
 
 🤖 worker-progress-act.sh"; then
         # A headless worker's pane holds a hand-started loop; restart-worker.sh would replace it with an
-        # interactive session (#702). The loop's next session reads the handoff instead.
-        [ "$headless" = true ] || run_step restart restart_with_fix "$wt" "$pane" "$n" || true
+        # interactive session (#702). Only its session is stopped: the loop's next one resumes the claim.
+        if [ "$headless" = true ]; then run_step restart stop_session "$wt" "$n" || true
+        else run_step restart restart_with_fix "$wt" "$pane" "$n" || true; fi
       fi
       if [ "$headless" = true ]; then
         [ -n "$problems" ] || event progress-refreshed "$n" "$wt" verdict="$verdict" pane=headless
-        finish commented "headless worker, handoff posted and nothing restarted; its loop's next session reads it"
+        finish restarted "$wt, the headless loop's session stopped; its next session resumes the claim"
       else
         [ -n "$problems" ] || event progress-refreshed "$n" "$wt" verdict="$verdict"
         finish restarted "$wt, a fresh session on the same claim"
@@ -428,21 +454,23 @@ $handoff
     restaff)
       [ -n "$wt" ] || { report "$n" "$row_action" restaff no-worktree "no worktree checks out a branch naming #$n"; RC=1; continue; }
       if [ "$DRY" = true ]; then
-        if [ "$headless" = true ]; then report "$n" "$row_action" restaff dry-run "would dispatch #$n to $(basename "$wt"), release the claim and post a handoff (headless worker, its pane is not restarted)"
+        if [ "$headless" = true ]; then report "$n" "$row_action" restaff dry-run "would dispatch #$n to $(basename "$wt"), release the claim, stop the headless loop's session and post a handoff (its pane is not restarted)"
         else report "$n" "$row_action" restaff dry-run "would dispatch #$n to $(basename "$wt"), release the claim, restart that pane on $DEEP_MODEL and post a handoff"; fi
         continue
       fi
       # A headless worker's pane holds a hand-started loop: restart-worker.sh would replace it with an
-      # interactive session (#702). Its loop's next session takes the dispatch instead, on its own model.
+      # interactive session (#702). Only its session is stopped; the loop's next one takes the dispatch,
+      # on the loop's own model.
       staffed="a fresh worker on the deep tier (\`$DEEP_MODEL\`) in the same worktree; the previous session is stopped"
-      [ "$headless" = true ] && staffed="this worktree's headless loop, whose next session takes it (on the loop's own model: a headless worker's pane is not restarted)"
+      [ "$headless" = true ] && staffed="this worktree's headless loop, whose next session takes it (on the loop's own model: a headless worker's pane is not restarted); the previous session is stopped"
       # Dispatch first: the dispatch file keeps every other worker's gate off the issue before the claim
       # is released (dispatch-issue.sh accepts a `working` issue whose branch the target is on). The
       # re-staff counts from here, so a part-done re-staff is still the issue's one.
       if run_step dispatch "$DISPATCH" "$n" --worktree "$wt" --note "progress re-staff: fresh worker on $DEEP_MODEL"; then
         acted_set '.issues[$n].restaffed = true' || true
         run_step release issue_release "$n" || true
-        [ "$headless" = true ] || AUTOCODER_WORKER_MODEL="$DEEP_MODEL" run_step restart restart_pane "$wt" "$pane" || true
+        if [ "$headless" = true ]; then run_step restart stop_session "$wt" "$n" || true
+        else AUTOCODER_WORKER_MODEL="$DEEP_MODEL" run_step restart restart_pane "$wt" "$pane" || true; fi
         run_step comment issue_comment "$n" --body "🔁 **Progress watchdog: re-staff** ($verdict)
 
 No progress since the last nudge or refresh. The claim is released and the issue is dispatched to $staffed. This is the issue's one re-staff: if the new worker is flagged too, the issue is escalated.
@@ -457,14 +485,14 @@ $diagnosis
 🤖 worker-progress-act.sh" || true
       fi
       [ -n "$problems" ] || event progress-restaffed "$n" "$wt" verdict="$verdict" model="$DEEP_MODEL"
-      if [ "$headless" = true ]; then finish restaffed "dispatched to $(basename "$wt"), claim released, headless worker not restarted"
+      if [ "$headless" = true ]; then finish restaffed "dispatched to $(basename "$wt"), claim released, the headless loop's session stopped"
       else finish restaffed "dispatched to $(basename "$wt"), claim released, restarted on $DEEP_MODEL"; fi
       ;;
 
     escalate)
       why="escalated by the progress watchdog"
       [ "$row_action" != escalate ] && why="flagged again after its one re-staff"
-      if [ "$DRY" = true ]; then report "$n" "$row_action" escalate dry-run "would label $LABEL, release working, $( [ "$headless" = true ] && echo "leave the headless worker running" || echo "stop ${wt:-the worker}") and notify the operator ($why)"; continue; fi
+      if [ "$DRY" = true ]; then report "$n" "$row_action" escalate dry-run "would label $LABEL, release working, $( [ "$headless" = true ] && echo "stop the headless loop's session in ${wt:-its worktree}" || echo "stop ${wt:-the worker}") and notify the operator ($why)"; continue; fi
       body="🚨 **Progress watchdog: escalated** ($verdict, $why)
 
 The worker could not make progress on this issue, so autonomous work stops here and it needs a person (\`/review-blocked\`).
@@ -482,15 +510,17 @@ $diagnosis
         report "$n" "$row_action" escalate escalate-failed "$problems; nothing changed"; RC=1; continue
       fi
       acted_set '.issues[$n].escalated_claim = $c' --arg c "$claim" || true
-      # A headless worker is not restarted (#702): its loop's next session cannot take a blocked issue.
-      [ -z "$wt" ] || [ "$headless" = true ] || run_step stop restart_pane "$wt" "$pane" || true
+      # A headless worker is not restarted (#702): only its session stops, and the loop's next one cannot
+      # take a blocked issue.
+      if [ -n "$wt" ] && [ "$headless" = true ]; then run_step stop stop_session "$wt" "$n" || true
+      elif [ -n "$wt" ]; then run_step stop restart_pane "$wt" "$pane" || true; fi
       msg="autocoder: #$n escalated ($LABEL) by the progress watchdog: $verdict, $why. $spend."
       if ! step_done notify; then
         if notify_operator "$msg" >/dev/null 2>&1; then step_put notify
         else echo "worker-progress-act: no sentinel_notify hook answered; operator, see: $msg" >&2; step_put notify; fi
       fi
       [ -n "$problems" ] || event progress-escalated "$n" "$wt" verdict="$verdict" label="$LABEL"
-      if [ "$headless" = true ]; then finish escalated "labelled $LABEL, working released, headless worker not restarted"
+      if [ "$headless" = true ]; then finish escalated "labelled $LABEL, working released, the headless loop's session stopped"
       else finish escalated "labelled $LABEL, working released${wt:+, $(basename "$wt") restarted}"; fi
       ;;
   esac

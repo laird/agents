@@ -39,6 +39,10 @@ printf 'restart model=%s args=%s\n' "${AUTOCODER_WORKER_MODEL:-}" "$*" >> "$STUB
 # A shell-loop worker: restart-worker.sh refuses an opening prompt with exit 3 (#696).
 case " $* " in *" --prompt "*) [ -z "${RESTART_SHELL_LOOP:-}" ] || { echo "--prompt is only for an interactive agent"; exit 3; } ;; esac
 EOF
+cat > "$T/bin/stop" <<'EOF'
+#!/bin/bash
+printf 'stop-session wt=%s issue=%s\n' "$1" "$2" >> "$STUB_LOG"
+EOF
 cat > "$T/bin/dispatch" <<'EOF'
 #!/bin/bash
 printf 'dispatch args=%s labels-then=%s\n' "$*" "$(sed -n 's/^labels: //p' "$ISSUES"/*/"$1".md)" >> "$STUB_LOG"
@@ -46,6 +50,7 @@ EOF
 chmod +x "$T/bin/"*
 export STUB_LOG="$T/stub.log" ISSUES="$T/.issues"
 export AUTOCODER_PROGRESS_SEND="$T/bin/send" AUTOCODER_PROGRESS_RESTART="$T/bin/restart" AUTOCODER_PROGRESS_DISPATCH="$T/bin/dispatch"
+export AUTOCODER_PROGRESS_STOP="$T/bin/stop"
 
 # ── The repository, its worktrees and the tracker ───────────────────────────────────────
 REPO="$T/repo"
@@ -238,24 +243,31 @@ RH="$(rows "$(row 901 refresh CONTEXT_SATURATED 1797058000 | with_mode headless)
            "$(row 902 restaff LOOPING 1797058000 | with_mode headless)" \
            "$(row 903 escalate OVERBUDGET 1797058000 | with_mode headless)")"
 OUT="$(run --rows - --dry-run <<<"$RH")"
-assert_contains "headless dry run: refresh posts the handoff only" "would post the handoff only (headless worker" "$OUT"
-assert_contains "headless dry run: restaff does not restart" "post a handoff (headless worker, its pane is not restarted)" "$OUT"
-assert_contains "headless dry run: escalate leaves the worker running" "leave the headless worker running" "$OUT"
+assert_contains "headless dry run: refresh stops the session only" "would post the handoff and stop the headless loop's session in $T/wt-901" "$OUT"
+assert_contains "headless dry run: restaff does not restart the pane" "stop the headless loop's session and post a handoff (its pane is not restarted)" "$OUT"
+assert_contains "headless dry run: escalate stops the session" "stop the headless loop's session in $T/wt-903" "$OUT"
+assert_eq "headless dry run: nothing stopped" "" "$(stub)"
 OUT="$(run --rows - --json <<<"$RH")"; RC=$?
 hres() { jq -r --argjson n "$1" 'select(.issue == $n) | .result' <<<"$OUT"; }
 assert_eq "headless: exit 0" "0" "$RC"
 assert_eq "headless: no pane is restarted" "" "$(grep '^restart' "$STUB_LOG")"
-assert_eq "headless refresh: commented, not restarted" "commented" "$(hres 901)"
+assert_eq "headless: each loop's session is stopped, once per issue" \
+  "stop-session wt=$T/wt-901 issue=901
+stop-session wt=$T/wt-902 issue=902
+stop-session wt=$T/wt-903 issue=903" "$(grep '^stop-session' "$STUB_LOG")"
+assert_eq "headless refresh: restarted (the session only)" "restarted" "$(hres 901)"
 assert_contains "headless refresh: the handoff is on the issue" "Handoff for #901" "$(issue_text 901)"
 assert_eq "headless refresh: the claim is kept" "1" "$(ls "$ISSUES/working/901.md" | wc -l | tr -d ' ')"
 assert_eq "headless restaff: restaffed" "restaffed" "$(hres 902)"
 assert_contains "headless restaff: still dispatched to the worktree" "dispatch args=902 --worktree $T/wt-902" "$(stub)"
 assert_not_contains "headless restaff: the claim is released" "working" "$(sed -n '/^labels/p' "$ISSUES"/*/902.md)"
 assert_contains "headless restaff: the comment says the loop takes it" "headless loop, whose next session takes it" "$(issue_text 902)"
-assert_not_contains "headless restaff: the comment does not claim a deep-tier restart" "the previous session is stopped" "$(issue_text 902)"
+assert_not_contains "headless restaff: the comment does not claim a deep-tier restart" "deep tier" "$(issue_text 902)"
 assert_eq "headless escalate: escalated" "escalated" "$(hres 903)"
 assert_contains "headless escalate: labelled" "too-complex" "$(sed -n '/^labels/p' "$ISSUES"/*/903.md)"
-assert_contains "headless escalate: the report says it was not restarted" "headless worker not restarted" "$(jq -r 'select(.issue == 903) | .detail' <<<"$OUT")"
+assert_contains "headless escalate: the report says only the session stopped" "the headless loop's session stopped" "$(jq -r 'select(.issue == 903) | .detail' <<<"$OUT")"
+OUT="$(run --rows - --json <<<"$RH")"
+assert_eq "headless: a rerun stops nothing more" "3" "$(grep -c '^stop-session' "$STUB_LOG")"
 
 # ── A restart keeps the worker on its swarm's agent (#702) ──────────────────────────────
 : > "$STUB_LOG"
@@ -274,8 +286,32 @@ assert_contains "agent: --session's manifest names the agent" "args=--worktree $
 OUT="$(run --rows - --json <<<"$(rows "$(row 911 refresh CONTEXT_SATURATED 1797059100 2026-12-14T13:00:00Z)")")"
 assert_contains "agent: without --session, the first manifest that lists the worktree" "--agent gemini" "$(stub)"
 OUT="$(run --rows - --json <<<"$(rows "$(row 912 refresh CONTEXT_SATURATED 1797059000)")")"
+assert_eq "agent: an unknown agent still restarts" "restarted 1" "$(jq -r .result <<<"$OUT") $(grep -c '^restart.*wt-912' "$STUB_LOG")"
 assert_not_contains "agent: a manifest whose agent is unknown passes none" "--agent" "$(grep 'wt-912' "$STUB_LOG")"
 rm -rf "$REPO/.autocoder"
+
+# ── stop_session for real: the loop's agent process is stopped, the loop is not (#702) ──
+: > "$STUB_LOG"
+printf -- '---\nnumber: 921\ntitle: issue 921\nlabels: [P2, working]\n---\nbody of 921\n' > "$ISSUES/working/921.md"
+git -C "$REPO" worktree add -q "$T/wt-921" -b "feature/issue-921" HEAD 2>/dev/null
+mkdir -p "$T/fakebin"
+# Short sleeps in loops, so nothing outlives the test by more than a second.
+printf '#!/bin/bash\nwhile :; do sleep 1; done\n' > "$T/fakebin/claude"
+chmod +x "$T/fakebin/claude"
+PATH="$T/fakebin:$PATH" bash -c 'claude & echo $! > "$1"; while :; do sleep 1; done' _ "$T/agent.pid" >/dev/null 2>&1 &
+LOOP_PID=$!
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$T/agent.pid" ] && break; sleep 0.2; done
+AGENT_PID="$(cat "$T/agent.pid")"
+(cd "$T/wt-921" && source "$ROOT/plugins/autocoder/scripts/worker-heartbeat-lib.sh" \
+  && AUTOCODER_OWNER_PID="$LOOP_PID" heartbeat_write working issue=921)
+assert_eq "real stop: the heartbeat is headless" "headless" "$(cd "$T/wt-921" && source "$ROOT/plugins/autocoder/scripts/worker-heartbeat-lib.sh" && heartbeat_read "$T/wt-921" | jq -r .mode)"
+OUT="$(AUTOCODER_PROGRESS_STOP= run --rows - --json <<<"$(rows "$(row 921 escalate OVERBUDGET 1797059500 | with_mode headless)")")"; RC=$?
+assert_eq "real stop: escalated, exit 0" "0 escalated" "$RC $(jq -r .result <<<"$OUT")"
+for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$AGENT_PID" 2>/dev/null || break; sleep 0.2; done
+assert_eq "real stop: the agent process is gone" "gone" "$(kill -0 "$AGENT_PID" 2>/dev/null && echo alive || echo gone)"
+assert_eq "real stop: the loop keeps running" "alive" "$(kill -0 "$LOOP_PID" 2>/dev/null && echo alive || echo gone)"
+assert_eq "real stop: no pane restarted" "" "$(grep '^restart' "$STUB_LOG")"
+kill "$LOOP_PID" "$AGENT_PID" 2>/dev/null; wait "$LOOP_PID" 2>/dev/null
 
 # A comment that cannot be posted (the issue is missing from the tracker) fails the run; the pane prompt
 # already sent is not sent again when the rerun posts it.

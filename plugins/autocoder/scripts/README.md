@@ -889,7 +889,7 @@ This is a contract. Field set **version 1**:
 | `released-tag` | `release.sh` | `tag`, `sha`, `environment` |
 | `progress-flagged` | `worker-progress-watchdog.sh`, the first time an issue is flagged in a rung of the progress ladder | `verdict`, `evidence` (first 300 characters), `cost` (tokens since the claim), `rung` |
 | `progress-nudged` | `worker-progress-act.sh`, once the nudge prompt reached the worker's pane, or its comment was posted for a headless worker | `verdict`, `pane` (`headless` when nothing was typed) |
-| `progress-refreshed` | `worker-progress-act.sh`, once the session was restarted fresh on the same claim, or its handoff was posted for a headless worker | `verdict`, `pane` (`headless` when nothing was restarted) |
+| `progress-refreshed` | `worker-progress-act.sh`, once the session was restarted fresh on the same claim (for a headless worker, once its loop's session was stopped) | `verdict`, `pane` (`headless` when the pane was not restarted) |
 | `progress-restaffed` | `worker-progress-act.sh`, after the claim is released and the issue re-dispatched to the deep tier | `verdict`, `model` |
 | `progress-escalated` | `worker-progress-act.sh`, after the issue is labelled and its claim released (an `escalated` event is recorded too) | `verdict`, `label` |
 | `ctl` | `autocoder-ctl.sh`, after each command's result (not `help` or `status`); `issue` is the target when that is an issue number, else `null` | `action`, `target`, `ok` (boolean), `exit`, `actor`, `summary` (the result's `detail`, first 200 characters) |
