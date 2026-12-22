@@ -132,8 +132,7 @@ def comments_of(issue):
     listed = [c.get("body") or "" for c in issue.get("comments") or [] if isinstance(c, dict)]
     if listed:
         return listed
-    # issues-file.py quotes every line after a comment's first with `> ` (#701); drop that quote.
-    return [re.sub(r"\n> ?", "\n", c) for c in FILE_COMMENT.split(issue.get("body") or "")[1:]]
+    return FILE_COMMENT.split(issue.get("body") or "")[1:]
 
 
 def block_reason(issue, full):

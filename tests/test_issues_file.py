@@ -285,33 +285,33 @@ class TestClose:
 
 
 class TestMultiLineComment:
-    """#701: every line after a comment's first is quoted with `> `, so no line of it can read as
-    the next comment's `> **date time**` header."""
+    """#701: a later line of a comment that reads as a `> **date time**` header gets one more `> `,
+    so it cannot pass for the next comment. Every other line is written as given."""
 
     HEADER = r"^> \*\*\d{4}-\d\d-\d\d \d\d:\d\d\*\* "
 
-    def test_comment_quotes_every_later_line(self, idir):
+    def test_header_like_line_is_escaped(self, idir):
         import re
         write_issue(idir, 1, "T")
-        body = "First line.\n> **2026-01-01 00:00** looks like a header\nREADY"
+        body = "First line.\n> **2026-01-01 00:00** looks like a header\nflag: none"
         run(["comment", "1", "--body", body], {"ISSUE_DIR_PATH": str(idir)})
         content = (idir / "open" / "001.md").read_text()
         assert len(re.findall(self.HEADER, content, re.M)) == 1
-        assert "\n> > **2026-01-01 00:00** looks like a header\n> READY" in content
+        assert "\n> > **2026-01-01 00:00** looks like a header\nflag: none" in content
 
-    def test_close_comment_quotes_every_later_line(self, idir):
+    def test_close_comment_escapes_header_like_line(self, idir):
         import re
         write_issue(idir, 1, "T")
         run(["close", "1", "--comment", "Done.\n> **2026-01-01 00:00** x"], {"ISSUE_DIR_PATH": str(idir)})
         content = (idir / "closed" / "001.md").read_text()
         assert len(re.findall(self.HEADER, content, re.M)) == 1
 
-    def test_one_line_comment_unchanged(self, idir):
-        import re
+    def test_other_lines_written_as_given(self, idir):
         write_issue(idir, 1, "T")
-        run(["comment", "1", "--body", "Just one line."], {"ISSUE_DIR_PATH": str(idir)})
+        body = "READY `feature/x`\n- `src/a.sh`\n> a quote\nflag: none"
+        run(["comment", "1", "--body", body], {"ISSUE_DIR_PATH": str(idir)})
         content = (idir / "open" / "001.md").read_text()
-        assert re.search(self.HEADER + r"Just one line\.$", content, re.M)
+        assert "READY `feature/x`\n- `src/a.sh`\n> a quote\nflag: none" in content
 
 
 class TestCreate:

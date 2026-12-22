@@ -563,12 +563,18 @@ def cmd_release(args):
         sys.exit(1)
 
 
+# A comment's header line as it lands in the body: `> **YYYY-MM-DD HH:MM** `.
+_COMMENT_HEADER_RE = re.compile(r"^> \*\*\d{4}-\d\d-\d\d \d\d:\d\d\*\*")
+
+
 def _comment_line(text: str) -> str:
-    """A comment as appended to the body: `> **date time** first line`, and every later line
-    quoted with `> ` too, so no line of the text can read as the next comment's header (#701)."""
+    """A comment as appended to the body: `> **date time** text`. A later line of the text that
+    itself reads as a header gets one more `> ` (`> > **date time** ...`), so it cannot pass for the
+    next comment; every other line is written as given (#701)."""
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     first, *rest = str(text).split("\n")
-    return f"\n> **{ts}** {first}" + "".join(f"\n> {line}" for line in rest)
+    rest = [f"> {line}" if _COMMENT_HEADER_RE.match(line) else line for line in rest]
+    return "\n".join([f"\n> **{ts}** {first}"] + rest)
 
 
 def _transition(number: int, add, remove, status: str, comment, target_bucket) -> None:
