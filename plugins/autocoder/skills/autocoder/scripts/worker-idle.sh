@@ -203,8 +203,11 @@ pane_snapshot() {
   fi
   if [ "$MUX" = "herdr" ]; then
     # Screen content plus the terminal title (carries the spinner) — same
-    # composition as the tmux snapshot.
-    herdr agent read "$1" --lines "$CAPTURE_LINES" --format text 2>/dev/null
+    # composition as the tmux snapshot. A pane that cannot be read prints nothing
+    # at all (#700): its title alone would never change, and would pass for idle.
+    local screen
+    screen="$(herdr agent read "$1" --lines "$CAPTURE_LINES" --format text 2>/dev/null)" || return 0
+    printf '%s\n' "$screen"
     herdr agent list 2>/dev/null | jq -r --arg p "$1" \
       '.result.agents[] | select(.pane_id==$p) | (.terminal_title // "")' 2>/dev/null
     return

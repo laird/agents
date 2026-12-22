@@ -109,6 +109,36 @@ else
   echo "SKIP: jq not installed, cmux checks not run"
 fi
 
+# ── herdr (#700): a stub too. A pane whose `agent read` fails while `agent list`
+#    still gives it a title is UNKNOWN, not IDLE: the title alone never changes.
+if command -v jq >/dev/null 2>&1; then
+  H=$(mktemp -d)
+  cat > "$H/herdr" <<'STUB'
+#!/bin/bash
+case "$*" in
+  "workspace list") exit 0 ;;                   # herdr_is_running's probe
+  "pane current") exit 1 ;;                     # not inside a herdr pane
+  "agent list")
+    printf '%s\n' '{"result":{"agents":[{"pane_id":"p1","agent_status":"idle","terminal_title":"zsh"},{"pane_id":"p2","agent_status":"idle","terminal_title":"claude"}]}}' ;;
+  "agent read p1 "*) printf 'IDLE_NO_WORK_AVAILABLE\n❯ \n' ;;
+  "agent read p2 "*) echo "pane not readable" >&2; exit 1 ;;
+  *) echo "unexpected: $*" >&2; exit 64 ;;
+esac
+STUB
+  chmod +x "$H/herdr"
+  hidle() {
+    env -u TMUX -u HERDR_ENV -u CMUX_WORKSPACE_ID -u CMUX_SURFACE_ID -u AUTOCODER_MUX -u AUTOCODER_TMUX_SOCKET \
+      PATH="$H:$PATH" AUTOCODER_IDLE_SETTLE_SECONDS=0.2 "$IDLE" "$@" 2>&1
+  }
+  OUT=$(hidle --mux herdr --pane p1); RC=$?
+  assert_eq "herdr: a readable finished pane is IDLE (exit 0)" "0 IDLE" "$RC $(awk '{print $2}' <<< "$OUT")"
+  OUT=$(hidle --mux herdr --pane p2); RC=$?
+  assert_eq "herdr: an unreadable pane with a title is UNKNOWN (exit 2)" "2 UNKNOWN" "$RC $(awk '{print $2}' <<< "$OUT")"
+  rm -rf "$H"
+else
+  echo "SKIP: jq not installed, herdr checks not run"
+fi
+
 if ! command -v tmux >/dev/null 2>&1; then
   echo "SKIP: tmux not installed"
   echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
