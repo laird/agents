@@ -109,12 +109,15 @@ if [ "$FORCE" != 1 ]; then
   # Another host's issue (#611): `claims.foreignHostLabels` in the main worktree's
   # .autocoder.json. Refused by name, like a blocking label.
   FOREIGN=$("$SCRIPT_DIR/foreign-host-labels.sh" "$MAIN/.autocoder.json")
-  why=$(printf '%s' "$json" | ISSUE="$ISSUE" BRANCH="$BRANCH" BRANCH_ISSUE="$BRANCH_ISSUE" FOREIGN="${FOREIGN:-[]}" python3 -I -c '
+  # A consumer's own blocking labels (#706, `claims.extraBlockingLabels`): refused
+  # exactly like the built-in ones.
+  EXTRA=$("$SCRIPT_DIR/extra-blocking-labels.sh" "$MAIN/.autocoder.json")
+  why=$(printf '%s' "$json" | ISSUE="$ISSUE" BRANCH="$BRANCH" BRANCH_ISSUE="$BRANCH_ISSUE" FOREIGN="${FOREIGN:-[]}" EXTRA="${EXTRA:-[]}" python3 -I -c '
 import json, os, sys
 d = json.load(sys.stdin)
 labels = {(l.get("name") if isinstance(l, dict) else l) for l in d.get("labels") or []}
 blocking = {"needs-approval", "needs-design", "needs-clarification", "too-complex", "blocked-external", "future", "decomposed", "blocked",
-            "awaiting-integration", "merging", "proposal"}
+            "awaiting-integration", "merging", "proposal"} | set(json.loads(os.environ["EXTRA"]))
 n, branch, branch_issue = os.environ["ISSUE"], os.environ["BRANCH"], os.environ["BRANCH_ISSUE"]
 foreign = set(json.loads(os.environ["FOREIGN"]))
 if str(d.get("state", "")).lower() != "open":

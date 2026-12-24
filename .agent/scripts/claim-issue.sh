@@ -282,13 +282,18 @@ else
   [ -n "$FOREIGN_HOST_LABELS" ] || FOREIGN_HOST_LABELS="[]"
   [ "$FOREIGN_HOST_LABELS" = "[]" ] || echo "ℹ️  Another host's labels (excluded from claiming): $FOREIGN_HOST_LABELS"
 
+  # A consumer's own blocking labels (#706): `.autocoder.json` `claims.extraBlockingLabels`
+  # in the main worktree, kept out of the pick like the built-in blocking labels below.
+  EXTRA_BLOCKING_LABELS=$("${SCRIPT_DIR}/extra-blocking-labels.sh")
+  [ -n "$EXTRA_BLOCKING_LABELS" ] || EXTRA_BLOCKING_LABELS="[]"
+
   # Ranked list of every candidate (retried in order on a race conflict).
   # issue_list --state open has already left out issues whose dependencies
   # ("Depends on: #N" lines, GitHub blocked-by) are not closed (issue-deps.sh).
   # Filter out issues with 'working' label (being worked on by another agent)
   # Also filter out issues with blocking labels (needs human review)
   # Also filter out decomposed parent issues (work on their sub-tasks instead)
-  jq -r --argjson claimed "$CLAIMED_BY_BRANCH" --argjson foreign "$FOREIGN_HOST_LABELS" '
+  jq -r --argjson claimed "$CLAIMED_BY_BRANCH" --argjson foreign "$FOREIGN_HOST_LABELS" --argjson extra "$EXTRA_BLOCKING_LABELS" '
     [.[] |
     select(
       (.labels | map(.name) | any(. == "P0" or . == "P1" or . == "P2" or . == "P3"))
@@ -296,6 +301,7 @@ else
       and (.labels | map(.name) | any(. == "needs-approval" or . == "needs-design" or . == "needs-clarification" or . == "too-complex" or . == "blocked-external" or . == "future" or . == "decomposed" or . == "awaiting-integration" or . == "merging") | not)
       and ((.number | IN($claimed[])) | not)
       and (.labels | map(.name) | any(IN($foreign[])) | not)
+      and (.labels | map(.name) | any(IN($extra[])) | not)
     ) |
     {
       number: .number,

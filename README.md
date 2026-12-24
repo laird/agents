@@ -637,6 +637,24 @@ drops a forced one. `/fix <N>` named by hand still works it. The train's
 inverse list, so configure both from the same host names. Unset or empty, the
 default, changes nothing.
 
+### Your Own Blocking Labels
+
+A label of your own that means "this waits on a named person" (a merge in a
+repository the swarm may not write, a credential, a decision) can block claims
+the way `needs-approval` does. List it in the main worktree's `.autocoder.json`:
+
+```json
+{ "claims": { "extraBlockingLabels": ["waits-on-operator"] } }
+```
+
+An issue carrying one is never a candidate for the fix-loop gate's pick or for
+`/fix` without an issue number, the GitHub backend leaves it out of the
+claimable queue, and a dispatch to it is refused with the same message as a
+built-in blocking label (`dispatch-issue.sh` unless you pass `--force`; the gate
+drops a forced one). `/fix <N>` named by hand still works it. Autocoder never
+removes the label and `/review-blocked` does not list it: whoever set it clears
+it. Unset or empty, the default, changes nothing.
+
 ### Resolving Merge Conflicts in the Merge Job
 
 When the merge job's rebase onto the integration branch stops on a conflict,

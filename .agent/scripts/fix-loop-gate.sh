@@ -294,6 +294,10 @@ TRAIN_READY_LABELS="$(jq -c 'if (.train | type) == "object"
 # and is not triaged here either: the host it is labelled for triages it.
 FOREIGN_HOST_LABELS="$(bash "${SCRIPT_DIR}/foreign-host-labels.sh" "${MAIN_WT:-.}/.autocoder.json" 2>/dev/null)" || FOREIGN_HOST_LABELS="[]"
 [ -n "$FOREIGN_HOST_LABELS" ] || FOREIGN_HOST_LABELS="[]"
+# A consumer's own blocking labels (#706): `claims.extraBlockingLabels`, kept out
+# of the pick and refused on a dispatch exactly like the built-in blocking labels.
+EXTRA_BLOCKING_LABELS="$(bash "${SCRIPT_DIR}/extra-blocking-labels.sh" "${MAIN_WT:-.}/.autocoder.json" 2>/dev/null)" || EXTRA_BLOCKING_LABELS="[]"
+[ -n "$EXTRA_BLOCKING_LABELS" ] || EXTRA_BLOCKING_LABELS="[]"
 
 # ── 2. Classify in pure python (no LLM) ──────────────────────────────────
 # Outputs one of:
@@ -308,7 +312,7 @@ FOREIGN_HOST_LABELS="$(bash "${SCRIPT_DIR}/foreign-host-labels.sh" "${MAIN_WT:-.
 classify() {
   # Note: heredoc IS python stdin; the issues JSON must come via env var
   # (heredoc overrides any `< file` redirect, so we use ALL_JSON_PATH).
-  ALL_JSON_PATH="$ALL_JSON" CLAIMED_BY_BRANCH="$CLAIMED_BY_BRANCH" TRAIN_READY_LABELS="$TRAIN_READY_LABELS" DISPATCHED_ELSEWHERE="$DISPATCHED_ELSEWHERE" FOREIGN_HOST_LABELS="$FOREIGN_HOST_LABELS" \
+  ALL_JSON_PATH="$ALL_JSON" CLAIMED_BY_BRANCH="$CLAIMED_BY_BRANCH" TRAIN_READY_LABELS="$TRAIN_READY_LABELS" DISPATCHED_ELSEWHERE="$DISPATCHED_ELSEWHERE" FOREIGN_HOST_LABELS="$FOREIGN_HOST_LABELS" EXTRA_BLOCKING_LABELS="$EXTRA_BLOCKING_LABELS" \
     CLAIM_TIERS_DIR="$SCRIPT_DIR" TIERS_CONFIG="${MAIN_WT:-.}/.autocoder.json" python3 -I - <<'PY'
 import json, os, random, sys
 sys.path.insert(0, os.environ["CLAIM_TIERS_DIR"])
@@ -342,7 +346,7 @@ BLOCKING = {
     "needs-approval", "needs-design", "needs-clarification",
     "too-complex", "blocked-external", "future", "decomposed", "blocked", "awaiting-integration",
     "merging",
-}
+} | set(json.loads(os.environ.get("EXTRA_BLOCKING_LABELS") or "[]"))   # #706
 WORKING = "working"
 PROPOSAL = "proposal"
 ENHANCEMENT = "enhancement"
@@ -714,6 +718,10 @@ dispatch_take() {
   ls="$(printf '%s' "$json" | jq -r '[.labels[]?.name] | join(" ")' 2>/dev/null)"
   local blocked="" l
   for l in $ls; do case " needs-approval needs-design needs-clarification too-complex blocked-external future decomposed blocked awaiting-integration merging proposal " in *" $l "*) blocked="$l" ;; esac; done
+  # A consumer's own blocking label (#706, claims.extraBlockingLabels): dropped the same way.
+  local extra
+  extra="$(printf '%s' "$json" | jq -r --argjson x "${EXTRA_BLOCKING_LABELS:-[]}" '[.labels[]?.name | select(IN($x[]))] | join(", ")' 2>/dev/null)" || extra=""
+  [ -z "$extra" ] || blocked="$extra"
   # Another host's issue (#611): the dispatch is dropped by name, like a blocking label.
   local foreign
   foreign="$(printf '%s' "$json" | jq -r --argjson f "${FOREIGN_HOST_LABELS:-[]}" '[.labels[]?.name | select(IN($f[]))] | join(", ")' 2>/dev/null)" || foreign=""

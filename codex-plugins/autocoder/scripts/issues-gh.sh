@@ -54,6 +54,12 @@ REQUIRED_LABEL="$(required_issue_label)"
 # deliberately absent from BLOCKED_LABELS_JSON: neither is a human-decision gate, so
 # /review-blocked must not surface them.
 BLOCKING_LABELS_JSON='["working","needs-design","needs-clarification","needs-feedback","needs-approval","too-complex","blocked-external","future","proposal","awaiting-integration","merging"]'
+# A consumer's own blocking labels (#706): `.autocoder.json` `claims.extraBlockingLabels`,
+# kept out of the claimable queue like the built-ins. Not added to BLOCKED_LABELS_JSON:
+# /review-blocked lists the built-in human gates, and these are cleared by whoever set them.
+_igh_EXTRA_BLOCKING="$(bash "${_igh_DIR}/extra-blocking-labels.sh" 2>/dev/null)" || _igh_EXTRA_BLOCKING="[]"
+_igh_MERGED="$(jq -cn --argjson a "$BLOCKING_LABELS_JSON" --argjson b "${_igh_EXTRA_BLOCKING:-[]}" '$a + ($b - $a)' 2>/dev/null)" \
+  && [ -n "$_igh_MERGED" ] && BLOCKING_LABELS_JSON="$_igh_MERGED"
 BLOCKED_LABELS_JSON='["needs-design","needs-clarification","needs-feedback","needs-approval","too-complex","blocked-external","future","proposal"]'
 
 # `open`/`working`/`blocked` used to be `gh issue list --search '...'`, which hits
