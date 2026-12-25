@@ -746,6 +746,45 @@ def test_landing_proof_refuses_a_driver_owned_value_change_master_does_not_hold(
     assert T.landing_gap(fx.cfg(), "origin/feature/member") == "rows.txt: A"
 
 
+def test_landing_proof_refuses_a_driver_owned_row_deletion_that_never_landed(fx, tmp_path):
+    """#712: a tip deletes a keyed row (rows.txt `p a e` -> `p e`) and edits a plain file. The plain edit lands
+    through a sibling; the deletion never does. Master still holding the row means the member's work is not
+    there, so it is not landed; once the row is gone from master (beside another landing's row), it is."""
+    install_keyed_driver(fx, tmp_path)
+    fx.commit_on("master", {"plain.txt": "one\n", "rows.txt": "p\na\ne\n"}, "rows")
+    fx.branch("feature/member", {"plain.txt": "one\ntwo\n", "rows.txt": "p\ne\n"})
+    fx.commit_on("master", {"plain.txt": "one\ntwo\n", "other.txt": "x\n"}, "X1 squash-landed through a sibling")
+    cfg = fx.cfg()
+    assert T.landing_proof(cfg, "origin/feature/member") == ""
+    assert T.landing_gap(cfg, "origin/feature/member") == "rows.txt: retained removed line a"
+    n = fx.ready("member", "feature/member")
+    assert fx.queue()[n]["state"] == "queue"   # still launchable: the row it deleted is still on master
+    fx.commit_on("master", {"rows.txt": "p\ne\nz\n"}, "the deletion lands, beside another landing's row")
+    assert T.landing_proof(cfg, "origin/feature/member") != ""
+
+
+def test_driver_owned_removal_check_counts_rows_and_reads_a_deleted_file(fx, tmp_path):
+    """#712: removals are counted, not looked up, so a row the tip only moved, or deleted one copy of while
+    keeping another, is not a removal; a driver-owned file the tip deleted outright must be gone from master."""
+    install_keyed_driver(fx, tmp_path)
+    attrs = (fx.work / ".gitattributes").read_text() + "gone.txt merge=keyed\n"
+    fx.commit_on("master", {".gitattributes": attrs, "plain.txt": "one\n", "rows.txt": "p\na\ne\na\n", "gone.txt": "g\n"}, "rows")
+    fx.branch("feature/move", {"plain.txt": "one\ntwo\n", "rows.txt": "a\ne\na\np\n"})   # moves p
+    fx.branch("feature/dup", {"plain.txt": "one\ntwo\n", "rows.txt": "p\ne\na\n"})       # one copy of a
+    fx.branch("feature/drop", {"plain.txt": "one\ntwo\n"})
+    sh("git", "checkout", "-q", "feature/drop", cwd=fx.work)
+    sh("git", "rm", "-q", "gone.txt", cwd=fx.work)
+    sh("git", "commit", "-q", "-m", "drop a driver-owned file", cwd=fx.work)
+    sh("git", "push", "-q", "-f", "origin", "feature/drop", cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    fx.commit_on("master", {"plain.txt": "one\ntwo\n", "rows.txt": "p\na\ne\n"}, "X1 landed; one copy of a went")
+    cfg = fx.cfg()
+    assert T.driver_owned_change_missing(cfg, cfg.ref, "origin/feature/move", ["rows.txt"]) == ""
+    assert T.driver_owned_change_missing(cfg, cfg.ref, "origin/feature/dup", ["rows.txt"]) == ""
+    assert T.driver_owned_change_missing(cfg, cfg.ref, "origin/feature/drop", ["gone.txt"]) == "gone.txt: retained removed line g"
+
+
 def test_driver_owned_check_holds_a_new_row_beside_a_restamped_one_and_odd_input(fx, tmp_path, monkeypatch):
     """#711 review: a re-stamp excuses only as many added lines as it replaced, so a row added in the same hunk
     must still be on master; an external diff tool cannot blank the check; a row that starts with `++` is a row;

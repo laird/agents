@@ -919,8 +919,8 @@ def differs_only_in_driver_owned_paths(cfg: Config, ref, tip, ref_tree, merged_t
 
 
 def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> str:
-    """`<path>: <line>` for the first change <tip> made to a driver-owned path of <paths> that <ref> does not
-    hold; "" when every such change is there (#711).
+    """`<path>: <line>` (or `<path>: retained removed line <line>`) for the first change <tip> made to a
+    driver-owned path of <paths> that <ref> does not hold; "" when every such change is there (#711, #712).
 
     A driver-owned path is set aside by the `drivers` and `lines` proofs because its re-merge is the
     driver's artefact, but the tip's own change to it is still the tip's work: a keyed row the tip added,
@@ -931,8 +931,10 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
     re-stamped stamp line, #377). Any other hunk, one that also adds or drops lines, gets no exception, so
     a member that both changed and added rows is proven only when <ref> holds them all; otherwise it stays
     in the queue. Accepted limit: a row whose value <ref> also changed, to another value, reads as
-    re-stamped; without the driver's semantics the two cannot be told apart. A row the tip deleted is not
-    checked. Lines are compared as bytes (decoded losslessly), so two rows that differ only in bytes that
+    re-stamped; without the driver's semantics the two cannot be told apart. A row the tip deleted must be
+    gone from <ref> too (#712): outside a one-for-one hunk, a removed non-blank line that <ref> holds more
+    times than <tip> does is missing work (in a one-for-one hunk the added line's check already covers it).
+    Counts, not presence, so a row the tip only moved, or one it keeps elsewhere, is not a removal. Lines are compared as bytes (decoded losslessly), so two rows that differ only in bytes that
     are not UTF-8 never match. Paths of `regeneratedMergeDrivers` are skipped: the branch's copy of a
     regenerated file is never what lands."""
     base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
@@ -943,8 +945,7 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
         driver = drivers.get(p, "")
         if driver in BUILTIN_MERGE_DRIVERS or driver in cfg.regenerated_drivers:
             continue
-        blob = subprocess.run(["git", "-C", str(cfg.repo), "cat-file", "-p", f"{ref}:{p}"], capture_output=True).stdout
-        held = {ln.rstrip("\r") for ln in blob.decode("utf-8", "surrogateescape").split("\n") if ln.strip()}
+        ref_counts, tip_counts = (_text_line_counts(cfg, f"{side}:{p}") for side in (ref, tip))
         # Bytes, decoded leniently: a driver-owned file need not be UTF-8. No external diff or textconv: the
         # hunks must be the file's own lines, as `held` is.
         raw = subprocess.run(["git", "-C", str(cfg.repo), "diff", "-U0", "--no-color", "--no-renames",
@@ -954,11 +955,30 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
         for removed, added in _diff_hunks(raw.stdout.decode("utf-8", "surrogateescape")):
             one_for_one = len(removed) == len(added)
             for i, ln in enumerate(added):
-                if ln in held or (one_for_one and removed[i] not in held):
+                if ln in ref_counts or (one_for_one and removed[i] not in ref_counts):
                     continue   # on ref, or the line it replaced was rewritten on ref too (a re-stamp)
-                shown = ln.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
-                return f"{p}: {_show_added_line(shown)}"
+                return f"{p}: {_show_added_line(_shown(ln))}"
+            if one_for_one:
+                continue
+            for ln in removed:
+                if ref_counts.get(ln, 0) > tip_counts.get(ln, 0):
+                    return f"{p}: retained removed line {_show_added_line(_shown(ln))}"
     return ""
+
+
+def _text_line_counts(cfg: Config, spec):
+    """{line: count} of <spec>'s non-blank lines, CR stripped, decoded losslessly; {} when it does not exist."""
+    blob = subprocess.run(["git", "-C", str(cfg.repo), "cat-file", "-p", spec], capture_output=True).stdout
+    counts = {}
+    for ln in blob.decode("utf-8", "surrogateescape").split("\n"):
+        if ln.strip():
+            ln = ln.rstrip("\r")
+            counts[ln] = counts.get(ln, 0) + 1
+    return counts
+
+
+def _shown(line) -> str:
+    return line.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 def _diff_hunks(diff_text):
@@ -1049,7 +1069,7 @@ def landing_gap(cfg: Config, tip, ref=None) -> str:
              and not git(cfg.repo, "rev-parse", "-q", "--verify", f"{ref}:{p}").returncode]
     missing = driver_owned_change_missing(cfg, ref, tip, owned, drivers) if owned else ""
     if missing:
-        return missing   # a driver-owned row the tip added or changed is not on ref (#711)
+        return missing   # a driver-owned row the tip added or changed is not on ref, or one it deleted still is (#711, #712)
     # Nothing missing and nothing retained: say what the re-merge does instead of implying lost work (#545).
     keep_ours = [x for d in cfg.regenerated_drivers for x in ("-c", f"merge.{d}.driver=true")]
     merged = git(cfg.repo, *keep_ours, "merge-tree", "--write-tree", "--no-messages", ref, tip)
