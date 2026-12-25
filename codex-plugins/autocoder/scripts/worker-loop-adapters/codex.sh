@@ -133,8 +133,10 @@ _codex_fix() {  # <issue> <log>
   _codex_session "$log" "$(_codex_fix_prompt "$issue" "$FIX_BRANCH" "$INTEGRATION_BRANCH" "$spec" "$note")" || rc=$?
   # The issue is still ours, so the next tick resumes it at once. Count "I could not
   # progress" as a failed pass, so the loop backs off instead of calling the model
-  # again and again. White space around the line (a trailing space, a CR) still counts.
-  if [ "$rc" -eq 0 ] && printf '%s\n' "$CODEX_LAST" | tr -d '\r' | grep -qE '^[[:space:]]*IDLE_NO_WORK_AVAILABLE[[:space:]]*$'; then
+  # again and again. Only the last non-blank line counts, as the prompt asks; white
+  # space around it (a trailing space, a CR) does not matter.
+  if [ "$rc" -eq 0 ] && printf '%s\n' "$CODEX_LAST" | tr -d '\r' | awk 'NF { l = $0 } END { print l }' \
+       | grep -qE '^[[:space:]]*IDLE_NO_WORK_AVAILABLE[[:space:]]*$'; then
     echo "codex adapter: codex made no progress on #$issue" >&2
     rc=1
   fi

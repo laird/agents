@@ -188,6 +188,13 @@ OUT=$(loop "$LOOP" --agent codex --sleep 4 --max-iterations 1)
 LOOP_ENV=()
 check "no progress: the idle answer counts with white space and a CR around it" "backing off 60s," "$(backoffs "$OUT")"
 
+new_repo quoted_sentinel
+add_issue 1 P1
+LOOP_ENV=(STUB_SAY="The prompt said to print"$'\n'"IDLE_NO_WORK_AVAILABLE"$'\n'"if stuck, but the fix is committed.")
+OUT=$(loop "$LOOP" --agent codex --sleep 4 --max-iterations 1)
+LOOP_ENV=()
+check "work: the sentinel on an earlier line is not an idle answer" "" "$(backoffs "$OUT")"
+
 new_repo refused
 OUT=$(loop "$LOOP" --agent codex --sleep 4 --max-iterations 1 --issue 99); RC=$?
 check "refused claim: codex is not started" 0 "$(calls)"
