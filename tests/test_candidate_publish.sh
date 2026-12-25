@@ -235,14 +235,18 @@ REAL_GIT=$(command -v git); mkdir -p "$TMP/slow"
 # a push that would land its ref later (#713).
 cat > "$TMP/slow/git" <<STUB
 #!/bin/bash
-case "\$* " in *push*"\$SLOW_PUSH"*) echo "\$\$ \$*" >> "$TMP/stalled"; : > "$TMP/pushing"; sleep 20 ;; esac
+case "\$* " in *push*"\$SLOW_PUSH"*)
+  [ -z "\$SLOW_DEAF" ] || trap '' TERM   # a push that ignores SIGTERM, as ssh can
+  echo "\$\$ \$*" >> "$TMP/stalled"; : > "$TMP/pushing"; sleep 20 ;; esac
 exec "$REAL_GIT" "\$@"
 STUB
 chmod +x "$TMP/slow/git"
 stalled_left() {  # <pattern>: the stalled calls matching it that are still running
   local pid args
   while read -r pid args; do
-    case "$args" in *"$1"*) kill -0 "$pid" 2>/dev/null && echo "$pid" ;; esac
+    case "$args" in *"$1"*)  # a zombie is not running
+      case "$(ps -o stat= -p "$pid" 2>/dev/null)" in ''|Z*) ;; *) echo "$pid" ;; esac ;;
+    esac
   done < "$TMP/stalled"
 }
 slow() {  # <push to stall> <id> <ready file>
@@ -262,6 +266,10 @@ slow ":refs/heads/master" mslow "$TMP/pushing" "echo '::autocoder::judge=PASS::'
 eq "signal during the integration push: ends it at once" "143 prompt soon $S1 " "$GOT $(tip) $(cands)"; drop_cands
 eq "signal during the integration push: the push is not left running" "" "$(stalled_left "$S2:refs/heads/master")"
 unstall
+SLOW_DEAF=1 slow ":refs/heads/cand/" cdeaf "$TMP/pushing" true
+eq "signal during a push that ignores SIGTERM: ends it at once" "143 prompt soon " "$GOT $(cands)"
+eq "signal during a push that ignores SIGTERM: the push is killed" "" "$(stalled_left "$S2:refs/heads/cand/")"
+unstall; drop_cands
 slow " :refs/heads/cand/" dslow "$TMP/pids" "$LONG_JUDGE"
 eq "signal while the delete stalls: the caller is not held up" "143 prompt soon " "$GOT $(judge_left)"; unstall; drop_cands
 # A judge that is still starting can lose the first TERM; left alone it would run on, or hang on the

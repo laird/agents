@@ -172,9 +172,13 @@ _cand_push() {
     # group's id: a signal to _cand_pid alone would leave the push running, to land its ref after the
     # publisher has gone (#713). With no timeout(1), git runs here, in _cand_pid itself.
     if command -v timeout >/dev/null 2>&1; then
-      for c in setsid perl timeout; do
-        eval "$c() { echo \"\$BASHPID\" > \"\$_cand_tmp/push.pgid\"; exec $c \"\$@\"; }"
-      done
+      # The pid of the process that is about to exec; bash 3.2 (macOS) has no BASHPID.
+      _cand_lead() {
+        local me="${BASHPID:-}"
+        [ -n "$me" ] || me=$(exec sh -c 'echo "$PPID"')
+        echo "$me" > "$_cand_tmp/push.pgid"
+      }
+      for c in setsid perl timeout; do eval "$c() { _cand_lead; exec $c \"\$@\"; }"; done
     else
       git() { exec git "$@"; }
     fi
@@ -207,9 +211,11 @@ _cand_interrupted() {  # returns 30
       left=1; [ "$n" -lt 3 ] || _cand_signal_group KILL
     fi
     # A push that took the signal before it had its group got only the TERM to _cand_pid, which
-    # does not reach it. Its group is the push alone, so a TERM again is harmless (#713).
+    # does not reach it. Its group is the push alone, so a TERM again is harmless, and a push that
+    # ignores TERM is killed at the bound like the rest (#713).
     if g=$(_cand_push_group) && kill -s 0 -- "-$g" 2>/dev/null; then
-      left=1; [ "$n" -ge 3 ] || kill -s TERM -- "-$g" 2>/dev/null
+      left=1
+      if [ "$n" -ge 3 ]; then kill -s KILL -- "-$g" 2>/dev/null; else kill -s TERM -- "-$g" 2>/dev/null; fi
     fi
     # A job that is still starting has no group yet, and may have dropped the first TERM: bash loses
     # a signal that reaches a subshell before its traps are reset. Signal it again. Only while it
