@@ -227,8 +227,14 @@ assert_not_contains "a log past --max-age-min is not a row" "#510 " "$OUT"
 assert_contains "the live log inside the bound is still a row" "#707 PASS 12m" "$OUT"
 GETS=$(grep -cE '^\++TRACE issue_get 5[12][0-9]' "$TRACE")
 assert_eq "no tracker read for a log past --max-age-min" "0" "$GETS"
-OUT=$(run --dry-run --max-age-min 0 --logs "$T/logs2/*.log")
+# The same trace with the bound off does show those reads, so the zero above is not vacuous.
+OUT=$(PATH="$T/bin:$PATH" TMUX_ARGV_CAPTURE="$T/argv" IDLE_PROBE_CAPTURE="$T/probes" \
+  AUTOCODER_WORKER_IDLE="$T/bin/worker-idle" VERDICT_WATCHDOG_STATE_DIR="$T/state" AUTOCODER_MUX_SUBMIT_DELAY=0 \
+  AUTOCODER_ISSUE_EVENTS="$T/events.jsonl" HOME="$T/home" PS4='+TRACE ' \
+  bash -x "$SCRIPT" --repo "$REPO" --mux tmux --dry-run --max-age-min 0 --logs "$T/logs2/*.log" 2>"$TRACE")
 assert_contains "--max-age-min 0 turns the bound off" "#521 PASS 2880m" "$OUT"
+GETS=$(grep -cE '^\++TRACE issue_get 5[12][0-9]' "$TRACE")
+assert_eq "with the bound off, each old log is a tracker read (12)" "12" "$GETS"
 OUT=$(run --max-age-min soon 2>&1); RC=$?
 [ "$RC" = "2" ] && pass "a non-numeric --max-age-min is a usage refusal" || fail "--max-age-min soon: exit $RC: $OUT"
 
