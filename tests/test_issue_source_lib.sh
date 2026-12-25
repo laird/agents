@@ -69,6 +69,17 @@ assert_eq "$ISSUE_BACKEND" "" "jira needs no custom backend override"
 resolve_effective_issue_source jira "" "$MAIN"
 assert_eq "$ISSUE_SOURCE" "jira" "jira accepted as CLI source"
 
+# #714: a relative --issue-dir is relative to the operator's logical $PWD, so a link the
+# operator stands in is still in the path for agent_issue_dir_allow to see.
+mkdir -p "$TMP/victim"; ln -s "$TMP/victim" "$MAIN/planted"
+got=$(cd "$MAIN/planted" && resolve_effective_issue_source file "x" "$MAIN" && printf '%s' "$ISSUE_DIR_PATH")
+assert_eq "$got" "$MAIN/planted/x" "relative CLI issue dir keeps the logical path through a link"
+got=$(cd "$MAIN/planted" && resolve_effective_issue_source file "../x" "$MAIN" && printf '%s' "$ISSUE_DIR_PATH")
+assert_eq "$got" "$MAIN/x" "relative CLI issue dir with .. is logical, as cd is"
+got=$(cd "$MAIN/planted" && PWD=/nowhere resolve_effective_issue_source file "x" "$MAIN" && printf '%s' "$ISSUE_DIR_PATH")
+assert_eq "$got" "$(cd "$TMP/victim" && pwd -P)/x" "a PWD that is not the current directory is not used"
+rm "$MAIN/planted"
+
 if resolve_effective_issue_source notreal "" "$MAIN" 2>/dev/null; then
   echo "FAIL: unsupported CLI issue source should fail" >&2
   exit 1

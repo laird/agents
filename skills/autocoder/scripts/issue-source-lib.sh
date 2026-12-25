@@ -34,9 +34,20 @@ print(value)
 PY
 }
 
+# _issue_source_abs_path <path> [base]: <path> made absolute, against <base> when given.
+# With no <base>, a relative <path> is taken against the operator's logical $PWD, not the
+# physical cwd (#714): the physical cwd has already lost any link the operator stands in,
+# so a link planted in the checkout could not be seen by agent_issue_dir_allow. $PWD is
+# used only while it names the current directory, as bash itself checks it.
 _issue_source_abs_path() {
   local path="$1"
   local base="${2:-}"
+  if [ -z "$base" ]; then
+    case "$path" in
+      /*) ;;
+      *) case "$PWD" in /*) [ "$PWD" -ef . ] && base="$PWD" ;; esac ;;
+    esac
+  fi
   python3 -I - "$path" "$base" <<'PY'
 import os
 import sys

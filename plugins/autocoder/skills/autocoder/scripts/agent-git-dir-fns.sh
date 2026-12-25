@@ -112,7 +112,9 @@ _agent_issue_dir_record() {
 # or an agent can plant that link, so the operator did not choose where it leads.
 agent_issue_dir_allow() {
   local main dir file tops planted
-  main=$(cd "$1" 2>/dev/null && pwd -P) && dir=$(cd "$2" 2>/dev/null && pwd -P) || return 1
+  # Both <dir> and the walk below resolve physically (cd -P; `..` after a link is its
+  # target's parent), so they always reach the same directory (#714).
+  main=$(cd -P "$1" 2>/dev/null && pwd -P) && dir=$(cd -P "$2" 2>/dev/null && pwd -P) || return 1
   [ "$dir" != "$main/.issues" ] || return 0
   tops=$(git -C "$main" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
   [ -n "$tops" ] || tops="$main"
@@ -123,7 +125,7 @@ import os, sys
 path, tops = sys.argv[1], [os.path.realpath(t) for t in sys.argv[2].split("\n") if t]
 def inside(p):
     return any(p == t or p.startswith(t.rstrip("/") + "/") for t in tops)
-todo = [c for c in os.path.abspath(path).split("/") if c][::-1]
+todo = [c for c in os.path.join(os.getcwd(), path).split("/") if c][::-1]
 cur, hops = "/", 0
 while todo:
     c = todo.pop()

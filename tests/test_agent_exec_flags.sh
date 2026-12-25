@@ -107,6 +107,21 @@ allow "$MAIN" "$TMP/chain" 2>/dev/null; is "an operator link that resolves throu
 allow "$MAIN" "$TMP/rel chain" 2>/dev/null; is "so is a relative one" "$?" 1
 is "and neither target is approved" "$(issue_dir "$LINKED" 2>/dev/null)" ""
 ln -s . "$MAIN/self"; allow "$MAIN" "$MAIN/self" 2>/dev/null; is "a planted link back into the same checkout is refused" "$?" 1
+# #714: `..` after a planted link is the target's parent, for cd and for the walk alike.
+# The text-collapsed "$MAIN/x" does not exist, so a logical cd fell back to the physical one.
+mkdir "$TMP/x"; allow "$MAIN" "$MAIN/planted/../x" 2>/dev/null; is "a planted link followed by .. is refused" "$?" 1
+(cd "$MAIN" && allow "$MAIN" "planted/../x") 2>/dev/null; is "so is a relative one" "$?" 1
+rmdir "$TMP/x"
+# The operator stands in a planted link and names a relative --issue-dir (#714).
+rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
+mkdir -p "$SHARED/x"
+printf '{"issueSource":"file"}' > "$MAIN/.autocoder.json"
+(cd "$MAIN/planted" && source "$REPO_ROOT/plugins/autocoder/scripts/issue-source-lib.sh" \
+  && resolve_effective_issue_source file x "$MAIN" && allow "$MAIN" "$ISSUE_DIR_PATH") 2>/dev/null
+is "a relative --issue-dir from inside a planted link is refused" "$?" 1
+is "and nothing is recorded" "$(cat "$XDG_STATE_HOME/autocoder/codex-issue-dirs" 2>/dev/null)" ""
+rmdir "$SHARED/x"
+printf '{"issueSource":"file","issueDir":"%s"}' "$SHARED" > "$MAIN/.autocoder.json"
 rm "$MAIN/planted" "$MAIN/self" "$TMP/alias" "$TMP/own link" "$TMP/chain" "$TMP/rel chain"
 rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"; allow "$TMP/repo" "$SHARED"
 is "an approval for another project does not count" "$(issue_dir "$LINKED" 2>/dev/null)" ""
