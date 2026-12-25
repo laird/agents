@@ -729,6 +729,31 @@ def test_landing_proof_refuses_a_driver_owned_value_change_master_does_not_hold(
     assert T.landing_gap(fx.cfg(), "origin/feature/member") == "rows.txt: A"
 
 
+def test_driver_owned_check_holds_a_new_row_beside_a_restamped_one_and_odd_input(fx, tmp_path, monkeypatch):
+    """#711 review: a re-stamp excuses only as many added lines as it replaced, so a row added in the same hunk
+    must still be on master; an external diff tool cannot blank the check; a row that starts with `++` is a row;
+    a driver-owned file that is not UTF-8 gives a verdict instead of an exception."""
+    install_keyed_driver(fx, tmp_path)
+    fx.commit_on("master", {"plain.txt": "one\n"}, "a plain file")
+    fx.branch("feature/mixed", {"plain.txt": "one\ntwo\n", "rows.txt": "p\nA\nb\ne\n"})   # a -> A, and adds b
+    fx.branch("feature/plus", {"plain.txt": "one\ntwo\n", "rows.txt": "p\na\ne\n++x\n"})
+    fx.branch("feature/latin", {"plain.txt": "one\ntwo\n"})
+    sh("git", "checkout", "-q", "feature/latin", cwd=fx.work)
+    (fx.work / "rows.txt").write_bytes(b"p\na\ne\ncaf\xe9\n")   # a Latin-1 row: not UTF-8
+    sh("git", "commit", "-q", "-am", "a Latin-1 row", cwd=fx.work)
+    sh("git", "push", "-q", "-f", "origin", "feature/latin", cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    fx.commit_on("master", {"plain.txt": "one\ntwo\n", "rows.txt": "p\nA2\ne\n"}, "X1 landed; another landing changed a")
+    cfg = fx.cfg()
+    assert T.landing_proof(cfg, "origin/feature/mixed") == ""
+    assert T.landing_gap(cfg, "origin/feature/mixed") == "rows.txt: b"
+    assert T.landing_proof(cfg, "origin/feature/plus") == ""
+    assert T.landing_proof(cfg, "origin/feature/latin") == ""
+    monkeypatch.setenv("GIT_EXTERNAL_DIFF", "true")
+    assert T.landing_proof(cfg, "origin/feature/mixed") == ""
+
+
 def test_landing_proof_refuses_a_reorder_in_a_file_no_driver_owns(fx):
     """A line-order difference in a plain file is the branch's own change (git's own drivers never reorder), so
     a branch that sorts a file and has not landed is not landed."""

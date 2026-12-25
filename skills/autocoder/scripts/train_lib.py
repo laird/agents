@@ -926,9 +926,12 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
     driver's artefact, but the tip's own change to it is still the tip's work: a keyed row the tip added,
     or a row whose value it changed, must be on <ref>, or the member's other changes can land while the
     row never does. Per hunk of <tip>'s diff from its merge base: each non-blank line it adds must be in
-    <ref>'s copy, unless the hunk replaces base lines that <ref> no longer holds either (the landing
-    rewrote the same lines: a re-stamped stamp line, #377). Paths of `regeneratedMergeDrivers` are skipped:
-    the branch's copy of a regenerated file is never what lands."""
+    <ref>'s copy, except that when <ref> holds none of the base lines the hunk replaced (the landing
+    rewrote the same lines: a re-stamped stamp line, #377), up to that many of its added lines may differ;
+    any further added line, a pure addition, must still be there. Accepted limit: a row whose value <ref>
+    also changed, to another value, reads as re-stamped; without the driver's semantics the two cannot be
+    told apart. A row the tip deleted is not checked. Paths of `regeneratedMergeDrivers` are skipped: the
+    branch's copy of a regenerated file is never what lands."""
     base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
     if not base:
         return ""
@@ -938,14 +941,18 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
         if driver in BUILTIN_MERGE_DRIVERS or driver in cfg.regenerated_drivers:
             continue
         held = set(_nonblank_lines(cfg, f"{ref}:{p}"))
-        diff = git(cfg.repo, "diff", "-U0", "--no-color", "--no-renames", base, tip, "--", p).stdout
-        for removed, added in _diff_hunks(diff):
+        # Bytes, decoded leniently: a driver-owned file need not be UTF-8. No external diff or textconv: the
+        # hunks must be the file's own lines, as `held` is.
+        raw = subprocess.run(["git", "-C", str(cfg.repo), "diff", "-U0", "--no-color", "--no-renames",
+                              "--no-ext-diff", "--no-textconv", base, tip, "--", p], capture_output=True)
+        if raw.returncode != 0:
+            return f"{p}: its change could not be read"
+        for removed, added in _diff_hunks(raw.stdout.decode("utf-8", "replace")):
+            # ref rewrote every line this hunk replaced: that many added lines may be the driver's re-stamp
+            restamped = len(removed) if removed and not any(ln in held for ln in removed) else 0
             missing = [ln for ln in added if ln not in held]
-            if not missing:
-                continue
-            if removed and not any(ln in held for ln in removed):
-                continue   # ref rewrote the lines this hunk replaced: the driver's re-stamp, not a lost change
-            return f"{p}: {_show_added_line(missing[0])}"
+            if len(missing) > restamped:
+                return f"{p}: {_show_added_line(missing[restamped] if restamped else missing[0])}"
     return ""
 
 
@@ -956,8 +963,8 @@ def _diff_hunks(diff_text):
         if ln.startswith("@@"):
             cur = ([], [])
             hunks.append(cur)
-        elif cur is None or ln.startswith(("---", "+++")):
-            continue
+        elif cur is None:
+            continue   # the file header (one path per diff): its ---/+++ lines come before the first hunk
         elif ln.startswith("-") and ln[1:].strip():
             cur[0].append(ln[1:].rstrip("\r"))
         elif ln.startswith("+") and ln[1:].strip():
