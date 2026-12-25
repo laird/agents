@@ -113,8 +113,9 @@ _agent_issue_dir_record() {
 agent_issue_dir_allow() {
   local main dir file tops planted
   # Both <dir> and the walk below resolve physically (cd -P; `..` after a link is its
-  # target's parent), so they always reach the same directory (#714).
-  main=$(cd -P "$1" 2>/dev/null && pwd -P) && dir=$(cd -P "$2" 2>/dev/null && pwd -P) || return 1
+  # target's parent), and a relative <dir> against the cwd alone (no CDPATH), so they
+  # always reach the same directory (#714).
+  main=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) && dir=$(CDPATH= cd -P -- "$2" 2>/dev/null && pwd -P) || return 1
   [ "$dir" != "$main/.issues" ] || return 0
   tops=$(git -C "$main" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
   [ -n "$tops" ] || tops="$main"

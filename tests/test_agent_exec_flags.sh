@@ -111,6 +111,8 @@ ln -s . "$MAIN/self"; allow "$MAIN" "$MAIN/self" 2>/dev/null; is "a planted link
 # The text-collapsed "$MAIN/x" does not exist, so a logical cd fell back to the physical one.
 mkdir "$TMP/x"; allow "$MAIN" "$MAIN/planted/../x" 2>/dev/null; is "a planted link followed by .. is refused" "$?" 1
 (cd "$MAIN" && allow "$MAIN" "planted/../x") 2>/dev/null; is "so is a relative one" "$?" 1
+mkdir -p "$SHARED/y"; (cd "$TMP" && CDPATH="$MAIN" allow "$MAIN" "planted/y") 2>/dev/null
+is "a relative dir is not looked up on CDPATH, past the walk" "$?" 1; rmdir "$SHARED/y"
 rmdir "$TMP/x"
 # The operator stands in a planted link and names a relative --issue-dir (#714).
 rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
