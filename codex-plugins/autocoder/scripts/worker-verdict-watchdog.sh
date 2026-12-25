@@ -15,6 +15,8 @@
 # .autocoder.json, AUTOCODER_VERDICT_LOGS, or --logs):
 #   1. Reads the issue number from the log's name (--issue-regex: the first run of three or
 #      more digits), and keeps only the NEWEST log of each issue (an older log is superseded).
+#      The logs are judged newest first, so the live run is judged before a host's old ones, and
+#      a log older than --max-age-min is skipped without a row or a tracker read (#708).
 #   2. Reads the verdict: the last line matching --pattern (default: `^=== (prebank|pre-check|
 #      pre-gate-check)[^:]*: (PASS|FAIL)`), its FIRST PASS or FAIL token (the rest of the line
 #      may name the other word), timed by the log's mtime (the verdict line is the run's last write). No such line: the run is RUNNING while some process still
@@ -43,7 +45,10 @@
 #   worker-verdict-watchdog.sh --json       the rows as a JSON array (one object per judged log)
 #   Options: --repo DIR (default: this checkout's main worktree), --logs GLOB (repeatable),
 #            --pattern RE, --issue-regex RE, --ready-regex RE, --stale-min N (10),
-#            --dead-min N (15), --cooldown N (seconds, 1800), --mux tmux|cmux|herdr
+#            --dead-min N (15), --max-age-min N (4320, three days; 0 = no bound),
+#            --cooldown N (seconds, 1800), --mux tmux|cmux|herdr
+#   --loop reads the configuration once, at start; to pick up a change to .autocoder.json, restart
+#   it, or run one --once pass per interval from the caller instead.
 #
 # Environment:
 #   AUTOCODER_VERDICT_LOGS       space-separated log globs (below the config, above nothing)
@@ -76,7 +81,7 @@ die() { echo "worker-verdict-watchdog: $*" >&2; exit 2; }
 MODE=once; DRY=false; JSON=false; INTERVAL=120
 REPO=""; LOG_GLOBS=(); PATTERN=""; ISSUE_RE='[0-9]{3,}'; MUX="${AUTOCODER_MUX:-}"
 READY_RE='^\W*(\[[^\]]*\]\s*)?(\w+:\s*)?READY\b'
-STALE_MIN=""; DEAD_MIN=""; COOLDOWN="${VERDICT_WATCHDOG_COOLDOWN:-1800}"
+STALE_MIN=""; DEAD_MIN=""; MAX_AGE_MIN=""; COOLDOWN="${VERDICT_WATCHDOG_COOLDOWN:-1800}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --once) MODE=once; shift ;;
@@ -91,6 +96,7 @@ while [ $# -gt 0 ]; do
     --ready-regex) READY_RE="$2"; shift 2 ;;
     --stale-min) STALE_MIN="$2"; shift 2 ;;
     --dead-min) DEAD_MIN="$2"; shift 2 ;;
+    --max-age-min) MAX_AGE_MIN="$2"; shift 2 ;;
     --cooldown) COOLDOWN="$2"; shift 2 ;;
     --mux) MUX="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
@@ -135,7 +141,10 @@ fi
 [ -n "$PATTERN" ] || PATTERN="${AUTOCODER_VERDICT_PATTERN:-$(config_value 'd["workers"]["verdictPattern"]' '^=== (prebank|pre-check|pre-gate-check)[^:]*: (PASS|FAIL)')}"
 [ -n "$STALE_MIN" ] || STALE_MIN="$(config_value 'd["workers"]["verdictStaleMin"]' 10)"
 [ -n "$DEAD_MIN" ] || DEAD_MIN="$(config_value 'd["workers"]["verdictDeadMin"]' 15)"
-[[ "$STALE_MIN" =~ ^[0-9]+$ ]] && [[ "$DEAD_MIN" =~ ^[0-9]+$ ]] && [[ "$COOLDOWN" =~ ^[0-9]+$ ]] || die "--stale-min, --dead-min and --cooldown take whole numbers"
+# A log older than this is past any unread-verdict window: it is skipped before any tracker read (#708).
+[ -n "$MAX_AGE_MIN" ] || MAX_AGE_MIN="$(config_value 'd["workers"]["verdictMaxAgeMin"]' 4320)"
+[[ "$STALE_MIN" =~ ^[0-9]+$ ]] && [[ "$DEAD_MIN" =~ ^[0-9]+$ ]] && [[ "$MAX_AGE_MIN" =~ ^[0-9]+$ ]] && [[ "$COOLDOWN" =~ ^[0-9]+$ ]] \
+  || die "--stale-min, --dead-min, --max-age-min and --cooldown take whole numbers"
 WORKER_IDLE="${AUTOCODER_WORKER_IDLE:-$SCRIPT_DIR/worker-idle.sh}"
 STATE_DIR="${VERDICT_WATCHDOG_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/autocoder/verdict-watchdog}"
 # The defaults are assigned first: a `}` inside a `${var:-default}` would end the expansion at `#{issue}`.
@@ -175,11 +184,16 @@ seen_since() { # seen_since <issue> <epoch> <worktree-or-empty>
     if [ "${head_ts:-0}" -gt "$at" ]; then echo "commit after the verdict"; return 0; fi
   fi
   json="$(issue_get "$n" 2>/dev/null)" || { echo "tracker unreadable"; return 1; }
-  ISSUE_JSON="$json" python3 -I - "$at" "$READY_RE" <<'PY'
-import datetime, json, os, re, sys
+  # The JSON goes in on stdin, not the environment: a long thread is larger than the kernel's
+  # per-string limit (128 KiB), and python3 then fails with "Argument list too long" (#708).
+  printf '%s' "$json" | python3 -I -c "$SEEN_PY" "$at" "$READY_RE"
+}
+# read -d '', not $(cat <<heredoc): bash 3.2 misparses an apostrophe in a heredoc inside $(...).
+read -r -d '' SEEN_PY <<'PY' || true
+import datetime, json, re, sys
 at = int(sys.argv[1]); ready = re.compile(sys.argv[2])
 try:
-    d = json.loads(os.environ["ISSUE_JSON"])
+    d = json.loads(sys.stdin.read())
 except Exception:
     print("tracker unreadable"); sys.exit(1)
 def ts(s):
@@ -204,7 +218,6 @@ if later:
     print("comment after the verdict"); sys.exit(0)
 print("no READY, comment or commit since the verdict"); sys.exit(1)
 PY
-}
 pane_idle() { # 0 idle, 1 busy, 2 unknown
   "$WORKER_IDLE" --pane "$1" ${MUX:+--mux "$MUX"} >/dev/null 2>&1
   case $? in 0) return 0 ;; 1) return 1 ;; *) return 2 ;; esac
@@ -254,9 +267,14 @@ tick() {
     taken="$taken$n "; newest="$newest$n	$f
 "
   done < <(for f in "${files[@]}"; do printf '%s\t%s\n' "$(file_mtime "$f")" "$f"; done | sort -rn | cut -f2-)
+  # Judged in that order, newest first: the live run comes before a host's old logs (#708). The
+  # list is in mtime order, so the first log past --max-age-min ends the pass: it and every log
+  # after it are older than any unread-verdict window, and are skipped without a row or a tracker read.
   while IFS=$'\t' read -r n f; do
     [ -n "$n" ] || continue
-    mtime="$(file_mtime "$f")"; age=$(( (now - mtime) / 60 )); at="$(iso_of "$mtime")"
+    mtime="$(file_mtime "$f")"; age=$(( (now - mtime) / 60 ))
+    if [ "$MAX_AGE_MIN" -gt 0 ] && [ "$age" -ge "$MAX_AGE_MIN" ]; then break; fi
+    at="$(iso_of "$mtime")"
     # The FIRST PASS|FAIL token of the last matching line: the verdict follows the prefix the pattern
     # anchors, and the rest of the line may name the other word (a FAIL line that says "paste the PASS block").
     verdict="$(grep -E "$PATTERN" "$f" 2>/dev/null | tail -1 | grep -oE 'PASS|FAIL' | head -1)"
@@ -290,7 +308,7 @@ tick() {
     else
       row "$n" "$verdict" "$age" "$wt" "$pane" no yes SEND-FAILED "send_agent_prompt returned $? (a consent dialog, or the pane is gone)" "$f"
     fi
-  done < <(printf '%s' "$newest" | sort -n)
+  done < <(printf '%s' "$newest")
   return 0
 }
 

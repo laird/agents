@@ -25,6 +25,8 @@ You stay in charge. Anything an agent cannot decide on its own, such as an uncle
 
 It suits a team or solo developer with more well-defined issues than time, who wants steady progress on bugs and small features while keeping a human in the loop on direction.
 
+How Autocoder works and how to use it: [docs/autocoder.md](docs/autocoder.md). Interactive guide: [Autocoder Guide](https://autocoder-guide-wydk.pages.grok.bot/).
+
 ### Which one do I want?
 
 | If you want to… | Use |
@@ -202,7 +204,7 @@ Complete modernization workflow with multi-agent orchestration. See the [Moderni
 
 ### Plugin 2: Autocoder
 
-Autonomous issue resolution (GitHub, Jira, Azure DevOps, or file-backed trackers) with intelligent testing, quality automation, multi-agent swarm support, and human-in-the-loop proposal system. See the [Autocoder README](plugins/autocoder/README.md) for full documentation.
+Autonomous issue resolution (GitHub, Jira, Azure DevOps, or file-backed trackers) with intelligent testing, quality automation, multi-agent swarm support, and human-in-the-loop proposal system. See the [Autocoder README](plugins/autocoder/README.md) for full documentation, [docs/autocoder.md](docs/autocoder.md) for how the system works and how to use it, and the interactive [Autocoder Guide](https://autocoder-guide-wydk.pages.grok.bot/).
 
 **Get help:** `/autocoder-help`
 

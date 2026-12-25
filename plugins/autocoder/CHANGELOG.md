@@ -7,7 +7,7 @@ every manifest at once (Version Management in `docs/maintaining.md`).
 
 ## [Unreleased]
 
-## [4.75.0] - 2026-12-24
+## [4.75.0] - 2026-12-25
 
 ### Added
 
@@ -347,6 +347,9 @@ every manifest at once (Version Management in `docs/maintaining.md`).
   Workers no longer claim, read and release an issue that waits on a person on
   every tick. The new `extra-blocking-labels.sh` reads the list for all four
   places. It defaults to empty, so nothing changes until you set it.
+
+- `/manager-resume` lists the other agent panes in the repo root in its brief
+  (`manager-guard.sh panes`). It never closes one (#709).
 
 - `/brainstorm-issue` offers the optional nlyu-pm (PM Toolkit) plugin's
   product-definition path on a feature or `needs-design` issue, in place of
@@ -1143,6 +1146,24 @@ every manifest at once (Version Management in `docs/maintaining.md`).
 - A tmux worker heartbeat now records its tmux server's socket, and a lookup by pane only matches a heartbeat from the caller's server (`AUTOCODER_TMUX_SOCKET`, else `$TMUX`). Before, two tmux servers on one host could both have a `%3`, and the lookup could return the other server's worker (#704).
 
 - `manager-watch.sh` no longer ignores a stop signal. Its SIGTERM/SIGINT/SIGHUP handler raised `SystemExit`; a signal that landed while Python ran a deallocator (`Popen.__del__`) was printed as "Exception ignored" and the watch kept running, holding its lock against the next manager (and hanging `tests/test_manager_watch.sh` in a merge gate). The handler now sets a flag the loop checks, the poll sleep is cut into short naps so the stop stays prompt, and a second signal during shutdown can no longer cut short the stop of a slow event source. `tests/test_manager_watch.sh` now fails, instead of hanging, when a watch outlives SIGTERM by 10s (#705).
+
+- `worker-verdict-watchdog.sh` judges the pre-check logs newest first, so the live run is judged before a host's old logs instead of after them (#708).
+- `worker-verdict-watchdog.sh` skips a log older than `workers.verdictMaxAgeMin` / `--max-age-min` (default 4320, three days; 0 turns it off) before any tracker read, so old logs cannot slow the pass (#708).
+- `worker-verdict-watchdog.sh` passes the issue JSON to its seen check on stdin, so an issue thread over 128 KiB no longer fails with "Argument list too long" and reads as unseen (#708).
+
+- After a restart, `/monitor-loop` will not start a second manager loop in a repo
+  where another live manager is still ticking. Each monitor-workers heartbeat now
+  records its writer's pid and pane (`manager-guard.sh heartbeat`). The loop
+  checks that before scheduling, even when the manifest names the caller, and
+  claims the heartbeat at once so a second manager starting minutes later is
+  refused too. A
+  heartbeat whose writer has exited, which is what a restart leaves, does not stop
+  it. Quota failover clears the owner when it moves the manager (#709).
+
+- `tests/test_retro_apply_shared.sh` no longer fails on every release branch
+  (#710). It required `changelog.d/150.md`, which a release folds into
+  `CHANGELOG.md` and deletes. It now accepts the #150 entry in either place and
+  still fails when neither has it.
 
 - A pane started by a launcher script (`start-parallel-agents.sh`, `add-worker.sh`,
   `restart-worker.sh`, `idle-sentinel.sh`, and the headless `claude-worker-loop.sh`)

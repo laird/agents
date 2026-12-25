@@ -77,9 +77,16 @@ for f in plugins/autocoder/commands/retro.md .agent/workflows/retro.md \
          .pi/skills/autocoder-references/command-mapping.md; do
   grep -qF '/retro-apply' "$ROOT/$f" && ok "$f mentions /retro-apply" || bad "$f does not mention /retro-apply"
 done
-# The change is recorded in a changelog fragment, not CHANGELOG.md (#465).
-grep -qF '#150' "$ROOT/plugins/autocoder/changelog.d/150.md" 2>/dev/null \
-  && ok "changelog fragment 150.md notes #150" || bad "no changelog fragment notes #150"
+# The change is recorded in a changelog fragment (#465). A release folds the
+# fragments into CHANGELOG.md and removes them, so on a release branch the entry
+# lives there instead (#710). Fail only when neither place notes #150.
+if grep -qF '#150' "$ROOT/plugins/autocoder/changelog.d/150.md" 2>/dev/null; then
+  ok "changelog fragment 150.md notes #150"
+elif grep -qF '(#150)' "$ROOT/plugins/autocoder/CHANGELOG.md" 2>/dev/null; then
+  ok "CHANGELOG.md notes #150 (fragment folded by a release)"
+else
+  bad "neither changelog fragment 150.md nor CHANGELOG.md notes #150"
+fi
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

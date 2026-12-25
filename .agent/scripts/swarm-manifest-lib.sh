@@ -62,6 +62,22 @@ pid_is_agent_daemon() {
   grep -Eqx -- '--managed-daemon(=.*)?' <<< "$argv"
 }
 
+# agent_ancestor_pid: the calling agent's own pid. A script run from an agent's
+# tool runner is a short-lived child of it, so walk up to the first agent CLI.
+# Prints nothing and returns 1 when no ancestor is one.
+agent_ancestor_pid() {
+  local pid=$PPID comm i
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || break
+    comm=$(ps -o comm= -p "$pid" 2>/dev/null | sed 's/^ *//; s/ *$//')
+    case "${comm##*/}" in
+      claude|codex|gemini|droid|pi|grok|node|claude-*)
+        pid_is_agent_daemon "$pid" || { echo "$pid"; return 0; } ;;   # a shared daemon is nobody's agent (#534)
+    esac
+    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  done
+  return 1
+}
 # _pid_under <pid> <space-separated pids> — true when <pid> descends from one of them.
 _pid_under() {
   local p="$1" set=" $2 " i

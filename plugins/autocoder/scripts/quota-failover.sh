@@ -467,7 +467,10 @@ launch_manager_pane() {
   fi
   update_manager_manifest "$manifest" "$mux" "$new" "$session" || true
   mkdir -p "$root/.autocoder"
-  : >> "$root/.autocoder/manager-heartbeat" || true
+  # A fresh line with no owner (#709): the manager that ran out of quota may still
+  # be alive, and its pid in the heartbeat would stop the new one's /monitor-loop.
+  printf '%s quota-failover: manager moved to %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$new" \
+    > "$root/.autocoder/manager-heartbeat" 2>/dev/null || true
   printf '%s\n' "$new"
 }
 

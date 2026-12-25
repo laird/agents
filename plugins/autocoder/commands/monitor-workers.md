@@ -472,8 +472,9 @@ worker-verdict-watchdog --dry-run       # the same decisions, nothing sent
 ```
 
 It reads the pre-check logs the project names (`workers.verdictLogs` globs in
-`.autocoder.json`, with `verdictPattern`, `verdictStaleMin` and `verdictDeadMin`), keeps the
-newest log per issue, and for a verdict older than the stale window that no READY, comment or
+`.autocoder.json`, with `verdictPattern`, `verdictStaleMin`, `verdictDeadMin` and
+`verdictMaxAgeMin`), keeps the newest log per issue, judges them newest first, skips a log
+older than `verdictMaxAgeMin` (default three days) without reading the tracker, and for a verdict older than the stale window that no READY, comment or
 commit followed, on a pane `worker-idle` calls IDLE, sends the pane the verdict and the log
 path (once per log per cooldown). A log with no verdict that no process holds open past the
 dead window is nudged to re-run in the foreground. A busy pane, a running log, a fresh or
@@ -1422,7 +1423,13 @@ As the very last action of every monitor-workers run — after the Step 8 report
 `.autocoder/manager-heartbeat` with an ISO timestamp and a one-line outcome summary:
 
 ```bash
-printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "<one-line outcome summary>" > .autocoder/manager-heartbeat
+# manager-guard.sh adds this session's pid and pane after the timestamp (#709), so a
+# second /monitor-loop in this repo can tell a live manager from a restarted one.
+if [ -f "${SCRIPT_DIR:-}/manager-guard.sh" ]; then
+  bash "$SCRIPT_DIR/manager-guard.sh" heartbeat "<one-line outcome summary>"
+else
+  printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "<one-line outcome summary>" > .autocoder/manager-heartbeat
+fi
 ```
 
 The summary is this iteration's outcome, e.g. `dispatched #123 to wt-2, released 1

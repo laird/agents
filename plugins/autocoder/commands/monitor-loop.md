@@ -140,6 +140,42 @@ echo "  • Deploy to ey-staging when all work completes"
 echo ""
 ```
 
+### Refuse a second manager loop
+
+One repo runs one monitor loop (#709). After a restart, a restored manager pane and a
+manager the sentinel started can both reach this command, and the manifest may already
+name the newer one while the older one still ticks. So this check reads the heartbeat
+instead: each `/autocoder:monitor-workers` iteration ends by writing
+`.autocoder/manager-heartbeat` with its writer's pid and pane. When a different process
+that is still alive wrote one within 3x the interval, `manager-guard.sh check` names
+that pane and exits 3. **Then stop here:** report its message and why, schedule nothing,
+register nothing, and close no pane. A heartbeat whose writer has exited (a restart), a
+stale one, or this session's own never stops the loop. When the check passes, `--claim`
+writes this session's heartbeat at once, so a second manager that reaches this command
+before the first iteration ends is refused as well. This is the loop's one claim, written
+when the loop starts; each iteration still writes its own heartbeat last (monitor-workers
+Step 9).
+
+```bash
+GUARD_SH=$(
+  for d in "$(pwd)/.agent/scripts" \
+           "$(pwd)/plugins/autocoder/scripts" \
+           "$(pwd)/.claude-plugin/plugins/autocoder/scripts"; do
+    if [ -f "$d/manager-guard.sh" ]; then echo "$d/manager-guard.sh"; exit 0; fi
+  done
+  find "$HOME/.claude/plugins/cache" -type f -name manager-guard.sh -path "*/autocoder/*" -not -path "*/skills/*" 2>/dev/null \
+    | awk -F/ '{print $(NF-2) "\t" $0}' | sort -V -t$'\t' -k1,1 | tail -1 | cut -f2-
+)
+if [ -n "$GUARD_SH" ]; then
+  bash "$GUARD_SH" check --interval "${INTERVAL_MINUTES:-15}" --claim
+  GUARD_RC=$?
+  if [ "$GUARD_RC" -eq 3 ]; then
+    echo "🛑 Another manager is already running this repo's monitor loop; not starting a second one."
+    exit 3
+  fi
+fi
+```
+
 ### Register in the swarm manifest
 
 ```bash

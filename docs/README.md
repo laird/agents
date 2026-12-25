@@ -10,3 +10,4 @@ This directory contains general documentation for the project.
 - **`CODEX.md`**: Codex skill and runtime-script integration.
 - **`DROID.md`**: Factory Droid integration (skills, custom droids, plugins, runtime scripts).
 - **`DROID-INSTALL.md`**: Quick-start Droid installation instructions.
+- **`autocoder.md`**: How Autocoder works and how to use it, from a single `/fix` through swarms, merge trains, and watchdogs. Interactive companion: [Autocoder Guide](https://autocoder-guide-wydk.pages.grok.bot/).

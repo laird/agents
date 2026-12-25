@@ -131,22 +131,6 @@ PY
   esac
 fi
 
-# The agent's own pid: the shell running this script is a short-lived child of
-# the agent's tool runner, so walk up to the first agent CLI. Prints nothing and
-# returns 1 when no ancestor is one.
-agent_ancestor_pid() {
-  local pid=$PPID comm i
-  for i in 1 2 3 4 5 6 7 8 9 10; do
-    [ -n "$pid" ] && [ "$pid" -gt 1 ] 2>/dev/null || break
-    comm=$(ps -o comm= -p "$pid" 2>/dev/null | sed 's/^ *//; s/ *$//')
-    case "${comm##*/}" in
-      claude|codex|gemini|droid|pi|grok|node|claude-*)
-        pid_is_agent_daemon "$pid" || { echo "$pid"; return 0; } ;;   # a shared daemon is nobody's agent (#534)
-    esac
-    pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
-  done
-  return 1
-}
 # The caller's own agent first (#534): the marker scan picks the topmost, oldest
 # carrier of AUTOCODER_MANAGER, which can be a process that merely inherited it.
 [ -n "$PID" ] || PID=$(agent_ancestor_pid) || PID=""

@@ -2,6 +2,8 @@
 
 Autonomous GitHub issue resolution system with infinite loop support.
 
+How Autocoder works and how to use it: [docs/autocoder.md](../../docs/autocoder.md). Interactive guide: [Autocoder Guide](https://autocoder-guide-wydk.pages.grok.bot/).
+
 ![Autocoder Architecture](../../agents-architecture.png)
 
 ## ⚠️ Compatibility Notice

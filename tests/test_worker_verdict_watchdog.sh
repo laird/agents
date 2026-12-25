@@ -203,6 +203,57 @@ file_808 "> **2000-01-01 00:00**$SP
 [swarm] READY \`feature/issue-808\` from long ago"
 assert_eq "a READY in a comment from before the verdict is not seen" "no" "$(field_of "$(run --json --dry-run)" 808 seen)"
 
+# ── Newest first, and an age bound before any tracker read (#708) ─────────────────────────
+# A host keeps old pre-check logs for issues long since closed. The live run is judged first,
+# and a log past --max-age-min is skipped before any tracker read, so it cannot delay the pass.
+mkdir -p "$T/logs2"
+# Their numbers sort below the live issue's, so an issue-number order would judge them first.
+for n in 510 511 512 513 514 515 516 517 518 519 520 521; do
+  verdict_log "../logs2/prebank-$n.log" PASS $(( 2 * 24 * 60 ))   # two days old: inside the default bound
+done
+verdict_log ../logs2/prebank-707.log PASS 12                     # the live run: unread, idle pane
+OUT=$(run --once --logs "$T/logs2/*.log")
+FIRST=$(printf '%s\n' "$OUT" | grep -m1 -E '^\[[^]]*\] #[0-9]+ ')
+assert_contains "the fresh unread verdict is the first row of the pass, ahead of the old logs" "#707 PASS 12m wt=$T/wt-707 pane=%707 seen=no idle=yes -> NUDGED (sent to %707)" "$FIRST"
+assert_contains "an old log inside the bound is still judged (after the live one)" "#510 PASS 2880m" "$OUT"
+# Past the bound: no row. A row for a number with no issue file would read the tracker first
+# (seen_since runs before the worktree check), so no row means no tracker read.
+TRACE="$T/trace"
+OUT=$(PATH="$T/bin:$PATH" TMUX_ARGV_CAPTURE="$T/argv" IDLE_PROBE_CAPTURE="$T/probes" \
+  AUTOCODER_WORKER_IDLE="$T/bin/worker-idle" VERDICT_WATCHDOG_STATE_DIR="$T/state" AUTOCODER_MUX_SUBMIT_DELAY=0 \
+  AUTOCODER_ISSUE_EVENTS="$T/events.jsonl" HOME="$T/home" PS4='+TRACE ' \
+  bash -x "$SCRIPT" --repo "$REPO" --mux tmux --dry-run --max-age-min 60 --logs "$T/logs2/*.log" 2>"$TRACE")
+assert_not_contains "a log past --max-age-min is not a row" "#510 " "$OUT"
+assert_contains "the live log inside the bound is still a row" "#707 PASS 12m" "$OUT"
+GETS=$(grep -cE '^\++TRACE issue_get 5[12][0-9]' "$TRACE")
+assert_eq "no tracker read for a log past --max-age-min" "0" "$GETS"
+# The same trace with the bound off does show those reads, so the zero above is not vacuous.
+OUT=$(PATH="$T/bin:$PATH" TMUX_ARGV_CAPTURE="$T/argv" IDLE_PROBE_CAPTURE="$T/probes" \
+  AUTOCODER_WORKER_IDLE="$T/bin/worker-idle" VERDICT_WATCHDOG_STATE_DIR="$T/state" AUTOCODER_MUX_SUBMIT_DELAY=0 \
+  AUTOCODER_ISSUE_EVENTS="$T/events.jsonl" HOME="$T/home" PS4='+TRACE ' \
+  bash -x "$SCRIPT" --repo "$REPO" --mux tmux --dry-run --max-age-min 0 --logs "$T/logs2/*.log" 2>"$TRACE")
+assert_contains "--max-age-min 0 turns the bound off" "#521 PASS 2880m" "$OUT"
+GETS=$(grep -cE '^\++TRACE issue_get 5[12][0-9]' "$TRACE")
+assert_eq "with the bound off, each old log is a tracker read (12)" "12" "$GETS"
+OUT=$(run --max-age-min soon 2>&1); RC=$?
+[ "$RC" = "2" ] && pass "a non-numeric --max-age-min is a usage refusal" || fail "--max-age-min soon: exit $RC: $OUT"
+
+# ── An issue thread larger than the kernel's per-string limit still reads as seen (#708) ──
+# The issue JSON once went to python3 through the environment; past 128 KiB that is
+# "Argument list too long", and a worker that did act read as seen=no (a false nudge).
+python3 - "$ISSUES/working/808.md" "$(date -u '+%Y-%m-%d %H:%M')" <<'PY'
+import sys
+path, now = sys.argv[1:]
+old = "".join(f"> **2000-01-01 00:00** an old note {i} " + "x" * 200 + "\n" for i in range(1000))
+open(path, "w").write("---\ntitle: issue 808\nlabels: [P2, working]\n---\nbody of 808\n\n" + old
+                      + f"> **{now}** picked up the verdict, pushing\n")
+PY
+SIZE=$(wc -c < "$ISSUES/working/808.md" | tr -d ' ')
+[ "$SIZE" -gt 131072 ] && pass "the issue thread is over 128 KiB ($SIZE bytes)" || fail "the fixture is only $SIZE bytes"
+OUT=$(run --json --dry-run)
+assert_eq "a thread over 128 KiB with a later comment reads seen=yes" "yes" "$(field_of "$OUT" 808 seen)"
+assert_eq "and says why" "comment after the verdict" "$(field_of "$OUT" 808 detail)"
+
 # ── Refusals ─────────────────────────────────────────────────────────────────────────────
 OUT=$(PATH="$T/bin:$PATH" HOME="$T/home" bash "$SCRIPT" --repo "$T/nowhere" 2>&1); RC=$?
 [ "$RC" = "2" ] && pass "a missing repository is a usage refusal (exit 2)" || fail "missing repo: exit $RC: $OUT"
