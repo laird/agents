@@ -355,8 +355,9 @@ worker-verdict-watchdog --dry-run       # the same decisions, nothing sent
 ```
 
 It reads the pre-check logs the project names (`workers.verdictLogs` globs in
-`.autocoder.json`, with `verdictPattern`, `verdictStaleMin` and `verdictDeadMin`), keeps the
-newest log per issue, and for a verdict older than the stale window that no READY, comment or
+`.autocoder.json`, with `verdictPattern`, `verdictStaleMin`, `verdictDeadMin` and
+`verdictMaxAgeMin`), keeps the newest log per issue, judges them newest first, skips a log
+older than `verdictMaxAgeMin` (default three days) without reading the tracker, and for a verdict older than the stale window that no READY, comment or
 commit followed, on a pane `worker-idle` calls IDLE, sends the pane the verdict and the log
 path (once per log per cooldown). A log with no verdict that no process holds open past the
 dead window is nudged to re-run in the foreground. A busy pane, a running log, a fresh or
