@@ -181,6 +181,13 @@ OUT=$(loop "$LOOP" --agent codex --sleep 4 --max-iterations 1)
 LOOP_ENV=()
 check "no progress: codex's idle answer backs off instead of spinning" "backing off 60s," "$(backoffs "$OUT")"
 
+new_repo noprogress_ws
+add_issue 1 P1
+LOOP_ENV=(STUB_SAY="  IDLE_NO_WORK_AVAILABLE "$'\r')
+OUT=$(loop "$LOOP" --agent codex --sleep 4 --max-iterations 1)
+LOOP_ENV=()
+check "no progress: the idle answer counts with white space and a CR around it" "backing off 60s," "$(backoffs "$OUT")"
+
 new_repo refused
 OUT=$(loop "$LOOP" --agent codex --sleep 4 --max-iterations 1 --issue 99); RC=$?
 check "refused claim: codex is not started" 0 "$(calls)"
