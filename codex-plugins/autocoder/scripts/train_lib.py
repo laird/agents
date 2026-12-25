@@ -926,12 +926,15 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
     driver's artefact, but the tip's own change to it is still the tip's work: a keyed row the tip added,
     or a row whose value it changed, must be on <ref>, or the member's other changes can land while the
     row never does. Per hunk of <tip>'s diff from its merge base: each non-blank line it adds must be in
-    <ref>'s copy, except that when <ref> holds none of the base lines the hunk replaced (the landing
-    rewrote the same lines: a re-stamped stamp line, #377), up to that many of its added lines may differ;
-    any further added line, a pure addition, must still be there. Accepted limit: a row whose value <ref>
-    also changed, to another value, reads as re-stamped; without the driver's semantics the two cannot be
-    told apart. A row the tip deleted is not checked. Paths of `regeneratedMergeDrivers` are skipped: the
-    branch's copy of a regenerated file is never what lands."""
+    <ref>'s copy. The one exception is a hunk that replaces N lines with N lines: its i-th added line may be
+    absent when <ref> no longer holds the i-th line it replaced either (the landing rewrote that line: a
+    re-stamped stamp line, #377). Any other hunk, one that also adds or drops lines, gets no exception, so
+    a member that both changed and added rows is proven only when <ref> holds them all; otherwise it stays
+    in the queue. Accepted limit: a row whose value <ref> also changed, to another value, reads as
+    re-stamped; without the driver's semantics the two cannot be told apart. A row the tip deleted is not
+    checked. Lines are compared as bytes (decoded losslessly), so two rows that differ only in bytes that
+    are not UTF-8 never match. Paths of `regeneratedMergeDrivers` are skipped: the branch's copy of a
+    regenerated file is never what lands."""
     base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
     if not base:
         return ""
@@ -940,19 +943,21 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
         driver = drivers.get(p, "")
         if driver in BUILTIN_MERGE_DRIVERS or driver in cfg.regenerated_drivers:
             continue
-        held = set(_nonblank_lines(cfg, f"{ref}:{p}"))
+        blob = subprocess.run(["git", "-C", str(cfg.repo), "cat-file", "-p", f"{ref}:{p}"], capture_output=True).stdout
+        held = {ln.rstrip("\r") for ln in blob.decode("utf-8", "surrogateescape").split("\n") if ln.strip()}
         # Bytes, decoded leniently: a driver-owned file need not be UTF-8. No external diff or textconv: the
         # hunks must be the file's own lines, as `held` is.
         raw = subprocess.run(["git", "-C", str(cfg.repo), "diff", "-U0", "--no-color", "--no-renames",
                               "--no-ext-diff", "--no-textconv", base, tip, "--", p], capture_output=True)
         if raw.returncode != 0:
             return f"{p}: its change could not be read"
-        for removed, added in _diff_hunks(raw.stdout.decode("utf-8", "replace")):
-            # ref rewrote every line this hunk replaced: that many added lines may be the driver's re-stamp
-            restamped = len(removed) if removed and not any(ln in held for ln in removed) else 0
-            missing = [ln for ln in added if ln not in held]
-            if len(missing) > restamped:
-                return f"{p}: {_show_added_line(missing[restamped] if restamped else missing[0])}"
+        for removed, added in _diff_hunks(raw.stdout.decode("utf-8", "surrogateescape")):
+            one_for_one = len(removed) == len(added)
+            for i, ln in enumerate(added):
+                if ln in held or (one_for_one and removed[i] not in held):
+                    continue   # on ref, or the line it replaced was rewritten on ref too (a re-stamp)
+                shown = ln.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+                return f"{p}: {_show_added_line(shown)}"
     return ""
 
 

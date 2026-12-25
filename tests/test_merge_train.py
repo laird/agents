@@ -747,11 +747,41 @@ def test_driver_owned_check_holds_a_new_row_beside_a_restamped_one_and_odd_input
     fx.commit_on("master", {"plain.txt": "one\ntwo\n", "rows.txt": "p\nA2\ne\n"}, "X1 landed; another landing changed a")
     cfg = fx.cfg()
     assert T.landing_proof(cfg, "origin/feature/mixed") == ""
-    assert T.landing_gap(cfg, "origin/feature/mixed") == "rows.txt: b"
+    assert T.landing_gap(cfg, "origin/feature/mixed") == "rows.txt: A"   # neither A nor b is on master; the hunk also adds a line, so no re-stamp
     assert T.landing_proof(cfg, "origin/feature/plus") == ""
     assert T.landing_proof(cfg, "origin/feature/latin") == ""
+    assert T.landing_gap(cfg, "origin/feature/latin") == "rows.txt: caf\ufffd"
     monkeypatch.setenv("GIT_EXTERNAL_DIFF", "true")
     assert T.landing_proof(cfg, "origin/feature/mixed") == ""
+
+
+def test_driver_owned_restamp_excuses_only_a_one_for_one_replacement(fx, tmp_path):
+    """#711 review round 2: a hunk that changes two rows and adds a third is not a re-stamp, so master holding
+    neither old row does not excuse the new one; and a non-UTF-8 row master holds with OTHER invalid bytes is
+    not the tip's row. A one-for-one rewrite of a row master also rewrote still reads as landed (#377)."""
+    install_keyed_driver(fx, tmp_path)
+    fx.commit_on("master", {"plain.txt": "one\n", "rows.txt": "p\na\nc\ne\n"}, "rows a and c")
+    fx.branch("feature/grow", {"plain.txt": "one\ntwo\n", "rows.txt": "p\nA\nC\nb\ne\n"})
+    fx.branch("feature/swap", {"plain.txt": "one\ntwo\n", "rows.txt": "p\nA\nc\ne\n"})
+    fx.branch("feature/bytes", {"plain.txt": "one\ntwo\n"})
+    sh("git", "checkout", "-q", "feature/bytes", cwd=fx.work)
+    (fx.work / "rows.txt").write_bytes(b"p\na\nc\ne\ncaf\xe9\n")
+    sh("git", "commit", "-q", "-am", "a Latin-1 row", cwd=fx.work)
+    sh("git", "push", "-q", "-f", "origin", "feature/bytes", cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    sh("git", "checkout", "-q", "master", cwd=fx.work)
+    sh("git", "pull", "-q", "origin", "master", cwd=fx.work)
+    (fx.work / "plain.txt").write_text("one\ntwo\n")
+    (fx.work / "rows.txt").write_bytes(b"p\nA2\nC\ne\ncaf\xe8\n")   # a and c rewritten; another Latin-1 row
+    sh("git", "commit", "-q", "-am", "X1 landed; other landings rewrote a and c", cwd=fx.work)
+    sh("git", "push", "-q", "origin", "master", cwd=fx.work)
+    sh("git", "fetch", "-q", "origin", cwd=fx.work)
+    cfg = fx.cfg()
+    assert T.landing_proof(cfg, "origin/feature/grow") == ""
+    assert T.landing_gap(cfg, "origin/feature/grow") == "rows.txt: A"
+    assert T.landing_proof(cfg, "origin/feature/bytes") == ""
+    assert T.landing_proof(cfg, "origin/feature/swap") != ""   # A for a, one for one, and master rewrote a
 
 
 def test_landing_proof_refuses_a_reorder_in_a_file_no_driver_owns(fx):
