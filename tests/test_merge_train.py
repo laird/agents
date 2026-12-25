@@ -699,6 +699,36 @@ def test_landing_proof_refuses_a_reordered_keyed_file_that_lost_the_members_row(
     assert fx.queue()[n]["state"] == "queue"   # still launchable: its work is not there
 
 
+def test_landing_proof_refuses_a_driver_owned_row_that_never_landed(fx, tmp_path):
+    """#711: a tip edits a plain file (X1) and adds a row to a keyed-row file (X2). X1 lands through another
+    branch, X2 never does. The re-merge differs from master only in the driver-owned file, which used to read
+    as `drivers (ignored ...)`, closing the issue while the row was not on master. The tip's own row must be
+    there; the gap names it. Once the row lands too, the member is landed again."""
+    install_keyed_driver(fx, tmp_path)
+    fx.commit_on("master", {"plain.txt": "one\n"}, "a plain file")
+    fx.branch("feature/member", {"plain.txt": "one\ntwo\n"})
+    fx.commit_on("feature/member", {"rows.txt": "p\na\ne\nr\n"}, "a row the landing never carries")
+    fx.commit_on("master", {"plain.txt": "one\ntwo\n", "other.txt": "x\n"}, "X1 squash-landed through a sibling")
+    cfg = fx.cfg()
+    assert T.landing_proof(cfg, "origin/feature/member") == ""
+    assert T.landing_gap(cfg, "origin/feature/member") == "rows.txt: r"
+    n = fx.ready("member", "feature/member")
+    assert fx.queue()[n]["state"] == "queue"   # still launchable: its row is not there
+    fx.commit_on("master", {"rows.txt": "p\na\ne\nr\nz\n"}, "the row lands, beside another landing's")
+    assert T.landing_proof(cfg, "origin/feature/member") != ""
+
+
+def test_landing_proof_refuses_a_driver_owned_value_change_master_does_not_hold(fx, tmp_path):
+    """#711: a tip that CHANGES a keyed row's value (base line replaced) is landed only when master holds the new
+    value: master still holding the old row means the change was lost, not re-stamped."""
+    install_keyed_driver(fx, tmp_path)
+    fx.commit_on("master", {"plain.txt": "one\n"}, "a plain file")
+    fx.branch("feature/member", {"plain.txt": "one\ntwo\n", "rows.txt": "p\nA\ne\n"})
+    fx.commit_on("master", {"plain.txt": "one\ntwo\n", "other.txt": "x\n"}, "X1 squash-landed through a sibling")
+    assert T.landing_proof(fx.cfg(), "origin/feature/member") == ""
+    assert T.landing_gap(fx.cfg(), "origin/feature/member") == "rows.txt: A"
+
+
 def test_landing_proof_refuses_a_reorder_in_a_file_no_driver_owns(fx):
     """A line-order difference in a plain file is the branch's own change (git's own drivers never reorder), so
     a branch that sorts a file and has not landed is not landed."""

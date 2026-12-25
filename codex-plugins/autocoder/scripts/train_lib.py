@@ -730,6 +730,8 @@ def lines_present_in_conflicted_paths(cfg: Config, ref, tip, ref_tree, merged_tr
     differing = {p for p in differing if not owned(p)}
     if not conflicted or not differing <= conflicted:
         return [], []
+    if ignored and driver_owned_change_missing(cfg, ref, tip, ignored, drivers):
+        return [], []   # a driver-owned path is set aside only when the tip's own change to it landed (#711)
     base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
     if not base:
         return [], []
@@ -911,7 +913,56 @@ def differs_only_in_driver_owned_paths(cfg: Config, ref, tip, ref_tree, merged_t
     owned = lambda p: drivers.get(p, "") not in BUILTIN_MERGE_DRIVERS
     if not all(owned(p) for p in paths) or all(owned(p) for p in own):
         return []
+    if driver_owned_change_missing(cfg, ref, tip, paths, drivers):
+        return []
     return paths
+
+
+def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> str:
+    """`<path>: <line>` for the first change <tip> made to a driver-owned path of <paths> that <ref> does not
+    hold; "" when every such change is there (#711).
+
+    A driver-owned path is set aside by the `drivers` and `lines` proofs because its re-merge is the
+    driver's artefact, but the tip's own change to it is still the tip's work: a keyed row the tip added,
+    or a row whose value it changed, must be on <ref>, or the member's other changes can land while the
+    row never does. Per hunk of <tip>'s diff from its merge base: each non-blank line it adds must be in
+    <ref>'s copy, unless the hunk replaces base lines that <ref> no longer holds either (the landing
+    rewrote the same lines: a re-stamped stamp line, #377). Paths of `regeneratedMergeDrivers` are skipped:
+    the branch's copy of a regenerated file is never what lands."""
+    base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
+    if not base:
+        return ""
+    drivers = drivers if drivers is not None else merge_driver_attrs(cfg, ref, list(paths))
+    for p in sorted(paths):
+        driver = drivers.get(p, "")
+        if driver in BUILTIN_MERGE_DRIVERS or driver in cfg.regenerated_drivers:
+            continue
+        held = set(_nonblank_lines(cfg, f"{ref}:{p}"))
+        diff = git(cfg.repo, "diff", "-U0", "--no-color", "--no-renames", base, tip, "--", p).stdout
+        for removed, added in _diff_hunks(diff):
+            missing = [ln for ln in added if ln not in held]
+            if not missing:
+                continue
+            if removed and not any(ln in held for ln in removed):
+                continue   # ref rewrote the lines this hunk replaced: the driver's re-stamp, not a lost change
+            return f"{p}: {_show_added_line(missing[0])}"
+    return ""
+
+
+def _diff_hunks(diff_text):
+    """[(removed, added)] per hunk of a `git diff -U0`, each the hunk's non-blank lines."""
+    hunks, cur = [], None
+    for ln in diff_text.split("\n"):
+        if ln.startswith("@@"):
+            cur = ([], [])
+            hunks.append(cur)
+        elif cur is None or ln.startswith(("---", "+++")):
+            continue
+        elif ln.startswith("-") and ln[1:].strip():
+            cur[0].append(ln[1:].rstrip("\r"))
+        elif ln.startswith("+") and ln[1:].strip():
+            cur[1].append(ln[1:].rstrip("\r"))
+    return hunks
 
 
 def _line_counts(cfg: Config, spec):
@@ -982,6 +1033,11 @@ def landing_gap(cfg: Config, tip, ref=None) -> str:
         retained = _first_retained_removal(ref_counts, removed_lines)
         if retained is not None:
             return f"{p}: retained removed line {_show_added_line(retained)}"
+    owned = [p for p in paths if drivers.get(p, "") not in BUILTIN_MERGE_DRIVERS
+             and not git(cfg.repo, "rev-parse", "-q", "--verify", f"{ref}:{p}").returncode]
+    missing = driver_owned_change_missing(cfg, ref, tip, owned, drivers) if owned else ""
+    if missing:
+        return missing   # a driver-owned row the tip added or changed is not on ref (#711)
     # Nothing missing and nothing retained: say what the re-merge does instead of implying lost work (#545).
     keep_ours = [x for d in cfg.regenerated_drivers for x in ("-c", f"merge.{d}.driver=true")]
     merged = git(cfg.repo, *keep_ours, "merge-tree", "--write-tree", "--no-messages", ref, tip)
