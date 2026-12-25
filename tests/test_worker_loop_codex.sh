@@ -127,8 +127,9 @@ add_issue 1 P1
 MAIN="$R"; R="$TMP/linked-wt"; git -C "$MAIN" worktree add -q -b wt "$R"
 cp "$MAIN/.autocoder.json" "$R/"
 OUT=$(loop "$LOOP" --agent codex --sleep 1 --max-iterations 1)
-check "linked worktree: both git dirs are granted" \
-  "--ask-for-approval never exec --sandbox workspace-write --add-dir $GD --add-dir $GD/worktrees/linked-wt -C $R" "$(cat "$STUB_DIR/codex.log")"
+# With the file backend the main checkout's issue directory is granted too (#652).
+check "linked worktree: both git dirs and the issue dir are granted" \
+  "--ask-for-approval never exec --sandbox workspace-write --add-dir $GD --add-dir $GD/worktrees/linked-wt --add-dir $MAIN/.issues -C $R" "$(cat "$STUB_DIR/codex.log")"
 
 # ── 3. Flags and model ────────────────────────────────────────────────────
 new_repo flags
