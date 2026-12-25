@@ -463,7 +463,7 @@ Based on retrospective analysis of RawRabbit modernization, 5 evidence-based imp
 
 | Version | Date | Changes |
 |---------|------|---------|
-| Unreleased | since 2026-11-28 | Merge-train hardening landed after 4.74.0 and not yet released: the train plans, queues and gates in its own per-user scratch, refuses scratch or state directories that another user can write to or that sit behind an untrusted symlink, and reseeds a scratch seed directory that holds entries it does not own (#589–#596); quota failover switches a pane once per limit (#590); the gate and dispatch triage step reads and writes issues through the issue layer (#591). Entries collect in `plugins/autocoder/changelog.d/` until the next release folds them into the changelog. |
+| 3.89.0 | 2026-12-24 | **Autocoder v4.75.0**: the release folds the changes since 4.74.0, among them candidate-mode publishing (the gated tree is pushed to a landing ref and the integration branch is fast-forwarded only when the judge passes), merge-train hardening and quota-failover fixes. The entries are in `plugins/autocoder/CHANGELOG.md`. |
 | 3.88.0 | 2026-11-28 | **Autocoder v4.74.0**: `autocoder-ctl quota` reports how much each agent provider has left, and the manager reads it every cycle. |
 | 3.87.0 | 2026-11-28 | **Autocoder v4.73.0**: the launchers start a swarm on an agent that can run. |
 | 3.86.0 | 2026-11-27 | **Autocoder v4.72.0**: self-improvement decisions stay inside one comparison (#434); the merge-train plan no longer drops a labelled item silently when its tracker call fails. |

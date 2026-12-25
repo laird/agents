@@ -7,6 +7,8 @@ every manifest at once (Version Management in `docs/maintaining.md`).
 
 ## [Unreleased]
 
+## [4.75.0] - 2026-12-25
+
 ### Added
 
 - Crew/fleet handoff for decomposed issues (#148). Decomposition posts a
@@ -87,6 +89,418 @@ every manifest at once (Version Management in `docs/maintaining.md`).
   the repository's own closer still owns the issue). Once that verdict is
   recorded the status line says `CI green` instead of `CI verdict pending`,
   and a hold put back by a red run says it is waiting on CI on that tip.
+
+- `reconcile-issue-labels.sh` finds open issues still labelled
+  `awaiting-integration` that nothing is waiting on any more: no open pull
+  request, no merge job, nothing landed. A pull request closed without merging
+  leaves one, and the issue drops out of every worker's queue (#79). Dry run by
+  default; `--apply` comments and removes the label. Anything it cannot read
+  keeps the label.
+
+- `/retro-apply` (#150) applies the approved recommendations in `IMPROVEMENTS.md`.
+  Autocoder had `/retro` but no command to apply what it found. Both plugins now
+  ship the modernize plugin's protocol from one source:
+  `scripts/package-plugin-scripts.py` copies
+  `plugins/modernize/commands/retro-apply.md` to `plugins/autocoder/commands/`.
+  `--check` and `tests/test_retro_apply_shared.sh` fail when the copies drift.
+  The protocol reads the `IMPROVEMENTS.md` title to tell an autocoder
+  retrospective from a modernization one. `/retro`, the help, the README and the
+  Codex, Droid, Gemini and pi command mappings point to it.
+
+- Native dependency edges on every backend (#343). A new `link <n> --blocked-by <m>`
+  verb (`issue_link`) writes the tracker's own relation: `blocked_by:` front-matter
+  on the file backend, a "Blocks" issue link on Jira, a Predecessor relation on
+  Azure DevOps, a "blocked by" relationship on GitHub. The file, Jira and ADO
+  backends report the edges as `blockedBy` on `list` and `get`, and `issue-deps.sh`
+  gates the claimable queue and explicit dispatch on them like a `Blocked by #m`
+  body line.
+
+- The weekly landing report shows the merge train's idle minutes by hold reason
+  (red hold, no launchable item, paused). The train daemon now appends each tick
+  to `daemon-ticks.jsonl` in its state directory, and `landing-report.py --week`
+  reads that journal (`--train-ticks PATH` names another). Each gap between ticks
+  counts at most one polling interval, clipped to the week, and gaps across a
+  daemon restart are left out (#430).
+
+- Regression evals for both sides of the claim decision on the fake GitHub backend (#436): a rival `[autocoder-claim]` marker older than the race window lets the worker claim and land, and one inside it makes the worker back off without a start comment or a release. Each case checks the claim outcome, the issue's labels and comments, and the sandbox's lifecycle events.
+
+- `autocoder-ctl resume` starts a stopped swarm again from its manifest: the same
+  agent, multiplexer and worker slots, each in its existing worktree with its branch,
+  edits and claim. A claimed issue goes back to its worktree as a dispatch; an
+  unanswered tracker gets `/fix N` for that issue, never a fresh claim. What already
+  runs is left alone, so a repeat or a retry after a partial failure starts only what
+  is missing, and one resume runs per swarm at a time (#457).
+
+- A solo merge job that arrives while a merge train is live joins the next
+  train instead of landing alone (#460, #387 option 3). `merge-to-integration.sh`
+  asks the new `merge-train.py next-train` once its turn comes: while a train is
+  live and a daemon runs, an owned non-lane READY the next plan would take lands
+  nothing, goes back to the open queue for the next train and says why.
+  Lane-labelled items, a red's fix and documents-only diffs still land at once.
+  `queue --status-line` counts the READYs waiting for the next train.
+  `AUTOCODER_TRAIN_JOIN=0` turns it off.
+
+- `merge-train.py pick-ready <issue>` prints the READY the train would act on for an issue as JSON
+  (branch, named sha, tip, comment id, time, flags), or exits 1 with the reason it has none (`unread`,
+  `no-ready`, `no-branch`, `foreign-branch`); `--body -` classifies one comment body. A lane beside
+  the train calls it instead of copying the READY rule, whose drift left a P0 fix unlaunched (#464).
+
+- `security-scan.sh` (#485, part of #482) prints a repo's open security findings as JSON
+  lines in one schema: GitHub Dependabot, code scanning and secret scanning alerts, plus
+  `npm audit`, `pnpm audit`, `cargo audit`, `pip-audit`, `govulncheck` and `osv-scanner`
+  wherever the manifest is present and the tool is installed. Keys are stable across runs,
+  and one advisory reported by two sources is one line. A source that is missing, lacks
+  permission or prints no JSON is skipped with a stderr line and never fails the scan. It
+  never writes to the tracker, and never prints a secret scanning alert's value.
+
+- `security-file-findings.sh` turns security and dependency finding lines into deduplicated issues on any issue backend. Each issue is labelled `security` or `dependencies` and given a priority from its severity. When a known finding changes, the script comments on the existing issue instead of filing a new one. `--dry-run` previews what it would do. A finding whose issue was closed more than 30 days ago is filed again on GitHub. The other backends do not report when an issue closed, so there a closed finding is never filed again (#486, part of #482).
+
+- `dependency-currency.sh` reports outdated dependencies as #482 finding lines, using npm or pnpm, cargo-outdated, pip and go when their manifests and tools are present. pip results are limited to the packages the project names in `requirements*.txt` or `pyproject.toml`. All of an ecosystem's minor and patch updates are grouped into one low-severity finding, and each major update gets its own medium-severity finding with a stable key. A missing or failing tool, including one that fails silently, prints a skip line and the scan continues. It never writes to the tracker or edits a manifest (#487).
+
+- Design doc `docs/specs/modernize-on-autocoder.md` (#490, part of #483). It sets out
+  how the modernize plugin becomes a client of autocoder: phases as tracked issues
+  chained with dependency edges, worked by the swarm through the normal review and merge
+  gates, security-first labels, one shared retro loop and one history writer. It
+  includes a table mapping each of modernize's own mechanisms to its replacement, and
+  the standalone fallback.
+
+- `modernize-file-plan.sh` (#491, part of #483) files a modernization plan's phases as
+  tracked issues on any backend: one issue per `### Phase <N>: <Name>` under PLAN.md's
+  `## Phase Breakdown`, chained with `Depends on:` edges, with an `Agent:` line, the
+  phase's exit criteria as acceptance criteria, and the labels `modernize`, `P1` or
+  `P2`, plus `security` on Phase 1 and `dependencies` on Phase 3. A re-run reuses the
+  issue of every phase already filed, open or closed. `--dry-run` calls no issue verb,
+  and a malformed plan is refused with the line named. The `/modernize-plan` template
+  now writes phases in this format.
+
+- `/retro --label <name>` limits every data source to the issues carrying that label. That covers the history entries naming them, their reverts (`revert-rate.sh --issues`), human corrections, repeated attempts, the blocked and proposal counts, and the issues' lines in the issue and merge event logs. Without `--label` the output is unchanged. The filtering is in the new `retro-scope.sh` (#492, part of #483).
+
+- A `blocked-external` blocking label (#518) for an issue that is understood and
+  prioritised but cannot start until a named prerequisite outside the repository
+  exists (a credential, a service account, a mailbox, a grant from another team).
+  Every claimable filter treats it like the other blocking labels: the GitHub,
+  file, Jira and Azure DevOps backends, `claim-issue.sh`, `dispatch-issue.sh`,
+  `fix-loop-gate.sh`, and the label setup in `fix-config.sh`,
+  `add-blocking-label.sh` and `fetch-blocked-issues.sh`. `/review-blocked` and
+  the review page list it, and `add-blocking-label.sh` posts a comment that
+  names the prerequisite and who provides it.
+
+- `merge-train-run.py stop-gate [--reason R]` stops the running train gate on purpose. It writes a stop marker first, so the cycle reads the stop as `abandoned`, then ends the gate's process group; the gate now runs in a group of its own, its pid in `gate.pid` (#523).
+
+- Magic strings match only on purpose (#526): a review rule in `REVIEW.md`, marker helpers
+  (`marker-fns.sh`, `marker_lib.py`) that write and match whole `@@name@@` lines, and a
+  ratcheting lint (`scripts/magic-strings-lint.py`, run by `tests/test_magic_strings.sh`)
+  that fails on a new bare-word `grep -q` in a script or a new unanchored negative
+  assertion in a test.
+
+- `.autocoder.json` `keepOpenOnLandLabels` (#532): a list of labels meaning "landing does not finish this issue", because a second half such as an environment apply or a human approval comes after it. When a landing's issue carries one of these labels, the issue is not closed. That holds on the merge train (`train_run.py` `_close_out`), the single-issue merge job (`merge-to-integration.sh`) and the post-merge sentinel (`main-sentinel.sh`). Each one posts the landing comment, which names the labels that kept the issue open. It then parks the issue under `awaiting-integration`, which keeps workers from claiming landed work. The sentinel never closes a kept-open issue, `idle-sentinel.sh` does not count it as banked work, and the train does not queue it again. The list is empty by default, which leaves behaviour unchanged.
+
+- README: "Watch your agents in the village" explains how to install agents-ui and point its village at an autocoder or modernize swarm (automatic) or at any other agents or application (a small `agents-village/v1` adapter), with a prompt to hand to an agent (#536).
+
+- `/analyze-traces` prints a ready-to-paste filing block for each finding whose loop the project
+  names in `traces.loops` (`.autocoder.json`, or `--loops FILE`): `- File as: <titlePrefix>
+  <finding>` and `- Labels: ...`, and `fileAs` / `labels` in `--json`, so an issue filed by hand
+  from a finding is credited to the loop that found it. With no map the output is unchanged (#541).
+
+- The merge train checks lockfiles before assembly (`train.lockfileChecks`, default
+  `{"package-lock.json": "npm ci --ignore-scripts --dry-run"}`). A member whose lockfile is out of sync is
+  returned with the check's own message (the missing packages). Before, it failed the whole train's
+  regeneration and cost a solo regeneration per member (#547).
+
+- `merge-to-integration.sh` passes the re-sync delta's tips to `AUTOCODER_GATE_SELECT_CMD`: `AUTOCODER_RESYNC_OLD` (the integration tip the gated tree was based on) and `AUTOCODER_RESYNC_NEW` (the tip the worktree was rebased onto). A selector can read `git diff OLD NEW` without rediscovering the tips from `ORIG_HEAD` (#554).
+
+- Merge train: a short batch can wait, bounded, for the pre-checks in flight on the host before its plan (#555). `train.fillCmd` prints them (`<issue> <state> ...` per line); when it names an issue the tick's launchable list lacks and that list is under the batch limit, the cycle waits up to `train.fillWaitSeconds` (default 0: off), polling every `train.fillPollSeconds` (30), until they clear or the bound is reached. The wait is logged, kept as `fill` in the plan and cycle records, and written on the batch row (`landing-timings.py batch --fill-wait-s S --fill-for 1,2`); `landing-report.py` shows it beside the batch sizes.
+
+- `train.attributeParallel` (default 1) runs the `serial` attribution search several members at a time, each in its own scratch worktree (`<scratch>-attr<N>`, its toolchain prepared once); `train.attributeMaxLoad` drops it to one at a time while the host's 1-minute load is at or above the cap (#561). `train_lib.scratch_prepare` takes an optional scratch path.
+
+- The merge train tells a READY issue once, as `train-conflict`, when its planner skips the tip because it conflicts with members already on the train. The comment names the conflicting files, the members that touched them, the train and what to do next. It is recorded per (issue, tip, blocking members) in `train-conflict.tsv`, so a later cycle at the same tip adds no comment and a new tip is told again (#562).
+
+- `worker-nudge.sh --issue N --text TEXT [--dry-run] [--json]` sends one line to the idle pane of the worker that holds an issue. It finds the pane through the swarm manifest and records a `hold-nudged` event. Exit codes: 0 sent, 1 busy, 2 no worktree or pane, 3 send withheld or failed. The issue-to-worktree-to-pane lookup moves from `worker-verdict-watchdog.sh` into a shared `worker-pane-lib.sh` (#563).
+
+- The merge-train daemon nudges the owner's pane when it tells a `conflict` hold (a tip that conflicts with the integration branch): `worker-nudge.sh` sends the rebase instruction once per issue and tip, and a busy pane is tried again on each tick until the nudge is delivered. The comment is still posted once per tip. `train.nudge: off` turns the nudge off, and `train.nudgeText` overrides its text, filling in `{issue} {branch} {tip} {integration} {files}`. A `train-conflict` hold nudges nobody (#564).
+- Every hold the train tells writes a `hold-told` lifecycle event carrying the kind and the tip, so a report can count holds by kind (#564).
+
+- `docs/self-improvement.md`, a white paper on how the agents improve with use: the `improve` loop, `/retro` and `/retro-apply`, review findings that become rules, regression issues and proposals, and the trace and eval loop, each linked to its source, with what is automatic and what needs a person (#569).
+
+- `train.keepReady` (#583, off by default): a READY whose base the integration
+  branch has moved past keeps its standing when the commits since touch none of
+  the branch's files, its selected tests (`hooks.selectedTests`), its readers or
+  imports one hop away (`hooks.readers` / `hooks.imports`, else a generic import
+  walk) and no global path, within `maxBehind` commits and `maxAgeDays`. The
+  verdict is in the queue row's note and in `merge-train.py pick-ready`'s new
+  `base` and `keep` fields, so a lane can skip a re-bank. The over-returned
+  re-offer is a later change.
+
+- Opt-in candidate mode for the integration branch's writers (#597). With
+  `AUTOCODER_PUBLISH_CANDIDATE_PREFIX` and `AUTOCODER_PUBLISH_JUDGE_CMD` both
+  set, `publisher.sh publish` and `merge-to-integration.sh` push the gated tree
+  to `refs/heads/<prefix>/<id>` and poll the judge until it prints
+  `::autocoder::judge=PASS|FAIL|PENDING::`. On PASS the same commit is
+  fast-forwarded onto the integration branch (never forced; a moved branch is
+  re-synced like any rejected push). On FAIL the branch is untouched and the
+  change is returned with the judge's `::autocoder::judge-failed=<name>::`
+  names (`publisher.sh` exit 7, `merge-to-integration.sh` exit 2). A judge that
+  cannot rule within `AUTOCODER_PUBLISH_JUDGE_TIMEOUT` or after
+  `AUTOCODER_PUBLISH_JUDGE_MAX_ERRORS` errors is an infrastructure refusal
+  (exit 8 / exit 3), never a pass. The GitHub API fallback is disabled in this
+  mode. Every outcome deletes the candidate ref. Off by default.
+
+- Merge train: a partial-slice marker in the READY keeps the issue open on landing (#600). When a member's newest READY carries `::autocoder::close-on-land=false::` on a line of its own, the close-out lands the slice but does not close the issue. It posts one landing comment naming the landed sha, takes off the ready, `anyLabels`, `working` and `merging` labels, and leaves the issue open and unparked so the next slice can be claimed. The final slice's READY leaves the marker out, and that landing closes the issue as before. Only the newest READY counts. A marker quoted inside a prose line does not count. Any `::<name>::` namespace is accepted, so a project's existing spelling keeps working. `AUTOCODER_TRAIN_PARTIAL_SLICE=0` turns the check off.
+
+- `progress_transcript.py` reads the last window of a worker's Claude Code transcript and reports the transcript half of the progress watchdog's record: identical repeated tool calls, files re-read, failing-command streaks, tokens per hour, context occupancy and auto-compactions (failed ones included), with a 40-line evidence packet for the manager. A missing or unreadable transcript returns an `unreadable` marker so the caller can report UNKNOWN (#603, part of #602).
+
+- `progress_ladder.py`: the progress watchdog's verdicts (PROGRESSING, LONG_BUT_HONEST, LOOPING, CONTEXT_SATURATED, OVERSPENDING, OVERBUDGET, UNKNOWN) and its nudge / refresh / re-staff / escalate ladder as pure functions, with per-issue state that survives a manager restart (and starts afresh on a new claim) and `workers.progress` config defaults (window 90 min, repeat 3, 2 same-stage pre-check FAILs, context 80%, soft ceiling 3x the median cost per landed issue, 5x for P0/P1, hard ceiling 8x). The detector (#606) calls its `tick` CLI (#604, part of #602).
+
+- The weekly landing report (`landing-report.py --week`) gains a "Progress watchdog" line: the week's `progress-flagged`, `-nudged`, `-refreshed`, `-restaffed` and `-escalated` lifecycle events counted per kind, the flagged issues split stuck (LOOPING, OVERSPENDING, OVERBUDGET) from full (CONTEXT_SATURATED), and an hours-saved figure labelled as an estimate with its basis (`--progress-stall-hours`, default 4). A week with no such event says none (#605, sub-task of #602).
+
+- `worker-progress-watchdog.sh`: the progress watchdog's detector, one monitor-loop step (`--once --json`). For each claimed (`working`) issue it builds the progress record from the tracker (claim time, last comment, READY), the worktree (last commit, dirty files), the worker session's transcript (`progress_transcript.py`, found through the worktree's claim record, a swarm manifest `sessionId`, or the newest session for the worktree path) and the pre-check logs (`workers.verdictLogs`: same-stage FAILs in the window), plus its spend in tokens against the median of recently landed issues (`workers.progress.medianCost` overrides; no data turns the ceilings off and the row says so). It classifies the record and picks the ladder's action (`progress_ladder.py`), saving per-repository state under `$XDG_STATE_HOME`, and records `progress-flagged` once per issue per rung. It only reports: no nudges, restarts or label changes. `--dry-run` writes nothing; `--packet` prints each issue's evidence packet. No transcript means `UNKNOWN`, never a pane capture (#606, part of #602).
+
+- `worker-progress-act.sh`: the progress watchdog's hand. It reads `worker-progress-watchdog.sh --json` rows and carries out the action the ladder chose for each issue, one per issue per tick. **nudge**: posts the manager's diagnosis (`--diagnosis-file [N=]FILE`, else the row's evidence) on the issue and sends the pane one prompt (what it repeats, the next step, a one-window deadline). **refresh**: posts a handoff (also written to `<git dir>/autocoder-progress-handoff.md`) and restarts the session fresh in the same worktree with `/autocoder:fix N`, keeping the claim and branch. **restaff**: re-dispatches through `dispatch-issue.sh` first (so no other gate takes the issue), then releases the claim, restarts the pane on the deep tier (`managerModel`) and posts a handoff comment with the branch tip. **escalate**: `issue_escalate` with `too-complex` (or `--escalate-label needs-design`), the diagnosis and the spend, which releases `working` in the same step; it then stops the session and calls the project's `sentinel_notify` hook. Re-staff happens at most once per issue: a re-staffed issue flagged again is escalated, and an escalated claim is left alone. Each step is recorded beside the ladder state once it succeeds: a rerun retries only a failed step (its row reports `partial`, exit 1) and a completed row does nothing. One run at a time; a corrupt record is refused, not reset. `--dry-run` sends and writes nothing. Events: `progress-nudged`, `progress-refreshed`, `progress-restaffed`, `progress-escalated` (#607, part of #602).
+- `worker-progress-watchdog.sh --json` rows carry `acted_at` (when the ladder last acted) and `tick`.
+
+- `/monitor-workers` Step 3c and `/monitor-loop` run the progress watchdog every tick: `worker-progress-watchdog.sh --once --json` beside `worker-idle --all` and the verdict watchdog; for each flagged row the manager reads only its evidence packet, writes a diagnosis, and runs `worker-progress-act.sh`. The step documents the verdicts, the nudge/refresh/re-staff/escalate ladder, the safeguards, and the `workers.progress` keys with their defaults (#608, part of #602).
+
+- `claims.foreignHostLabels` in `.autocoder.json` (#611) lists the labels that
+  mark an issue as another host's work. An issue carrying one is never a
+  candidate for `fix-loop-gate.sh`'s or `claim-issue.sh`'s pick.
+  `dispatch-issue.sh` refuses to dispatch one and names the label, and the gate
+  drops a dispatch written with `--force`. Two swarms on different hosts no
+  longer claim each other's host-labelled issues and release them again. The
+  new `foreign-host-labels.sh` reads the list. It defaults to empty, so
+  single-host setups are unchanged.
+
+- `human-hold.sh`: `issue_held_by_human` reads the `assignment` block of `.autocoder.json` and reports whether a person holds an issue (a non-bot assignee, a `working` label with no claim record, an open PR or branch by a person, or a comment matching a configured regex). The `handoffLabel` overrides every signal, and bot logins and the swarm's own login never count. `issue_working_without_claim` reports a `working` label with no claim record even when no policy is set, for the stale-claim sweep. Accessors read `onHumanHold`, `handoffLabel` and `sweepReleasesHumanClaims`. Nothing calls the library yet; later sub-tasks of #613 wire it into claim, pick and sweep (#614).
+
+- The fix-loop gate, a manager's dispatch and `claim-issue.sh` leave an issue a person holds unclaimed, under the `assignment` policy in `.autocoder.json` (`onHumanHold: skip`, the default). The gate reports each one as `human-held #N: <who> (<signal>)` and picks the next candidate. It never takes over a held issue as an abandoned claim. A targeted `/fix N` on a held issue exits 1 with that message. When the person adds `handoffLabel` or unassigns themselves, the next tick claims the issue. With no `assignment` block, nothing is read and pick and claim behave as before (#615, part of #613).
+
+- The merge queue and train planner (`merge-train.py queue` / `plan`) report an issue a person holds under the `.autocoder.json` `assignment` policy as a `human-held` row naming the holder and the signal, and never plan it onto a train; the status line counts `human-held` items. The hand-off label makes it an item again. The planner calls `human-hold.sh`, so it applies the same rules as the claim paths. With no `assignment` block, planner output is unchanged (#616).
+- `issue_get` returns assignees on the GitHub backend, and the file backend now includes its `assignee` (in gh's `assignees` shape), so the `assignee` hold signal can see them (#616).
+
+- `assignment.onHumanHold` now acts on `ask` and `claim-if-stale <duration>` (#618). With `ask`, the gate and `/fix` leave a person's issue alone and post one comment asking the holder to add the hand-off label or unassign. A marker in the comment stops later ticks from asking again. With `claim-if-stale 7d`, the swarm takes over an issue the holder has not touched (comment, assignment, label event, PR or branch) for that long, and posts a comment saying so. An issue with no dated touch is left alone, and a value that cannot be parsed still falls back to `skip` with a warning. The file backend now records `assigned_at` when an issue is assigned, so it has a date to measure from.
+
+- The Jira backend's `get` reports the issue's `assignee` and each comment's `author` as `{login}`, and a new `whoami` verb prints the backend's own Jira user. With an `assignment` block, an issue assigned to another Jira user reads as held by that person; one assigned to the backend's own user is the swarm's (#619).
+
+- `branch_policy.py` and `branch-policy-fns.sh`: one resolver for the branch a worker cuts for an issue and for reading the issue back out of a branch, configured by a `branch` block in `.autocoder.json` (`pattern`, `enhancementPattern`, `accept`). With no block the names are today's. An invalid block exits 2 and names the key instead of falling back. Scripts move onto it in #621, #622 and #623 (#620, part of #612).
+
+- `fix-config.sh`, `claim-issue.sh` and `start-issue-work.sh` refuse an invalid `branch` block at startup, naming the key, before any claim is written. `branch-policy-fns.sh` gains `issue_branch_for` and `issue_remote_branches` (#621).
+
+- The manager's inbox (#638, part of #637): `manager-signal.sh` lets a worker
+  tell a running manager that something is waiting, and `manager-watch.sh`
+  prints one line per wake, with repeats for one issue merged. Off unless
+  `manager.eventWatch` is `true` in `.autocoder.json`. No command uses them yet.
+
+- `/monitor-loop` runs the manager's event watch when `manager.eventWatch` is
+  `true`, and the manager acts on each wake between ticks, for the named issue
+  or pull request only (#639, part of #637). Every tick re-arms a watch that has
+  ended, and step-down stops it. Settings: `docs/manager-event-watch.md`.
+
+- Workers signal a watching manager when they stop and wait for it (#640, part
+  of #637): `blocked` from `add-blocking-label.sh`, `finished` when `/fix` opens
+  a pull request, and `verdict-ready` for a verdict the manager acts on. Nothing
+  is sent unless `manager.eventWatch` is `true`.
+
+- GitHub PR events reach the manager's inbox (#641, part of #637): while
+  `manager-watch.sh` runs, `manager-pr-events.sh` follows each open worker PR with
+  `gh event listen` and signals finished checks, new commits, merge conflicts and
+  merged or closed PRs. `manager.events` in `.autocoder.json` selects the event
+  types. Off unless `manager.eventWatch` is `true`, and GitHub only.
+
+- `plugins/autocoder/scripts/worker-loop.sh --agent <name>`: one headless fix loop for every agent
+  platform. Each tick runs `fix-loop-gate.sh` in shell, so an idle tick makes no
+  model call, and a claimed issue runs once through the platform's adapter
+  (`worker-loop-adapters/<agent>.sh`: `adapter_check`, `adapter_run`, optional
+  `adapter_describe`). Loop state lives in `.autocoder/loops/<agent>-fix-loop.*`:
+  `.stop` ends the loop after the current pass, `.pause` skips ticks, `.dispatch`
+  runs an issue next and `.status` reports the loop's state. A failed pass backs
+  off from 60 s, doubling up to `--sleep` minutes, and never ends the loop.
+  `--max-iterations` and `--issue` are accepted (#653, part of #650).
+
+- `scripts/grok-fix-loop.sh` and `worker-loop-adapters/grok.sh`: a headless fix loop for Grok. `worker-loop.sh --agent grok` runs each claimed issue in a fresh `grok -p` session, with the transcript, live rendering and per-issue metrics the Claude loop has, and makes no model call while idle (#657, part of #650).
+
+- `worker-idle.sh` supports cmux (`--mux cmux`, or detected). A pane is a workspace, named by its ref (`workspace:3`) or UUID; `--all` covers every window, and the caller's own workspace is excluded under either name. Needs `jq` (#684).
+- `mux_detect` in `mux-send-lib.sh`: one multiplexer order for `start-parallel-agents.sh`, `worker-pane-lib.sh` and `worker-idle.sh`, which used to disagree on the same host (#684).
+
+- Worker heartbeats: `worker-heartbeat-lib.sh` and the `worker-heartbeat.sh` command keep one private JSON file per
+  worktree saying what its worker is doing (state, issue, turn start, last error), written atomically outside the
+  repository. A heartbeat whose process has ended, or whose pid now belongs to another process, reads as stale.
+  Nothing writes or reads them yet; the gate, the worker loop and the watchdogs follow (#685, part of #651).
+
+- Workers write their heartbeat as their state changes (#686, part of #651). `fix-loop-gate.sh` records
+  `claiming` while it picks, then `working` with the claimed issue or `idle`, and keeps `compact_requested`
+  while a compaction is pending. `start-issue-work.sh` records `working`, and `compact-request.sh request`
+  records `compact_requested`. `worker-loop.sh` records `working` (`testing` for a regression pass) with
+  the agent and `turn_started_at` before each pass, and `last_exit_code` after it. After a failed pass it
+  records `auth_error` or `quota_exhausted` with the matched line, or `last_error_class: other`. A failure
+  is classed by the adapter's optional `adapter_classify_error <exit> <log>`, or else by the new shared
+  `worker-error-class.sh`. That classifier uses the auth watchdog's and quota failover's own patterns
+  (`quota_py line` prints the matched banner). It reads only a stream-json log's error events, or the last
+  10 lines of a plain log, never a session's tool results or text, which can quote those patterns. The backoff does not change. `/fix`'s "Verify Before
+  Claiming" step runs the suite through `worker-heartbeat.sh testing --`. When the heartbeat cannot be
+  written, that costs one warning on stderr and changes no exit code or stdout.
+
+- `claims.extraBlockingLabels` in `.autocoder.json` (#706) adds your own labels
+  to the fix loop's blocking labels. An issue carrying one is treated like one
+  carrying `needs-approval`: it is never a candidate for `fix-loop-gate.sh`'s or
+  `claim-issue.sh`'s pick, the GitHub backend leaves it out of the claimable
+  queue, and `dispatch-issue.sh` refuses to dispatch it with the built-in
+  message naming the label (the gate drops a dispatch written with `--force`).
+  Workers no longer claim, read and release an issue that waits on a person on
+  every tick. The new `extra-blocking-labels.sh` reads the list for all four
+  places. It defaults to empty, so nothing changes until you set it.
+
+- `/manager-resume` lists the other agent panes in the repo root in its brief
+  (`manager-guard.sh panes`). It never closes one (#709).
+
+- `/brainstorm-issue` offers the optional nlyu-pm (PM Toolkit) plugin's
+  product-definition path on a feature or `needs-design` issue, in place of
+  brainstorming, when it is installed and a person is answering: it asks
+  whether to run scout, then build a prototype, then write the PRD, records each
+  stage's files on the issue, and turns the approved PRD's requirements and
+  acceptance criteria into implementation issues (shown to the person first)
+  through the existing decomposition path. The optional-skills prelude (now v4)
+  gives nlyu-pm precedence for product and feature definition, says how to tell
+  it is installed (an nlyu-pm skill in the available-skills list, or the plugin
+  caches), runs a stage only on the person's explicit yes,
+  and bars it from unattended runs; `/fix` leaves such issues `needs-design`.
+  Without nlyu-pm nothing changes and no install tip is shown. See
+  `docs/NLYU-PM.md`.
+- Every `needs-design` surface names the next step from one shared helper,
+  `needs-design-next-step.sh`: the nlyu-pm stage that fits the issue
+  (`nlyu-pm:scout`, `nlyu-pm:prototype` or `nlyu-pm:prd`) plus the
+  `/brainstorm-issue` path that runs it when nlyu-pm is installed, otherwise
+  `/brainstorm-issue <N>`. The comment posted when an issue is parked as
+  `needs-design`, `/list-needs-design`, `/review-blocked`, `/brainstorm-issue`
+  and `/autocoder-help` all print it; workers only print it for the manager.
+- The manager initiates and guides product definition when nlyu-pm is
+  installed and a person is answering: on a reported `needs-design` issue
+  (`/manager-resume`, `/monitor-workers`, the handoff's blocked list), on a new
+  feature idea before any issue is filed, and when design blocks "what next".
+  It offers each stage ("Shall I run scout now?"), invokes the skill only on
+  an explicit yes, summarises the result and asks each decision; one offer per
+  issue per session. With an older nlyu-pm whose skills are not invocable, it
+  says once that the person types `/nlyu-pm:<stage>` and carries on that way. The shared rule is `references/pm-path-guide.md`. Without nlyu-pm
+  the manager never mentions it and behaves as before.
+
+- The merge train keeps each gate's own log per gate. A wrapper that launches a
+  detached gate writes one log per gate issue, which its next gate overwrites, so a
+  red's log was gone once the remainder re-gated (a consumer measured this on a day
+  with several red gates). The train copies that log beside its capture as
+  `<train>-<tag>.own.log`, ends the gate's verdict line with `; log <path>`, keeps
+  the red log (`<train>.red.log`) from that copy, and prunes train logs by count
+  (`train.logKeep` / `AUTOCODER_TRAIN_LOG_KEEP`, default 300 per directory; a cited
+  red is kept).
+
+- Merge train hooks carry what they would otherwise parse from a log. The `attribute`
+  hook gets `AUTOCODER_TRAIN_BRANCH`, `AUTOCODER_TRAIN_LOG` and
+  `AUTOCODER_TRAIN_VERDICT_LINE` (the train, the kept gate log and the line the gate
+  judged), and the `returned` hook gets `AUTOCODER_TRAIN_RETURN_FILES` (the failing
+  test files, one per line, the same list the drop record stores). A consumer's
+  attribution had to re-derive these from the log it was handed.
+
+- Merge train hooks carry the cycle id and a returned member has a hook. The cycle
+  record gains an `id`, passed to the `attribute`, `landed` and `redBase` hooks as
+  `AUTOCODER_TRAIN_CYCLE`, and a new `hooks.returned` runs once per member returned
+  to its owner (cause, reason and kept gate log in its environment). A consumer
+  measured that its close-out could not pair a landing or a return with the cycle
+  that made it, and that nothing ran for a train that returned a member instead of
+  landing.
+
+### Changed
+
+- `autocoder-ctl stop-swarm` marks each stopped swarm's manifest `stopped` and keeps
+  its worker entries. The idle sentinel wakes no manager for a stopped swarm, and
+  reboot recovery skips it (#457).
+
+- Issue branches record their change as a fragment, `plugins/autocoder/changelog.d/<issue>.md`,
+  instead of editing `CHANGELOG.md` (#465). Parallel branches all appended to the same
+  `## [Unreleased]` section, which made it a merge hotspot. The release step runs
+  `scripts/fold-changelog.py --release <version>`, which files each fragment's entries under
+  their sections, closes Unreleased as the new version and deletes the fragments.
+
+- Both claim pickers (`fix-loop-gate.sh` and `claim-issue.sh`) rank candidates by
+  tier before priority: tier 1 is a `hotfix` label or P0 (a hotfix before a bare
+  P0), tier 2 is a `security` or `dependencies` label, tier 3 is everything else,
+  enhancements included. So a `security` P3 goes before a plain P1 bug, and a
+  tier-2 enhancement before any tier-3 bug. `.autocoder.json` `tiers` overrides
+  the label sets (`[]` turns tiering off). The order lives in the new
+  `claim_tiers.py`, which both pickers share, and `claim-issue.sh` now also puts
+  bugs before enhancements within a priority, as the gate does (#484).
+
+- `/modernize` hands its phases to the fix-loop swarm when autocoder is installed. It
+  files the plan's phases with `modernize-file-plan.sh` (a dry run first, then the real
+  filing), logs the hand-off with autocoder's `append-to-history.sh --backend auto`, and
+  stops. Workers claim the phase issues in dependency order through `/fix`, and each phase
+  lands through the review gate, merge gate and spot-check. The phase quality gates are
+  now the phase issues' acceptance criteria. The plan is found at `PLAN.md` or, as
+  Antigravity's `/plan` writes it, `docs/modernization-plan.md`. When the autocoder
+  scripts cannot be located, `/modernize` runs the single-session protocol as before (#493).
+
+- Modernize's `/retro` no longer runs its own HISTORY.md and git analysis. It runs autocoder's retro data collection scoped to the `modernize` label (`/retro --label modernize`), then adds ADR outcomes and the phase issues' gate results. It writes IMPROVEMENTS.md titled `# Modernize Process Improvement Recommendations`, so `/retro-apply` routes it to modernize's protocols. Without an autocoder that supports `--label`, it says so and gathers only the modernize evidence (#494, part of #483).
+
+- Modernize's README, `/modernize-help` and skill now describe the tracked run. With autocoder, `/modernize` files the plan's phases as dependency-chained issues for the fix-loop swarm. Modernize's `/retro` is autocoder's retrospective scoped to the `modernize` label. Phase 1 and Phase 3 carry the `security` and `dependencies` labels. The old tmux dispatcher, the polling loop and modernize's own `append-to-history.sh` are no longer described. The README links the design doc (#495).
+
+- `REVIEW.md` gains two recurring-finding rules: a test that runs a real
+  orchestration script starts from a scrubbed environment, and an exit trap that
+  destroys state first proves the state is its own (#520).
+
+- When an assembled regeneration fails with a lockfile-sync error, the train tries the lockfile-changing
+  members alone first, and stops once one fails. A dependency-bot branch's return says whether the bot's
+  recreate can fix it: it can for a stale tip, but not for a lockfile that cannot install the tree (#547).
+
+- The root README now opens by explaining, for someone new to the plugins,
+  what Modernize and Autocoder each do, who would want each one and why, with
+  a short "which one do I want?" table (#548).
+
+- README: the village section is now a short pointer to agents-ui (what it is, why it helps beside autocoder) and links to its README for setup; the detailed install and adapter guide moves to agents-ui (laird/agents-ui#630) (#549).
+
+- Merge train: a regeneration failure that names no member is now attributed by halving
+  (`train.attributeSearch`, default `halving`; `serial` keeps the one-pass-per-member search). One
+  culprit among six costs about four regenerations instead of six, the toolchain is prepared once
+  per attribution instead of once per member, and the train log records each pass's elapsed time
+  and the attribution's total (#557).
+
+- Merge train: a regeneration attribution searches the likeliest culprits first: members whose diff touches a lockfile, a generator, a generated path or a `train.regenPaths` glob. Halving then finds such a culprit in the half it knows fails and skips the pass that would confirm a culprit found in a second half (#561).
+
+- The README now lists every autocoder command, grouped by job, and has a short
+  Self-improvement section on `/improve`, `/retro`, `/retro-apply` and the
+  harness evals that links to `docs/self-improvement.md` (#570).
+
+- The merge-train runner (`train_run.py`, about 3,300 lines) is split into one module per concern: state, config, notices, plan, gate, attribution, regeneration, landing, CI, cycle and daemon. `train_run.py` remains the entry point and re-exports every name. Its tests are split the same way (`tests/test_train_run_*.py`, sharing the `tests/train_run_fx.py` fixture). The queue's once-per-tip tells (`QUEUE_TELLS`), the regeneration attribution searches (`ATTRIBUTE_SEARCHES`), the cycle's parts (`CYCLE_PARTS`) and the daemon's per-tick passes (`TICK_STEPS`) are now registries, so most new train features add a function and one registration line instead of editing a shared function. Behaviour is unchanged. README-merge-train-run.md has an "Adding a merge-train feature" section (#576).
+
+- The `assignment` block is documented key by key, with defaults, each `onHumanHold` policy and how a person hands an issue to the swarm, in `plugins/autocoder/scripts/README.md`, `docs/issue-backends.md` and `docs/jira-setup.md` (#619).
+
+- `claim-issue.sh`, `start-issue-work.sh` and `worker-state-fns.sh` cut and resume the issue branch that `.autocoder.json` `branch` names (`pattern`, `enhancementPattern`), and `claim-issue.sh`'s remote-branch lock looks for that name. An existing branch for the issue wins over a freshly computed name, so a title edit under a `{slug}` pattern does not start a second branch. With no `branch` block the names are unchanged (#621, part of #612).
+
+- The scripts that read an issue back out of a branch name now ask the branch-naming policy (`issue_from_branch`, the `branch` block of `.autocoder.json`) instead of each carrying its own pattern: `worktree-issue.sh`, the quota failover's worker lookup, `autocoder-ctl status`, `dispatch-issue.sh`, `bounce-resume.sh` and the merge train's READY ownership check. A branch cut by a custom `pattern`, or matched by `accept`, is recognised as its issue; an invalid block stops them, naming the key. With no block nothing changes, except that the default `accept` forms (`fix/issue-12`, `fix/12-login`) now count wherever only `feature/issue-12` and `enhancement/issue-12-auto` did (#623).
+
+- `claude-worker-loop.sh` is now `worker-loop.sh --agent claude`. Its idle ticks no
+  longer start a `claude -p /autocoder:gate` session, so an idle Claude worker costs
+  no tokens. Its `--sleep` and `--model` flags are unchanged. Model, permission mode,
+  live stream rendering, JSONL transcripts and per-issue metrics moved into
+  `worker-loop-adapters/claude.sh` (#653).
+
+- With no `--mux`, the order is now: `AUTOCODER_MUX`, `AUTOCODER_TMUX_SOCKET` (tmux), the herdr pane you are in, the tmux client you are in, a running cmux, a running herdr, installed tmux. So `start-parallel-agents.sh` run inside tmux picks tmux even when cmux or herdr is also running, and now honours `AUTOCODER_MUX`; `worker-idle.sh` run outside any multiplexer prefers a running cmux or herdr over a live tmux server (#684).
+
+- `worker-idle.sh` reads a worker loop's heartbeat before its pane. A live `headless` heartbeat decides without a capture: `idle` is IDLE; `claiming`, `working` and `testing` are BUSY however quiet the pane is; an error state is BUSY with the state named in the reason. An `interactive`, stale or absent heartbeat leaves the pane to be scraped as before (#687, part of #651).
+- `worker-auth-watchdog.sh` reads every live heartbeat (`heartbeat_list`), so it sees headless workers on any multiplexer or none. A headless `auth_error` counts towards the once-per-outage notification and is never typed at, and a headless worker's pane is not scraped. Interactive panes are scraped and nudged as before. With herdr unreachable, a tick that finds a live headless heartbeat still reports those workers and says no pane was scraped; with none (interactive heartbeats do not count), it fails as before (#687).
+
+- `worker-progress-watchdog.sh` reads each claimed worktree's heartbeat first. Its state, turn start and age, last exit
+  code and error class are in the row and the evidence packet, and a headless worker without a Claude transcript (codex,
+  gemini, ...) is judged on it and on its commits and comments instead of always being UNKNOWN. A Claude transcript left
+  by an earlier session no longer judges another agent's worker (#688, part of #651).
+- `quota-failover.sh` reads a worker's headless heartbeat before its pane: `quota_exhausted` switches the worker without
+  a pane capture, and any other state means no limit, so an old banner on screen cannot trigger a switch. A headless
+  worker is not failed back while its loop is busy. Interactive panes, and panes without a heartbeat, are read as before
+  (#688, part of #651).
+
+- `restart-worker.sh` exits 3, not 1, when it refuses `--prompt` for a shell-loop agent, so a caller can tell that refusal from a failed restart (#696).
+
+### Removed
+
+- `/modernize`'s `gh issue create` loop for test failures, its tmux/cmux idle-pane
+  dispatcher and its 3-minute polling loop (`/monitor-workers`, `dispatch-issue.sh` and
+  the claim loop do this work), and modernize's forked copy of `append-to-history.sh`; modernize
+  now logs through autocoder's (#493).
 
 ### Fixed
 
@@ -185,6 +599,642 @@ every manifest at once (Version Management in `docs/maintaining.md`).
   a merge-train gate (`AUTOCODER_LANDING_BATCH`) is left alone. Its comment carries an
   `autocoder-unowned-landing` marker, so `main-sentinel.sh` leaves the close to the
   repository's own closer instead of closing it on its gate's green.
+
+- The fix-loop gate no longer claims a new issue when the resume read fails
+  (#362). `worker_resume_plan` keeps the worktree's record and returns 1 on a
+  tracker hiccup; the gate treated that like "nothing held" and overwrote the
+  record with a fresh claim. A kept record now ends the tick with nothing
+  claimed. A record the resume step already cleared (the claim ended) still
+  falls through to a new claim. The backends report a missing issue and an
+  outage alike, so the hold is bounded: a held issue that stays unreadable
+  (deleted, moved, or left from another `issueSource`) is dropped after
+  `AUTOCODER_RESUME_UNREADABLE_MAX_S` (default 1800 s) and the gate claims new
+  work.
+
+- An inline `/loop` fix-loop worker that must compact no longer stalls until a person types
+  `/compact`, claiming and releasing the same issue every tick (#373). It records the request
+  with the new `compact-request.sh`; `fix-loop-gate.sh` claims nothing new while it is pending
+  (it expires after an hour), and `worker-auth-watchdog.sh` sends `/compact` to a pane whose
+  turn ends with `COMPACT_REQUESTED`.
+
+- **Quota failover can pick pi again (#453).** pi has no `auth status`, so the
+  auth probe always failed and pi was never a failover target. pi is now probed
+  with `pi auth check --provider <defaultProvider> --model <defaultModel>` (each
+  flag when set) from the repo's `.pi/settings.json` over pi's agent-dir
+  settings; with neither key set, pi is not usable. The unknown-subcommand
+  fallback now also matches wording like `Unknown auth command`.
+
+- `tests/test_reboot_boot.sh` passes when run on its own on a host with
+  autocoder installed for Grok (#463). The shim's fallback case found the
+  real `~/.grok/installed-plugins` copy of `reboot-recover.sh` and ran it; the
+  test now points `AUTOCODER_GROK_PLUGINS` at an empty directory.
+
+- The main sentinel no longer files a duplicate P0 when the tracker listing
+  fails (#468). `find_open_p0` returns 1 on a failed listing instead of
+  reading it as "none open"; the red tick files nothing, pushes no revert,
+  and leaves the tip untested so the next tick retries. A failed
+  `issue_create` is now retried the same way instead of being recorded as
+  tested.
+
+- `worktree-issue.sh --orphan-claims` finds orphaned claims on GitHub, Jira and Azure DevOps again. It listed claims as `--state open --label working`, but the open state is the claimable queue, which drops every `working` issue, so the list was always empty. It now asks for `--state working --label working`. The Antigravity `/monitor-workers` quiescence check had the same mistake and now matches the Claude copy (#474).
+
+- `restart-worker.sh` accepts `--session <name>` and reads that swarm's
+  manifest, so a worker in a swarm started under another session name keeps
+  its issue backend and paused state when restarted. `autocoder-ctl restart`,
+  `autocoder-ctl resume` and quota failover pass the session they found the
+  worker in (#475).
+
+- `/manager-handoff` and `/manager-resume` listed working claims with a raw
+  `gh issue list --state open --label working`, which lists nothing on the file,
+  Jira or Azure DevOps backends. They now source the issue layer and ask for
+  `issue_list --state working --label working` (#476).
+
+- `/manager-handoff` and `/manager-resume` list the open queue and the blocked
+  issues through the configured issue backend (`issue_list`), not raw `gh`, so
+  the manager's snapshot is no longer empty on the file, Jira and Azure DevOps
+  backends (#477). A backend failure is reported instead of shown as an empty
+  queue, and the open-PR list runs only on the GitHub backend.
+
+- The blocked-by scan no longer fails on a machine with no `gh` login when origin is a local path
+  (a bare repo, a test fixture) (#479). Without a login, `gh repo view` fails its auth check
+  before it reads the remote, so #462's fail-closed check counted a local origin as a failed
+  scan and the fix-loop gate exited idle; `test_fix_loop_gate_takeover.sh` failed on CI. When
+  `gh repo view` fails and origin is a local path or `file://` URL, the scan now reports no
+  blockers. A GitHub origin with no login still fails closed.
+
+- `tests/test_autocoder_ctl_resume.sh` passes where `sleep` is a multi-call binary
+  (uutils coreutils on Ubuntu 26.04, which GitHub's `ubuntu-latest` now runs, or busybox)
+  (#480). Its fake agents were copies of `sleep` named `claude` and `vim`, which such a
+  binary refuses to run under another name, so they exited at once and resume saw no
+  running worker. They are now small python3 scripts that `ps` shows under those names.
+
+- `dependency-currency.sh`: three silent gaps are closed. An unreadable `pyproject.toml` is reported even when `requirements*.txt` still names packages, and those packages are still checked. A comment that mentions `#egg=` no longer declares a package, and no longer hides the real requirement on its line. An npm `error` object with neither `code` nor `summary` is still a failure (#496).
+
+- `security-scan.sh` now masks URL credentials whose password holds a `/` or an
+  `@`. The old mask (`://[^/@\s]*@`) left a password with `/` in it unmasked and
+  printed the part of a password after its first `@`. Both the shell and Python
+  skip-reason paths now mask greedily to the last `@` in the word, as
+  `dependency-currency.sh` does, and still mask before the 200-character cut (#497).
+
+- Azure DevOps backend: `list` sends `workitemsbatch` requests in chunks of 200 ids and joins the results. Before, a listing of more than 200 work items failed, because Azure DevOps refuses a larger batch. The batches' responses go through a temporary file, not an environment variable, so a long listing with descriptions no longer fails with "Argument list too long" (#499).
+
+- `security-scan.sh` now masks credentials outside a URL in its skip reasons:
+  `user:token@host` with no scheme, `Bearer`/`Basic` credentials in any case,
+  `Authorization: token …`, `--password`/`--token`/`--api-key`-style flag values
+  (with `=` or a space), and `password=…`/`Token: …`-style keys in lower,
+  Capitalised or UPPER case. A quoted value is masked whole. The shell and Python
+  paths share the same set of patterns, and every skip line goes through the mask,
+  not only reasons taken from a tool's stderr. The mask errs toward hiding: the word
+  after `Bearer`, `Basic`, a bare `--token` or a `token:` in error prose is hidden
+  even when it is not a secret (#501).
+
+- The merge train's landing-timing rows for flaky, plain red and regeneration-failure outcomes are now recorded. The writer refused `--cause flaky`, a red batch with no cause, and `--cause regenerate`, and the train discarded the refusal, so those rows were silently lost. `landing-timings.py` now accepts `flaky` and `regen`; a red train batch carries `defect`, as the gate's own row does (#502).
+
+- Merge train: a row the landing-timings writer refuses (an unknown cause, a bad id) is now logged in the cycle's log, naming the row and the writer's reason. Before, the refusal was discarded without a trace. Writing timing rows stays best-effort and never stops a cycle (#505).
+
+- `/retro` history counts are one number each. `grep -c` already prints `0` when nothing matches, so the extra `|| echo "0"` gave `0` twice and split the "History stats" line. A missing history file still counts 0 (#506).
+
+- The modernize security-scanning protocol's vulnerability counts, and `autocoder-help`'s active-session count, are one number each. `grep -c` already prints `0` when nothing matches, so the extra `|| echo "0"` gave `0` twice. Each count masks `grep`'s exit status with `|| true`, so the security protocol's `set -e` block does not stop on a clean scan. The counted file paths are now quoted (#507).
+
+- `analyze-test-failure.sh` prints one `0` for a run with no failures. `grep -c` already prints `0`, so the extra `|| echo "0"` gave it twice. `|| true` now keeps the script's `set -e` alive. `fix-config.sh` uses the same safe form for its unprioritized-issue count (#508).
+
+- `tests/test_grok_marketplace.sh` no longer hangs the suite. It used to run `grok` under an empty `HOME`, and a mise-shimmed `grok` then downloaded itself (210 MB). The test now resolves the real binary first (`mise which grok` for a mise shim) and skips the live run with a WARN when it cannot. Every live call is bounded by `timeout` (`AUTOCODER_GROK_TIMEOUT`, default 120s), and a call that times out is a WARN and a skip (#510).
+
+- `/install`'s closing summary named shell aliases that do not exist (`startt`, `joint`,
+  `stopt`, `endt` and `startc`, `joinc`, `stopc`, `endc`), so typing them gave "command not
+  found". It now names the Claude aliases the aliases file defines (`startclt`/`joinclt`,
+  `startclc`/`joinclc`). The summary also never appeared, because it checked for an
+  approval value (`yes`) that the install step never sets; it now shows for both the
+  `auto` and `all` choices. A new test checks that every alias the summary names is
+  defined (#512).
+
+- Modernize protocols tell a tracked run to log with autocoder's `append-to-history.sh --backend auto`, where they declare the history writer. `./scripts/append-to-history.sh` stays as the single-session project copy. The Antigravity copy of `adr-lifecycle.md` gets the change #493 made to the plugin copy. A test keeps every protocol that names the project copy naming autocoder's writer too (#513).
+
+- The Antigravity install workflow (`.agent/workflows/install.md`) labelled the `startclt`/`startclc` aliases as Antigravity; they launch Claude Code, so it now labels them Claude, as the Claude copy does (#514).
+
+- The Antigravity copy of `/autocoder-help` labels its swarm aliases by what they launch: `startclt`/`startclc` start Claude Code, not Antigravity (in the alias table and in Pattern 3), and `startgt`/`startgc` start the Gemini CLI, which reads the `.agent/` workflows (#515).
+
+- A merge-train member that was returned in error no longer stays skipped at its tip until someone
+  re-banks it. Each drop now records the test files the failure named. If a later gate's retest
+  proves all of those files red on the integration branch alone, or a red-integration issue filed
+  after the drop names them, the tip is offered again as it is, with a note in the queue. On a red-base gate the
+  member is also told on its issue. The skip line now names the operator's lever: `"retry N"
+  re-offers it, or re-bank`. A `first` row on a returned tip now says
+  `first row, but returned at this tip` instead of being planned around in silence (#516).
+
+- A merge-train gate whose waiter was killed by a signal is no longer filed as `infra` when the gate had
+  already decided. Before giving the `ended by signal` verdict, the runner reads the gate's own log (the
+  path in a wrapper's `gate launched: ... log <path>` line, else merge-launch.sh's
+  `autocoder-merge-<repo-id>-<issue>.log` written since the gate started) and judges it with the same rules:
+  a written refusal (`❌ ... NOT pushing`) is `red`, a `merged into` with the members' tips on the
+  integration branch is `green`, an INFRASTRUCTURE line is `infra` (#517).
+- A member a cycle left undecided (an `infra`, flaky or aborted end) is remembered in `undecided.json`.
+  Before planning, the next cycle closes out each one whose tip has since landed on the integration branch
+  (a gate that pushed after its waiter was killed), with the commit that landed it, instead of planning it
+  again (#517).
+
+- A triage verdict that said an issue "waits on" something outside the repo left
+  no blocking label, so a worker claimed the issue minutes later (#518). The
+  triage reference now applies `blocked-external` through `add-blocking-label.sh`
+  in the same step as the priority label, and checks that a triage comment
+  saying the work waits is never posted on an issue with no blocking label.
+
+- Merge train: a member whose READY label is taken off (or whose issue closes) between the plan's listing and the first gate is no longer gated. The train re-reads each member right before that gate, logs `withdrawn between list and launch`, and gates the rest. The withdrawn tip gets no `launched` marker or drop, so a later READY at the same tip is planned normally (#519).
+
+- Python tests can no longer reach a live orchestrator's merge state (#520).
+  `tests/conftest.py` drops every `AUTOCODER_*` / `MERGE_*` variable (except the
+  runner's `AUTOCODER_PYTEST`, `AUTOCODER_REQUIRE_PYTEST` and
+  `AUTOCODER_SPOT_CHECK_RATE`), git's repository variables and the herdr session
+  before collection, and gives each test its own `AUTOCODER_TMP`, `XDG_STATE_HOME`,
+  reboot state dir and event logs. A test run from a worker's or merge job's shell
+  used to pass the live `AUTOCODER_TMP` to the merge job, gate or sentinel it
+  spawned, and that script's exit trap could remove the live job's state.
+- `tests/run-shell-suite.sh` exports a private `AUTOCODER_TMP` for the whole run and
+  fails the run (`merge-state-isolation`) when the real merge root (the inherited
+  `AUTOCODER_TMP`, or the default root) loses the canary file it plants there, or, for
+  a quiet private inherited root, when its contents change at all.
+
+- Merge train: a member returned for a conflict when the first train is assembled is no longer bisected after a red first gate. Each bisection half that held it re-assembled it, so the owner was told the same return once per half (#521).
+
+- Merge train: a cycle whose every planned member conflicts at the first assembly is no longer recorded as a green batch. Nothing was gated, so the batch limit now stays where it was; the members are still returned to their owners once each (#522).
+
+- Merge train: a gate stopped from outside, or one that ends with no verdict line of its own (no `::error::`, no `❌`, no landing), is now judged `abandoned` instead of red. Nobody is blamed or returned, nothing is bisected or re-gated, the cycle ends with every member back in the queue at its tip, and the batch limit is unchanged. A gate killed by a signal with no verdict, which used to be `infra` and re-gated once, is `abandoned` too (#523).
+
+- Merge train: every assembly inside a cycle now reads holds and labels again, not only the first. That covers the re-train of the rest after a return, a suspect gated alone, and each infrastructure or flaky re-gate. A member held during the cycle, or no longer READY, is left out and waits in the queue at its tip, and a `first` row added mid-cycle moves its member to the front. Before this, a hold placed during a cycle was ignored, and the train could gate exactly the set a coordinator had just held (#524).
+
+- `probe-codex-goals.sh` reads `true` as a field of the `goals` row, not as a word
+  anywhere in it (#526).
+
+- Merge train: when a red's text names two or more members (a test that walks a registry or prints a tree names many paths), they are now suspects, not culprits. Each is gated alone. A suspect green alone lands, and only the first one that fails alone is returned. The rest go back into one set with the members nobody named. A defect that only a combination shows resolves the same way: the first member of the pair lands, and the second, which then fails on the integration branch, is the one returned, told which members landed ahead of it. One combination red had returned six of eight members (#527).
+
+- Merge train bisection: when members of the first half conflict at assembly and are returned, that half was never gated as it stood in the red set, so the red may have been theirs. The other half is now gated on its own instead of being presumed red and bisected down to a member returned for a defect it did not cause. This applies whether every member of the half conflicted or only some. A red half is bisected without the members its assembly returned (#528).
+
+- Merge train: a tracker write that failed, or that reported success without the issue showing it, used to be retried only when the next cycle started, so a return or close comment could sit unsent while no cycle ran. Each write is now read back. The queue is retried at the start and end of every cycle and on every daemon tick, a retry drops a write the issue already shows instead of posting it twice, and a write whose call once succeeded is only checked again, never re-posted. Each retry logs the issues whose write is still queued (#529).
+
+- **A retest list that leaks into a nested gate run no longer blames the change** (#530). The merge job's same-tree retest and base run hand the failing files to the gate command in `AUTOCODER_GATE_RETEST_FILES`; a test that itself runs the gate command inherited it, failed for that reason, and the judge read the failure as "this change broke it". A retest, scoped or base run whose output names the list on more than one non-pass line (the gate's banner, then a nested run quoting it) is now refused as INFRASTRUCTURE (exit 3), so no member is charged; `AUTOCODER_GATE_RETEST_BANNER` sets that line's regex, empty turns the check off. The list now travels with `AUTOCODER_GATE_RETEST_DIR`, the worktree it is for, also across a hermetic gate: a gate command honours the list only there and unsets both before it starts tests.
+
+- Merge-train planner: a READY naming a bare branch (no `/`) right before its sha (`` `issue-12-x` @ <sha> ``) now resolves to that branch instead of being skipped as `no-branch` (#531).
+- A `no-branch` item's note names the backticked names the branch pattern refused for want of a `/`, instead of an empty tried list, and the cycle tells the issue once per READY, as it does for `tip-moved` and `conflict` (#531).
+
+- The idle-sentinel wedge test's tmux pane runs `sleep` with the status line off, so a slow shell prompt cannot arrive between the two captures and look like manager activity (#533).
+
+- `swarm-register.sh --manager` could record a long-running agent daemon as the swarm's manager. For example, a Codex `app-server --managed-daemon` started from the manager pane inherits `AUTOCODER_MANAGER` and outlives the manager (#534). The fixes:
+  - Registration now records the calling agent itself, and falls back to the marker scan only when no agent CLI is among its ancestors.
+  - `manager_pid_by_marker` skips agent daemons.
+  - A daemon already recorded as the manager no longer counts as a live manager, so the real manager replaces it.
+
+- `restart-worker.sh` restarts only a worker listed in a swarm manifest. Pointed at any other worktree (a monitoring session's, the manager's checkout, a person's clone) it prints "<worktree> is not a worker in the swarm manifest; nothing restarted." and exits 2 before touching a pane, instead of opening one and starting a fix loop there. Without `--session` it finds the worker in any of the project's swarm manifests (#537).
+
+- Merge train: an `attribute` hook that exits non-zero, prints nothing or names no member is no longer silent. The cycle log and the cycle report (`reportIssue`) carry its exit code, stdout and stderr, and the plugin's own match (direct hit, then path scan) decides before any bisection. A hook that names fewer members than that match is still believed; the members it left out are logged as "not returned". Every red now logs the attribution decision: `attribution named N of M (...)` or `attribution named nobody; bisecting` (#538).
+
+- Merge job: `_path_is_gate_cmd` is now defined before the gate phase that calls it. Defined
+  after `_gate_integrated_tree`, it was `command not found` when a red was judged under a moved
+  integration tip, so a documents-shaped file the gate command runs was read as documents-only
+  (judged against a stale base instead of re-synced and re-gated), and every walk printed the
+  error. The gate phase now also refuses to run with a classifier helper undefined, naming it,
+  instead of silently taking the documents-only branch (#539).
+
+- Merge gate: when the #530 retest-leak guard fires on the same-tree retest or on the base-alone run, that run is set aside instead of ending the merge as INFRASTRUCTURE. The integrated tree's own named failures stand as an ordinary red against the change (exit 2), so a merge train attributes them by the failing files instead of re-offering every member with the defect still in. A contaminated pass on the retest is no longer read as FLAKY (#543).
+
+- Merge-train planner: a dependency the tracker could not read is no longer reported as open. The planner reads the dependencies again after each pause of the tracker back-off (2, 8, 30 s) while any of them is unreadable. A dependency that stays unreadable holds its item with the note `(state unreadable: the tracker read failed)`, so the owner waits out the tracker fault instead of investigating a dependency that is closed (#544).
+
+- Merge train: a member whose work landed is no longer requeued when its re-merge only adds a second copy of lines the landing already holds. This happens when two members added the same function at one spot and the landing folded them into one copy. At the close-out `landing_proof` accepts that shape as `duplicate-add: <paths>`, provided every line the member added is in the landed commit and another member of the same landing added each re-added run; a copy the landing holds for any other reason proves nothing. `landing_gap` names the shape (`re-merge duplicates lines <ref> already holds in <path>`) instead of implying lost work (#545).
+
+- Merge train: when the assembled tree fails the regeneration step and the per-member attribution returns the member that fails alone, the same cycle now re-assembles the remaining members and gates them. Previously the cycle ended, and the members just shown to regenerate cleanly waited for a full re-plan on the next tick. If the re-assembled set fails the regeneration again, the cycle ends as before, with those members left in the queue (#546).
+
+- A stage-runner tree-guard failure lists the paths that changed (committed by a stage, or now and was in
+  `git status`), capped at 40 lines with a count of the rest, instead of only a pair of status hashes, so
+  the stage or branch that wrote the tree can be named (#552).
+
+- Merge train (#558): a daemon stop or restart no longer costs a live gate its
+  verdict. `merge-train-run.py daemon --stop` waits for an in-flight cycle,
+  printing which gate is running and for how long, and returns once the daemon
+  has exited (`--timeout`, default 4 hours). `--stop --now` keeps the old
+  immediate return and warns that a live gate's verdict will be lost. SIGTERM or
+  SIGINT no longer ends the detached gate or writes an `aborted` batch row: the
+  gate runs on, and the cycle record's new `gate` entry (pid, start, pidfile,
+  log, train, sha, members) still names it. A new cycle plans nothing until that
+  gate ends.
+
+- A merge-train daemon that starts while the cycle record names a live gate (left running by a stop or restart, #558) now re-attaches to it: it follows the gate to its verdict and closes the cycle out (lands, returns or bisects the members) once, instead of refusing to plan until the gate ends and then re-planning and re-gating its members (#542 part 1). It plans nothing and never gates the same set again; a record whose gate has ended is reconciled as before (#559).
+
+- The merge gate's same-tree retest of a red tree (#560, part of #542) re-runs
+  only the stages that failed when the gate is built on `stage-runner.py`.
+  `merge-to-integration.sh` reads the first run's stage timings and exports
+  `AUTOCODER_GATE_RETEST_STAGES` and `AUTOCODER_GATE_RETEST_PASSED`. The runner
+  then runs those stages and their prerequisites, as `--only` would. It does not
+  repeat a barrier stage, such as a disk check, that passed on the first run of
+  the same tree. Before this, the retest re-ran the whole manifest. A disk check
+  the first run had pushed over its threshold then refused the retest, and the
+  merge ended as a bare INFRASTRUCTURE.
+- A host refusal of the retest or of the base run still exits 3. Its
+  INFRASTRUCTURE line now names the files the integrated tree's first run failed
+  in, and says that red is neither confirmed nor cleared. Before this, the
+  refusal dropped the red.
+- `stage-runner.py --stage-status <timings>` prints each stage and its status. A
+  stage cancelled on the first run (another failed first) is retested with the
+  failed ones, and a hermetic gate (`gate-env-fns.sh`) passes the stage lists
+  through.
+
+- `test_worker_marker.sh` no longer fails when a worker runs the suite. Its private tmux server dropped the caller's `AUTOCODER_WORKER`, and the test keeps its stubbed gemini agent with `AUTOCODER_STRICT_AGENT=1`. The manager check now reads the manager pane's shell. Before, it read the launcher's probe of the stub, which ran in the caller's environment (#565).
+
+- The blocked-issue review page sends a request once more when the browser got
+  no response ("Failed to fetch"), instead of reporting the failure and leaving
+  the decision unmade. Each request carries an `X-Request-Id`, and the review
+  server answers a repeat of one it has already acted on from its record, so a
+  decision whose answer was lost is not applied twice. The browser test drives
+  both cases (request lost before the server, answer lost after it) and, when a
+  step fails, prints the server's log (#566).
+
+- The `/review-blocked` server reads a POST's body before it answers, including 403, 404 and 400 answers. A client that sent a body therefore gets the error, not a connection reset that a browser reports as `Failed to fetch` (#568).
+
+- The blocked-issue review server gives each request 30 seconds in total to
+  arrive (request line, headers and body), not 30 seconds per read. A local
+  client that sent a byte every few seconds could hold the single-threaded
+  server indefinitely; it is now dropped at the deadline, logged as a timeout
+  without a traceback, and the next request is answered (#571).
+
+- `review-blocked-server.py`: a request line that does not parse no longer crashes the log handler. The client now gets its 400 or 505, and the log line gives the status only, never `send_error`'s message, which quotes the raw request line and can carry the token (#572).
+- `review-blocked-server.py`: a request line that does not parse is now answered with a bare status line and no body. The stdlib `send_error` sends only its HTML body for such requests — `request_version` is still the HTTP/0.9 default, so the status line and headers are suppressed — and the client got a body with no status line at all (#572).
+
+- The `/review-blocked` server answers a request whose path it cannot parse (for example `http://[x/`) with a 400. Before, the handler raised, printed a traceback and dropped the connection without an answer (#573).
+
+- The fix-loop gate's work plan is private to each worktree (#574). It used to
+  default to one host-wide `/tmp/autocoder-work.json`, so two worktrees ticking
+  close together could read each other's plan. The default is now
+  `<worktree git dir>/autocoder-work.json`. The new `work-plan.sh` resolves the
+  path for every reader, writes the plan atomically, and records the worktree in
+  it. `/autocoder:gate` and `/autocoder:dispatch` refuse a plan written for
+  another worktree and re-plan. `claude-worker-loop.sh` exports the resolved
+  path. `AUTOCODER_WORK_JSON` still overrides it.
+
+- Merge train: a READY held out of the plan (`conflict`, `dep-held` and the other queue verdicts) is now told on the daemon's idle tick when nothing else is launchable, instead of only when some other branch starts a cycle. It is still told once per tip, so a later cycle does not repeat it (#575).
+
+- The idle sentinel no longer kills and replaces a manager that herdr (or tmux) restored after a restart. A restored manager lacks the `AUTOCODER_MANAGER` marker, so the sentinel used to treat it as gone. It now adopts the agent running in the manager's recorded pane and records that agent's real pid (#577).
+- `swarm-register.sh --manager` no longer records pid 1 when the agent's parent chain is hidden, as in a Codex sandbox; it records no pid, and the sentinel finds the manager by its marker or its pane. A recorded pid 1 is never treated as a live manager, by the sentinel or by a later registration (#577).
+
+- The idle sentinel wakes the manager on the swarm's agent when that agent can run, instead of the agent quota failover last moved the manager to. The failover record outlived the limit that caused it, so a swarm on Claude kept waking a Codex manager while Claude had quota (#578).
+
+- Merge train: a queue classification or a hand-run `merge-train.py plan` no longer resets the scratch a live assembly is using. Both merge in their own scratch (`<scratch>-queue`), under an flock, so two hand runs wait for each other. The assembly reads its tree once after the regeneration and checks that it carries the base and every member. A scratch moved by anything else is the named fault `the scratch moved under the assembly`: no member is blamed for it and nothing is gated. The train branch is pushed at that checked sha, not `HEAD` (#589).
+
+- Quota failover no longer switches the same pane again and again for one
+  usage limit (#590). A Claude pane left on its weekly-limit dialog was moved
+  to codex every 2-3 minutes for three days, with a comment on a closed issue
+  each time. Now a banner whose reset time has passed is ignored (a date a few
+  days back is no longer read as next year's); a pane still showing the banner
+  it was already switched off is not switched again; a breaker stops a pane
+  after `QUOTA_SWITCH_MAX_PER_HOUR` (default 3) switches in an hour and
+  notifies once; and an issue gets one failover comment per limit, only while
+  it is open and holds a `working` claim.
+- `restart-worker.sh` on herdr closes the worker's old workspace, found by the
+  manifest's `herdrPane` as well as by its `wtN-<project>` label, and exits
+  non-zero rather than open a second agent while the old one is still listed.
+  It records the new pane in the swarm manifest, so the next quota tick reads
+  the live pane (#590).
+
+- The triage step in `/gate` and `/dispatch` now posts its rationale comment
+  (#591). It called `issue_comment N "<text>"`, but every backend takes the text
+  as `--body`, so GitHub refused it ("Body cannot be blank") after the priority
+  label had already been applied. The step also named `issue_view`, which
+  `issue-fns.sh` does not define; it now names `issue_get`.
+  `tests/test_command_issue_calls.sh` fails on either mistake in any command doc.
+
+- The merge train's default scratch worktree no longer sits at a predictable
+  `/tmp/autocoder-train-scratch-<key>` path. With no `train.scratch` set, it now
+  lives in the per-user train state directory (`$XDG_STATE_HOME/autocoder/train/<key>/scratch`).
+  The train also refuses a scratch path that is a symlink or belongs to another user,
+  instead of resetting, cleaning and merging in a tree it does not own (#592). An
+  existing scratch under `/tmp` is left behind; delete it by hand.
+
+- The merge train now checks every parent of an explicitly configured scratch or
+  state directory (`train.scratch`, `AUTOCODER_TRAIN_SCRATCH`, `train.stateDir`,
+  `AUTOCODER_TRAIN_STATE`), not only the last component. A parent that is a symlink
+  owned by someone else, is owned by another user, or that anyone can write to without
+  the sticky bit is refused. Before this, another user could plant `/tmp/x -> /victim/dir`
+  and `/tmp/x/scratch` passed the check. The path is walked one component at a
+  time, following each symlink, so the directory holding a symlink is checked too and
+  `..` is read the way the kernel reads it. An unusable parent (a file, or one you
+  cannot search) is refused with a message instead of a traceback. The default paths
+  under `~/.local/state` were never affected (#593).
+
+- The merge train now refuses a scratch directory of your own, or an explicitly
+  configured state directory of your own, that anyone can write to and that has no
+  sticky bit (mode 0777). Another user could otherwise plant files in it before the
+  train reset, cleaned and merged there. The error says to `chmod o-w` the directory
+  or point `train.scratch` / `train.stateDir` elsewhere (#594).
+
+- The merge train's scratch reset now removes ignored files and nested repositories too
+  (`git clean -ffdxq`), so a file planted in a scratch that was once world-writable no
+  longer survives into the tree the train merges and gates in (#595). The configured
+  `seedDirs` are kept, so seeded dependency copies are not re-copied on every reset.
+  Ignored output a `prepareScratch` hook writes outside `seedDirs` (a build cache, a
+  virtualenv) is now rebuilt each cycle; list such directories in `seedDirs` to keep
+  them. Regeneration attribution counts ignored hook output as a change a reset undoes,
+  so it prepares the toolchain again for every pass instead of losing it.
+
+- Merge train: a seeded scratch dir (`seedDirs`) is now re-copied when it holds an entry owned by neither this user nor the repo's copy, so a file another local user planted in a once-world-writable scratch no longer survives every reset into the gated tree (#596).
+
+- The shell suites no longer assume an ambient git identity: `tests/lib/private-event-logs.sh` and `tests/run-shell-suite.sh` export a fixed `GIT_AUTHOR_*` / `GIT_COMMITTER_*` (keeping any value the caller set), so `test_fix_md_rebase_steps.sh`, `test_pane_cd_quoting.sh` and `test_worker_marker.sh` pass on a host with no committer identity (#599).
+
+- GitHub's blocked-by scan no longer voids a merge-train queue pass when one of its pages dies in transport. It reads one page at a time and retries a page that died in transport after 2, 8 and 30 s, without starting again from page one. When a page still dies, it uses the last good scan if that is under 5 minutes old (`AUTOCODER_DEPS_SCAN_CACHE_SECS`), and its log line names the page and the cause. An issue filed since that scan was taken is held back until a fresh scan succeeds. A failure that is not a transport error still fails the listing (#462) (#601).
+
+- A `working` label a person added by hand is no longer stripped as stale. `sweep-abandoned-claims.sh` reports an issue whose `working` label has no claim record as `kept #N: human-held (working label with no claim record)`, and `/monitor-workers`, `/manager-resume` and `/monitor-loop` leave it alone however old it is, attended or not. Only `assignment.sweepReleasesHumanClaims: true` releases it, with a comment naming that policy. A worker's claim with a dead owner is released as before (#617).
+- `issue_working_without_claim` (`human-hold.sh`) now counts a worker's work-started comment ("**Automated Fix Started**" and its variants) as a claim record, so an issue claimed through `start-issue-work.sh`, which posts no `🔒` marker, is not read as a person's (#617).
+
+- The claim locks now read branch names through the branch policy (the `branch` block of `.autocoder.json`). With a custom name such as `dev/12/login`, a pushed branch now counts as a claim on #12 in `claimed-issue-numbers.sh`, `sweep-abandoned-claims.sh`, `claim-takeover-fns.sh`, `release-gate-claim.sh` and the fix-loop gate, so two workers no longer take the same issue. Branches matched by the older `issue-<N>` or `hotfix/<N>` rules still count; without a `branch` block the claim set is unchanged. The gate exits 2 (`GATE_CONFIG_ERROR`) on an invalid `branch` block, naming the key (#622).
+
+- In inline `/loop` mode, a gate tick no longer claims new work while its own session is mid-issue. The work-started comment `/fix` posts has a `**Branch**:` line, and the resume check read it as another worker's free-text claim. It then dropped the worktree's record of the held issue, and that issue sat `working` with nobody on it. Autocoder's own work-started and `[autocoder-claim]` comments are now never read as someone else's claim (#624).
+
+- The fix-loop gate's abandoned-claim check now bounds its `git ls-remote` call with
+  `git_net` (`claim-takeover-fns.sh`), as `claimed-issue-numbers.sh` already did. A stalled
+  origin used to hang a gate tick once per takeover candidate. The call now times out after
+  `AUTOCODER_GIT_TIMEOUT` seconds, and the claim stands (#625).
+- The gate's manager-dispatch path (`dispatch_take` in `fix-loop-gate.sh`) bounds its
+  `ls-remote` the same way, so a stalled origin no longer hangs the tick there either. A
+  timeout is handled as an unreachable origin always was (#625).
+
+- `tests/test_train_run_daemon.py`'s `daemon --stop` test no longer fails at random. It asserted that the daemon process was already reaped the moment `--stop` returned. `--stop` waits only for the daemon to release `daemon.lock`, the last step of its run loop, so the test now checks that the lock is free and then waits for the process to exit (#626).
+
+- A manager's dispatch of a `working` issue is no longer dropped when origin cannot be asked
+  whether the issue's branch exists (origin down, or a `git_net` timeout). The gate keeps the
+  dispatch for the next tick: only a definite "no such branch" from origin drops it. A reachable origin
+  that has no such branch, or a checkout with no `origin` remote, still drops it as another
+  worker's claim (#627).
+
+- Merge train (#628): a re-planned gate (a suspect gated alone, the members
+  nobody named, the rest after a return) re-reads each member's newest READY
+  first. A member whose owner posted a newer READY at another tip is left out
+  and logged as `superseded`. The next plan takes the newer tip. Before, the
+  bisection's tail gate re-gated the tip from when the train was assembled. That
+  spent a gate slot (about 25 minutes) re-proving a red the owner had already
+  fixed.
+
+- Agent login probe (#630): `start-parallel-agents.sh` run by hand from a
+  terminal no longer hangs. The probe (`claude auth status` and its siblings)
+  ran under `timeout` with the terminal attached, where touching the tty stops
+  it: uutils' `timeout` then hung forever, and GNU's waited 15 s and judged a
+  logged-in agent unusable. The probe now runs in its own session with an empty
+  stdin, so it has no terminal to touch, and its 15 s limit holds on hosts
+  without `timeout` too. The second grok probe in `quota-status.sh` runs the
+  same way.
+
+- Git network calls run by hand from a terminal (#631): when ssh wanted a key
+  passphrase or a host-key confirmation, `git_net` stalled until its limit (60 s,
+  or 300 s for the long form) and reported a timeout, because `timeout` runs ssh
+  in a background process group where reading the terminal stops it. The call now
+  runs in its own session, with ssh's askpass window off, so ssh fails at once
+  with its own error. Load the key into an ssh-agent, or accept the host key with
+  a plain `ssh`, and run the script again.
+
+- Candidate publishing: a judge command that reads its stdin or the terminal no
+  longer stops until the run limit (600 s by default) when the publisher is run by
+  hand. The judge gets an empty stdin and, under `timeout`, a session with no
+  terminal (#632).
+
+- Agent login probe (#633), three edge cases. A probe ended by SIGTERM or a
+  hangup while the CLI hangs now takes the CLI with it. A CLI that leaves a
+  background child holding its output no longer keeps the launcher waiting past
+  the 15 s limit. On a host without `python3`, which the probe needs, the
+  launcher's warning says so instead of "not logged in".
+
+- `tests/test_grok_launch.sh` no longer fails, or creates real worktrees next to the
+  checkout, on a host with grok in `/usr/bin`. Its "grok is not installed" checks run
+  with only the tools the launchers need on PATH, in a private repo and HOME (#634).
+
+- Merge train (#636): a bisection, and a suspect gated alone, re-read each
+  member's branch tip first. A member whose branch moved since the plan is
+  re-queued (`tip moved <old> -> <new>: re-queued, not bisected`), not gated at
+  its stale tip, and the rest are gated without it. Before, the train kept
+  gating the planned tips, so an owner's fix pushed right after the first red
+  waited while further gates proved the same red again.
+
+- Candidate publishing: a judge's FAIL followed by more than about 64 KB of
+  verdict lines is no longer read as PASS by the merge job, which runs with
+  `pipefail` set. Any FAIL line wins, however long the output (#642).
+
+- Quota view (#643): an old Claude usage figure is no longer reported as current.
+  `statusline.sh` now records when a session last rendered the figure
+  (`last_seen_at`) as well as when it changed, and ignores an older reading
+  redrawn by an idle session. `quota-status.sh` and `autocoder-ctl quota` show
+  the figure's age, and mark one unseen for more than 60 minutes
+  (`AUTOCODER_QUOTA_STALE_MINUTES`) as `stale`. A stale figure is never `ok`: the
+  status is `unknown`, or still `low` or `exhausted` when the old number was
+  already that high. The next swarm launch updates the installed status line;
+  until then an unchanged figure can show as stale. After switching Claude
+  accounts, or an early limit reset, a lower figure can take until the next 5-hour
+  window, or up to a day, to be accepted.
+
+- Quota view (#644): an old Codex usage figure is no longer reported as current.
+  `quota-status.sh` and `autocoder-ctl quota` show its age, and past
+  `AUTOCODER_QUOTA_STALE_MINUTES` (default 60) mark it `stale` and never `ok`, as
+  for Claude. They also use the newest reading, not the last session log touched.
+- `quota-status.sh` no longer crashes on a Claude snapshot, Codex log or failover
+  state file that is valid JSON of the wrong shape (#644): that provider is
+  `unknown` and the others are still reported.
+
+- The plugin README now describes merge trains as the scripted daemon they are
+  (`merge-train.py`, `merge-train-run.py run` and `daemon`), with links to
+  `scripts/README-merge-train-run.md` and the `train` keys, instead of a manual
+  manager procedure "not scripted by this plugin" (#646).
+
+- Codex shell-loop workers in a linked worktree can create their issue branch
+  and commit again (#647). The `codex exec` wrappers (`codex-autocoder.sh`,
+  `codex-monitor-workers.sh`) now pass `--add-dir <common git dir>`, which the
+  interactive launch already did. `AUTOCODER_CODEX_FLAGS` keeps it unless the
+  override sets its own `--add-dir` or runs without the sandbox; `""` still
+  passes nothing. The interactive launch now quotes a git dir that contains a
+  space, and warns when it cannot resolve the dir instead of silently dropping
+  the flag.
+
+- `scripts/package-plugin-scripts.py --check` now fails on a script that a platform
+  package carries but no longer needs (`EXTRA`), and a sync removes it. Before, a
+  script that left a platform's set stayed in the package as a frozen old copy: the
+  Gemini and Droid packages still shipped a `probe-codex-goals.sh` from before #526.
+  Those copies are gone. Non-script files, the Claude package (a source), and each
+  platform's `local` and new `own` scripts (Antigravity's `watchdog-fix*.sh`) are
+  exempt (#648).
+
+- A Codex `/goal` swarm worker in a linked worktree can now create its issue
+  branch and commit. The interactive launch grants `--add-dir` for the git dir
+  of the project being worked on, not the autocoder plugin's own tree, and also
+  for the worker's own worktree git dir (`<main>/.git/worktrees/<name>/`), which
+  Codex keeps read-only even inside a granted common git dir. Each worker gets
+  its own launch line (`worker_launch_cmd_for`). `resolve_worker_launch` takes
+  the project as a fourth argument (default: the current directory), and every
+  launcher passes it (#649).
+- The Codex worker `/goal` names `start-issue-work.sh` and
+  `merge-to-integration.sh` by the path they ship at, so it works from an
+  installed plugin and every platform package, not only from a checkout of this
+  repository (#649).
+- `issue-config.sh` and `issue-approval-lib.sh` read the whole main-worktree
+  path, so a project whose path contains a space finds its `.autocoder.json`
+  instead of reporting "No issue source configured" (#649).
+
+- Codex `/goal` workers now follow `/fix`'s landing path: the goal names the plugin's `commands/fix.md` as its protocol, runs the Pre-Landing Review Gate, and lands with `merge-launch.sh --own-issue` instead of calling `merge-to-integration.sh` from the worker. `tests/test_codex_goal_parity.sh` reads the landing step from `fix.md` and fails if the goal drifts from it (#658).
+
+- The Antigravity `/fix` (`.agent/workflows/fix.md`) lands through the detached merge job (`merge-launch.sh --own-issue`) like the Claude copy, instead of merging into the worktree's parent branch and pushing it itself. It also claims from, rebases onto and sizes the review against `origin/<integration>`, so an Antigravity worker no longer bypasses the merge gate's integrated test run or pushes to its per-worktree branch (#660). `tests/test_fix_md_landing_parity.sh` keeps the two landing sections in step.
+
+- The Codex shell-loop fallback (`codex-autocoder.sh`, `codex-monitor-workers.sh`)
+  starts a turn again on codex-cli 0.179 (#661). It passed `--ask-for-approval`
+  after `exec`, which that version rejects with exit 2; the flag now goes before
+  the subcommand, including when `AUTOCODER_CODEX_FLAGS` names it (`-a`,
+  `--ask-for-approval X` or `--ask-for-approval=X`).
+- In a linked worktree the same wrappers also grant the worktree's own git dir
+  (`git rev-parse --absolute-git-dir`) with a second `--add-dir`. Codex keeps
+  `<common>/worktrees/<name>/` read-only under the common-dir grant alone, so
+  `git switch -c` could not write `HEAD.lock`. Verified with the real codex 0.179.
+
+- `probe-codex-goals.sh` reads the whole `codex features list` before looking for the `goals` row. Piping the list into `grep -q` stopped reading at the match, `codex` died of SIGPIPE, and `pipefail` turned a found row into "no goals", which was then cached for that Codex version, so workers fell back to the shell loop. A list that cannot be read is no longer cached as a verdict (#662).
+
+- herdr worker launches split the launch command as shell words (`shlex`), so a `%q`-quoted path with a space, such as a Codex `--add-dir` git dir, reaches `herdr agent start` as one argument instead of several (#663). Without `python3` it falls back to the old whitespace split.
+
+- The Antigravity `/fix` (`.agent/workflows/fix.md`) carries the rest of the Claude copy's protocol: the "claim sequence runs first" warning, Step 3's pre-merge rule, and the no-messaging-when-idle rule (#665). `tests/test_fix_md_landing_parity.sh` now compares the whole file, allowing only a listed set of platform substitutions.
+
+- `probe-codex-goals.sh` keeps its cached `/goal` verdict in `${XDG_CACHE_HOME:-$HOME/.cache}/autocoder/` instead of world-writable `/tmp`, trusts only a cached `0` or `1` (anything else is re-probed and replaced instead of failing with a bash error), and caches nothing when `codex --version` gives no version (#666).
+
+- `fix-loop-gate.sh` exits 2 (configuration error) when no issue source is configured, instead of 1, which callers read as an idle queue and slept on forever (#667). It also no longer stops at the interactive issue-source prompt when it runs with a terminal attached.
+
+- The grok login check runs `grok models` instead of `grok auth status`. Grok has no `auth` command, so each check started an agent turn: it spent quota, took about 15 seconds, and marked a working grok as logged out when it timed out. A spent grok balance is now recognised from the pane's own message ("Grok Build usage balance exhausted") and recorded by quota failover, rather than read from that turn (#669).
+
+- The gemini and droid login checks no longer run `gemini auth status` and `droid auth status`. Neither CLI has an `auth` command, so the words were taken as a prompt and each check could start an agent turn. The check now looks for a saved login or an API key instead. A gemini that has been logged out no longer counts as logged in (#671).
+
+- A JSON `null` for `issueSource`, `issueDir` or `issueBackend` in `.autocoder.json` is treated as unset. `issue-config.sh` used to export the text `None`, so a null source was taken for a backend instead of being reported as "No issue source configured" (#680). `revert-breaker.sh` reads a null source the same way.
+
+- `/set-issue-source` and `/autocoder-help` show `not configured`, not `None`, when `.autocoder.json` has `"issueSource": null` (#682).
+
+- `install-codex.sh` and `install-droid.sh` no longer link `<agent>-stop-loop.sh` and
+  `<agent>-manage-workers.sh` into the target repo. Neither script exists, so each
+  install left two dangling links. The Codex and Droid docs no longer list them (#683).
+
+- `worker-idle.sh` reports a tmux pane that does not exist, or that goes away while it is being checked, as UNKNOWN. A missing pane used to read IDLE with exit 0, so a dead worker looked free. `--pane` now exits 2 for UNKNOWN on every multiplexer, so `worker-nudge.sh` and the verdict watchdog report a pane they cannot probe instead of a busy one (#690).
+
+- `worker-idle.sh` reports a tmux pane whose process has ended as UNKNOWN, and `--pane` exits 2. With tmux's `remain-on-exit` on, such a pane stays on screen and used to read IDLE, so a dead worker looked free (#691).
+
+- `tests/test_human_hold_policy.sh` and `tests/test_worker_progress_watchdog.sh` no longer use GNU-only `date -d`, which
+  BSD `date` on macOS does not have (#692).
+
+- `worker-progress-act.sh` no longer types its nudge at a headless worker, whose pane holds a loop rather than a session.
+  When the row's `heartbeat.mode` is `headless`, the nudge is the issue comment alone, with the next step in it. Other
+  workers are nudged as before (#693, part of #651).
+
+- Tests no longer set file times with `touch -d @epoch` or `touch -d "2 days ago"`, which BSD `touch` on macOS rejects. They use `touch_at` / `touch_ago` from the new `tests/lib/file-time.sh`, which go through python3's `os.utime`, and `tests/test_portable_file_time.sh` fails on any GNU-only `touch -d` form (#694).
+
+- The progress watchdog no longer counts its own nudge, refresh, re-staff and escalate comments as the worker's progress. Before, a nudge reset the ladder on the next tick, so a looping worker was nudged once per window and never re-staffed (#695).
+
+- The progress watchdog's `refresh` now restarts a shell-loop worker (headless Claude on tmux or cmux, pi, droid) without an opening prompt, and its loop resumes the claimed issue. Before, `restart-worker.sh` refused the `--prompt` it was given, so the row stayed `partial` on every run and the stuck session kept running (#696).
+
+- `worker-progress-watchdog.sh` keeps a worker's mode when it drops a heartbeat that names another
+  issue: each row now has `worker_mode` (`headless`, `interactive` or null), so `worker-progress-act.sh`
+  no longer mistakes a headless loop for an interactive session and types a nudge at its pane (#697).
+
+- `tests/run-shell-suite.sh` honours the merge gate's retest list: with no arguments, when `AUTOCODER_GATE_RETEST_FILES` is set and `AUTOCODER_GATE_RETEST_DIR` names this checkout, it runs only the listed files. A flaky file now costs one file's re-run instead of a second full suite (about 37 minutes). A list for another directory, or one naming a suite-wide check, still runs everything (#698). A listed file missing from the tree (a test the change adds, on the base-alone run) is skipped, not counted as a failure. Scoped re-gates (`GATE_SCOPE_TESTS`), which also pass the list, now really run only their mapped tests (#698).
+
+- The test suite runner gives each pytest file a private `--basetemp` under the suite's own scratch directory. Before, every pytest run on the host shared `/tmp/pytest-of-$USER`, and pytest's pruning of old numbered directories could delete another running suite's base temp dir, so every later `tmp_path` setup errored and the merge gate reported a flake. A failing pytest file now also prints its first `E ` error lines, which the 20-line tail used to truncate (#699).
+
+- `worker-idle.sh` reports a herdr pane it cannot read as UNKNOWN (exit 2 with
+  `--pane`), not IDLE. The herdr snapshot printed the pane's terminal title even
+  when `herdr agent read` failed, and a title that does not change looked like an
+  idle screen. It now prints nothing for an unreadable pane, as the tmux and cmux
+  snapshots do (#700).
+
+- A line inside a file-backend comment that read as a comment header (`> **YYYY-MM-DD HH:MM** ...`) was taken for a separate comment with its own time, so the progress watchdog could read a watchdog nudge as worker progress. The file backend now writes such a line with one more `> ` (`> > **...`); every other line is written as before. The progress watchdog reads each file-backend comment whole, up to the next header (#701).
+
+- The progress watchdog no longer restarts a headless worker's pane on refresh, re-staff or escalate. `restart-worker.sh` would bring it back as an interactive session. Instead it stops only the agent session the worker's loop is running, and the loop's next session resumes the claim, takes the dispatch, or skips the blocked issue. Every restart also passes the swarm manifest's agent, so a worker on another CLI comes back on that CLI (#702).
+
+- `worker-verdict-watchdog.sh` reads a file-backend comment whole, from its `> **date time**` line to the next one, as `worker-progress-watchdog.sh` does since #701. A READY that starts on the line after the header now counts as seen. A header with nothing after its closing `**` (an empty comment) counts as a comment after the verdict; this reader accepts it with or without the trailing space (#703).
+
+- A tmux worker heartbeat now records its tmux server's socket, and a lookup by pane only matches a heartbeat from the caller's server (`AUTOCODER_TMUX_SOCKET`, else `$TMUX`). Before, two tmux servers on one host could both have a `%3`, and the lookup could return the other server's worker (#704).
+
+- `manager-watch.sh` no longer ignores a stop signal. Its SIGTERM/SIGINT/SIGHUP handler raised `SystemExit`; a signal that landed while Python ran a deallocator (`Popen.__del__`) was printed as "Exception ignored" and the watch kept running, holding its lock against the next manager (and hanging `tests/test_manager_watch.sh` in a merge gate). The handler now sets a flag the loop checks, the poll sleep is cut into short naps so the stop stays prompt, and a second signal during shutdown can no longer cut short the stop of a slow event source. `tests/test_manager_watch.sh` now fails, instead of hanging, when a watch outlives SIGTERM by 10s (#705).
+
+- `worker-verdict-watchdog.sh` judges the pre-check logs newest first, so the live run is judged before a host's old logs instead of after them (#708).
+- `worker-verdict-watchdog.sh` skips a log older than `workers.verdictMaxAgeMin` / `--max-age-min` (default 4320, three days; 0 turns it off) before any tracker read, so old logs cannot slow the pass (#708).
+- `worker-verdict-watchdog.sh` passes the issue JSON to its seen check on stdin, so an issue thread over 128 KiB no longer fails with "Argument list too long" and reads as unseen (#708).
+
+- After a restart, `/monitor-loop` will not start a second manager loop in a repo
+  where another live manager is still ticking. Each monitor-workers heartbeat now
+  records its writer's pid and pane (`manager-guard.sh heartbeat`). The loop
+  checks that before scheduling, even when the manifest names the caller, and
+  claims the heartbeat at once so a second manager starting minutes later is
+  refused too. A
+  heartbeat whose writer has exited, which is what a restart leaves, does not stop
+  it. Quota failover clears the owner when it moves the manager (#709).
+
+- `tests/test_retro_apply_shared.sh` no longer fails on every release branch
+  (#710). It required `changelog.d/150.md`, which a release folds into
+  `CHANGELOG.md` and deletes. It now accepts the #150 entry in either place and
+  still fails when neither has it.
+
+- A pane started by a launcher script (`start-parallel-agents.sh`, `add-worker.sh`,
+  `restart-worker.sh`, `idle-sentinel.sh`, and the headless `claude-worker-loop.sh`)
+  now takes its `--model` from `workerModel` / `managerModel` in `.autocoder.json`
+  when no model environment variable is set. Precedence is env, then
+  `.autocoder.json`, then no flag, matching `fix-config.sh`. Previously `/fix`
+  honoured the config key but a launched pane ignored it and ran the user's default
+  model.
+
+- Override rows take every id on the row. A consumer measured that `first A B C`
+  registered only A, silently. `first` and `retry` now read every id up to an inline
+  `# comment` (`#123` is the id 123), and `hold A B C` holds each id with no reason;
+  `hold <id> <reason>` is unchanged apart from a trailing comment no longer joining
+  the reason.
+
+- The queue retries a cut-off tracker call and names a shrunken listing. A consumer
+  measured a labelled READY absent from one cycle's listing and present in the next
+  under a transport stall. A call that a `timeout(1)` wrapper killed (exit 124 or
+  137) with no output is now retried like a transport error, for reads and listings
+  alike (the same three pauses); a listing that still fails ends the plan, as
+  before. A listing with fewer items than the last complete one is planned and the
+  plan log says `listing shrank <n> -> <m>; the missing items: #...` (the daemon's
+  tick log too).
+
+- `release-gate-claim.sh` and the resume check (`_worker_still_ours`) now treat a live worker's hand-written claim as another holder: a comment listed after the gate's own claim whose first line starts with "Claim", or that opens a line with `who:`, `branch:` or `acceptance:` (override with `AUTOCODER_CLAIM_COMMENT_PATTERN`), or a `feature/issue-<N>` branch on origin whose tip is newer than the gate's claim. The release is then record-only and prints whose claim it kept; before, only the machine `🔒 claim` marker counted and the release removed `working` from under the live worker.
+
+### Security
+
+- `security-scan.sh` masks a URL password that contains a space. A `user:password` userinfo is now masked through to the last `@` on the line, before the skip reason is cut, so no prefix of the secret is left behind (#500).
+
+- `dependency-currency.sh` masks a URL password that contains a space. A `user:password` userinfo is now masked through to the last `@` on the line, before a skip reason is cut, so no prefix of the secret is left behind (#504).
+
+- `security-scan.sh` no longer runs third-party build code by default. `pip-audit` gets `--no-deps --disable-pip`: it audits the pinned requirements as written and never resolves or builds them in a temporary venv. What it cannot audit becomes a skip line, never a clean pass. An unpinned requirement makes pip-audit refuse the file. A URL, editable or private-index requirement is named as skipped while the rest of the file is still audited. A `-r`/`-c` include, in any spelling pip accepts, makes the scan refuse the file. This matters because the fix-loop gate now runs the scan unattended on every worker. `AUTOCODER_PIP_AUDIT_RESOLVE=1` restores full resolution, transitive dependencies included, for runs where the requirements are trusted (#509).
+
+- `security-scan.sh` no longer builds Go dependencies when it runs govulncheck. By
+  default it runs `govulncheck -scan=module` with `GOTOOLCHAIN=local`, which reads the
+  module graph without loading packages and fetches no toolchain, so an unattended
+  security tick runs no third-party build code. The tradeoff is precision: each advisory
+  against a required module is reported at medium severity, and the scan does not check
+  whether the code calls the vulnerable symbol. `AUTOCODER_GOVULNCHECK_SYMBOL=1` restores
+  the full symbol-level scan for trusted dependencies (#511).
+
+- The issue configuration and backend scripts run their inline Python with `python3 -I`, so a `json.py` (or any other module name) in the repository being worked on is no longer imported in place of the standard library one (#672, part of #670). `issue-config.sh`, which every issue command sources, also passes the checkout's path to Python as an argument, so a path containing a quote works.
+
+- The gate, claim and dispatch scripts run their inline Python with `python3 -I`, so a module in the repository being worked on (a `json.py`, say) is not loaded in place of the standard library one (#673).
+
+- The merge, landing and release scripts run their inline Python with
+  `python3 -I`, so a module in the repository being worked on (a `json.py`, say)
+  can no longer be loaded in place of the standard library one (#674, part of
+  #670).
+
+- The deploy, promotion, revert, CI-watch, security-scan, dependency and reporting
+  scripts run their inline Python with `python3 -I`, so a module in the repository
+  being worked on (a `json.py`, say) can no longer be loaded in place of the
+  standard library one (#675, part of #670).
+
+- The swarm start, stop and manifest scripts run their inline Python with `python3 -I`, so a `json.py` (or any other module name) in the repository being worked on is no longer imported in place of the standard library one (#676, part of #670).
+
+- The reboot, quota and restart scripts run their inline Python with `python3 -I`, so a module in the repository being worked on (a `json.py`, say) is not loaded in place of the standard library one (#677).
+
+- The worker monitoring and utility scripts run their inline Python with
+  `python3 -I`, so a module in the repository being worked on (a `json.py`, say)
+  can no longer be loaded in place of the standard library one.
+  `worker-progress-watchdog.sh` and `worker-progress-act.sh` name the script
+  directory explicitly for `progress_ladder` and `progress_transcript` instead of
+  using `PYTHONPATH` (#678, part of #670).
+
+- The last two scripts with unisolated inline Python, `modernize-file-plan.sh`
+  and `worker-loop.sh`, run it with `python3 -I`. A new test,
+  `tests/test_python_isolation.sh`, fails when any shipped script has an inline
+  `python3` call without `-I` (#679, part of #670).
 
 ## [4.72.0] - 2026-11-27
 
