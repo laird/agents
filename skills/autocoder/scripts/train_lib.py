@@ -932,9 +932,11 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
     a member that both changed and added rows is proven only when <ref> holds them all; otherwise it stays
     in the queue. Accepted limit: a row whose value <ref> also changed, to another value, reads as
     re-stamped; without the driver's semantics the two cannot be told apart. A row the tip deleted must be
-    gone from <ref> too (#712): outside a one-for-one hunk, a removed non-blank line that <ref> holds more
-    times than <tip> does is missing work (in a one-for-one hunk the added line's check already covers it).
-    Counts, not presence, so a row the tip only moved, or one it keeps elsewhere, is not a removal. Lines are compared as bytes (decoded losslessly), so two rows that differ only in bytes that
+    gone from <ref> too (#712): in every hunk, a removed non-blank line that <ref> holds more times than <tip>
+    does is missing work, even when the line that replaced it is on <ref> (a sibling may have added it). A
+    re-stamp is unaffected, since <ref> no longer holds the line it rewrote. Counts, not presence, so a row
+    the tip only moved, or one it keeps elsewhere, is not a removal.
+    Lines are compared as bytes (decoded losslessly), so two rows that differ only in bytes that
     are not UTF-8 never match. Paths of `regeneratedMergeDrivers` are skipped: the branch's copy of a
     regenerated file is never what lands."""
     base = git(cfg.repo, "merge-base", ref, tip).stdout.strip()
@@ -958,9 +960,7 @@ def driver_owned_change_missing(cfg: Config, ref, tip, paths, drivers=None) -> s
                 if ln in ref_counts or (one_for_one and removed[i] not in ref_counts):
                     continue   # on ref, or the line it replaced was rewritten on ref too (a re-stamp)
                 return f"{p}: {_show_added_line(_shown(ln))}"
-            if one_for_one:
-                continue
-            for ln in removed:
+            for ln in removed:   # every hunk: an added line master holds for another reason does not excuse it
                 if ref_counts.get(ln, 0) > tip_counts.get(ln, 0):
                     return f"{p}: retained removed line {_show_added_line(_shown(ln))}"
     return ""

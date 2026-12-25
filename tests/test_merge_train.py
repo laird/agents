@@ -785,6 +785,18 @@ def test_driver_owned_removal_check_counts_rows_and_reads_a_deleted_file(fx, tmp
     assert T.driver_owned_change_missing(cfg, cfg.ref, "origin/feature/drop", ["gone.txt"]) == "gone.txt: retained removed line g"
 
 
+def test_driver_owned_removal_check_holds_a_row_swapped_for_one_master_already_has(fx, tmp_path):
+    """#712 review: the tip replaces row a with row b, one for one, and a sibling already put b on master. b
+    being there does not show the replacement landed: master still holding a means it did not."""
+    install_keyed_driver(fx, tmp_path)
+    fx.commit_on("master", {"plain.txt": "one\n"}, "a plain file")
+    fx.branch("feature/swap", {"plain.txt": "one\ntwo\n", "rows.txt": "p\nb\ne\n"})   # a -> b
+    fx.commit_on("master", {"plain.txt": "one\ntwo\n", "rows.txt": "p\na\ne\nb\n"}, "X1 landed; a sibling added b")
+    cfg = fx.cfg()
+    assert T.landing_proof(cfg, "origin/feature/swap") == ""
+    assert T.landing_gap(cfg, "origin/feature/swap") == "rows.txt: retained removed line a"
+
+
 def test_driver_owned_check_holds_a_new_row_beside_a_restamped_one_and_odd_input(fx, tmp_path, monkeypatch):
     """#711 review: a re-stamp excuses only as many added lines as it replaced, so a row added in the same hunk
     must still be on master; an external diff tool cannot blank the check; a row that starts with `++` is a row;
