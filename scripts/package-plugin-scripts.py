@@ -35,6 +35,16 @@ scripts, the scripts it lists as "own" (package-only, with no source here), any
 file without a script suffix (READMEs, notes), and a package that is itself a
 source pool (the Claude package is where the scripts come from).
 
+LOOP ADAPTERS (#654)
+-------------------
+worker-loop.sh sources `worker-loop-adapters/<agent>.sh` from its own
+directory, and no script names that file whole, so the reference walk above
+never finds it. A package that ships worker-loop.sh therefore also ships the
+adapters of the agents its platform owns (an agent owns them when
+OWNER_PREFIXES gives `<agent>-` to that platform: codex.sh to Codex, claude.sh
+and grok.sh to Claude), plus everything those adapters reference. Without it,
+an installed package had the loop but stopped at "no adapter for 'codex'".
+
 USAGE
     python3 scripts/package-plugin-scripts.py            # sync
     python3 scripts/package-plugin-scripts.py --check    # verify, exit 1 on drift
@@ -185,6 +195,14 @@ PLATFORMS = {
     },
 }
 
+# worker-loop.sh's per-agent adapters, kept in this subdirectory of the plugin
+# scripts and packaged under the same relative path (#654).
+ADAPTER_DIR = "worker-loop-adapters"
+
+
+def adapter_source() -> Path:
+    return ROOT / SOURCE_POOLS[0] / ADAPTER_DIR
+
 SCRIPT_NAME = re.compile(r"([A-Za-z0-9][A-Za-z0-9._-]*\.(?:sh|py|html))")
 
 # A script owned by one platform never ships to another. Without this the sets
@@ -230,7 +248,24 @@ def build_index() -> dict[str, Path]:
         for path in sorted(directory.iterdir()):
             if path.is_file() and path.suffix in SCRIPT_SUFFIXES:
                 index.setdefault(path.name, path)
+    # Adapters are indexed by their relative path. A script reference is a bare
+    # name, so the walk never reaches one; wanted() adds them (#654).
+    for path in adapters_in(adapter_source()):
+        index[f"{ADAPTER_DIR}/{path.name}"] = path
     return index
+
+
+def adapters_in(directory: Path) -> list[Path]:
+    if not directory.is_dir():
+        return []
+    return sorted(p for p in directory.iterdir() if p.is_file() and p.suffix == ".sh")
+
+
+def platform_adapters(platform: str) -> set[str]:
+    """The adapters a platform's worker-loop.sh may load: those of the agents
+    it owns, by the same prefix rule that keeps drivers apart."""
+    return {f"{ADAPTER_DIR}/{p.name}" for p in adapters_in(adapter_source())
+            if owner_of(f"{p.stem}-") == platform}
 
 
 def mentioned_scripts(directories: list[str]) -> set[str]:
@@ -305,7 +340,15 @@ def wanted(platform: str, index: dict[str, Path]) -> set[str]:
         if package.is_dir():
             seeds |= {p.name for p in package.iterdir()
                       if p.is_file() and p.suffix in SCRIPT_SUFFIXES}
-    return closure(platform, seeds, platform_index(platform, index))
+    view = platform_index(platform, index)
+    names = closure(platform, seeds, view)
+    if "worker-loop.sh" in names:
+        adapters = platform_adapters(platform)
+        refs: set[str] = set()
+        for name in adapters:
+            refs |= set(SCRIPT_NAME.findall(view[name].read_text(errors="ignore")))
+        names |= adapters | closure(platform, refs, view)
+    return names
 
 
 def targets(spec: dict) -> list[Path]:
@@ -324,8 +367,11 @@ def extras(spec: dict, directory: Path, names: set[str]) -> list[str]:
     if not directory.is_dir() or directory.relative_to(ROOT).as_posix() in SOURCE_POOLS:
         return []
     keep = set(names) | set(spec.get("local", [])) | set(spec.get("own", []))
-    return sorted(p.name for p in directory.iterdir()
-                  if p.is_file() and p.suffix in SCRIPT_SUFFIXES and p.name not in keep)
+    found = [p.name for p in directory.iterdir()
+             if p.is_file() and p.suffix in SCRIPT_SUFFIXES and p.name not in keep]
+    found += [f"{ADAPTER_DIR}/{p.name}" for p in adapters_in(directory / ADAPTER_DIR)
+              if f"{ADAPTER_DIR}/{p.name}" not in keep]
+    return sorted(found)
 
 
 # Pi's slash commands are prompt templates: one markdown file per command,
@@ -527,6 +573,7 @@ def sync() -> int:
                 if src.resolve() == dst.resolve():
                     continue
                 if not dst.exists() or not filecmp.cmp(src, dst, shallow=False):
+                    dst.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, dst)
                     copied += 1
             removed = extras(spec, directory, set(names))

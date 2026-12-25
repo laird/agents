@@ -60,6 +60,12 @@ check_present "codex-plugins/autocoder/scripts" "codex-fix-loop.sh" "codex packa
 check_present ".factory-plugin/plugins/autocoder/scripts" "droid-fix-loop.sh" "droid package ships its fix loop"
 check_present "skills/autocoder/scripts" "gemini-fix-loop.sh" "gemini package ships its fix loop"
 check_present "plugins/autocoder/scripts" "claude-worker-loop.sh" "claude package ships its worker loop"
+# worker-loop.sh loads worker-loop-adapters/<agent>.sh from its own directory;
+# a package with the loop and no adapter stops at "no adapter for ..." (#654).
+check_present "codex-plugins/autocoder/scripts" "worker-loop-adapters/codex.sh" "codex package ships the codex loop adapter"
+check_present "codex-plugins/autocoder/scripts" "issue-spec.sh" "codex package ships issue-spec.sh, which its adapter runs"
+check_absent "codex-plugins/autocoder/scripts" "worker-loop-adapters/claude.sh" "codex package carries no claude adapter"
+check_absent "codex-plugins/autocoder/scripts" "worker-loop-adapters/grok.sh" "codex package carries no grok adapter"
 
 # ── The shared launch layer travels with every platform that launches ─────
 # worker-launch-lib.sh resolves the loop drivers relative to itself, so the
@@ -178,6 +184,24 @@ say(not kept, "a sync keeps Antigravity's local and own scripts", f"removed: {ke
 
 rc, out = run(pk.check)
 say(rc == 0, "--check passes after the sync", out)
+
+# #654: a package with worker-loop.sh carries its platform's adapters, kept
+# current, and no other platform's.
+codex = tmp / pk.PLATFORMS["codex"]["package"]
+(codex / "worker-loop-adapters/codex.sh").unlink()
+shutil.copy2(tmp / "plugins/autocoder/scripts/worker-loop-adapters/claude.sh",
+             codex / "worker-loop-adapters/claude.sh")
+rc, out = run(pk.check)
+say(rc == 1 and "MISSING  codex-plugins/autocoder/scripts/worker-loop-adapters/codex.sh" in out,
+    "--check fails when a package with worker-loop.sh lacks its adapter", out)
+say("EXTRA    codex-plugins/autocoder/scripts/worker-loop-adapters/claude.sh" in out,
+    "--check reports another platform's adapter as extra", out)
+rc, out = run(pk.sync)
+say((codex / "worker-loop-adapters/codex.sh").is_file()
+    and not (codex / "worker-loop-adapters/claude.sh").exists(),
+    "a sync restores the platform's adapter and removes the other", out)
+rc, out = run(pk.check)
+say(rc == 0, "--check passes after the adapter sync", out)
 PYEXTRA
 )
 

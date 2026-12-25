@@ -64,6 +64,14 @@ and the scripts it lists as `own`: package-only scripts with no source in either
 pool, such as Antigravity's `watchdog-fix*.sh`. To keep a new package-only script,
 add it to that platform's `own` list in `scripts/package-plugin-scripts.py`.
 
+**A package with `worker-loop.sh` carries its loop adapters (#654).** The loop
+sources `worker-loop-adapters/<agent>.sh` from its own directory, a path no script
+names whole, so the reference walk cannot find it. The packager adds the adapters
+of the agents a platform owns (by the `OWNER_PREFIXES` rule: `codex.sh` to Codex,
+`claude.sh` and `grok.sh` to Claude) and everything they reference. A new
+`worker-loop-adapters/<agent>.sh` ships to its platform with no packager edit.
+`--check` reports a missing adapter as `MISSING` and another platform's as `EXTRA`.
+
 ## Skill Packaging
 
 `skills/` at the repo root is the source of truth, but a skill that lives only
