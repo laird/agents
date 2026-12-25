@@ -87,6 +87,37 @@ printf '%s quiescent (1/2)\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$HB"
 (cd "$P" && bash "$G" check --pid "$$" >/dev/null 2>&1)
 eq "a heartbeat with no owner does not block" 0 $?
 
+# ── off Linux the start time is a `ps -o lstart=` date, with spaces ─────────
+# A copy of the guard whose process_start_time answers the way macOS's does.
+MAC="$TMP/manager-guard-mac.sh"
+SD="$ROOT/plugins/autocoder/scripts"
+sed -e "s|\$SCRIPT_DIR/|$SD/|g" \
+    -e '/^source .*mux-send-lib.sh"$/a\
+process_start_time() { kill -0 "$1" 2>/dev/null || return 1; echo "Fri Dec 25 10:34:2$(( $1 % 7 )) 2026"; }' \
+    "$G" > "$MAC"
+OTHER=$(live)
+(cd "$P" && HERDR_PANE_ID="w1:p1" bash "$MAC" heartbeat "mac tick" --pid "$OTHER")
+grep -q "owner=$OTHER:Fri_Dec_25_10:34:2[0-6]_2026 pane=herdr:w1:p1 mac tick" "$HB" \
+  && ok "a start time with spaces is written as one token" || bad "mac heartbeat: $(cat "$HB")"
+OUT=$(cd "$P" && bash "$MAC" check --pid "$$" 2>&1); RC=$?
+eq "with a macOS start time, another live manager is still refused" 3 "$RC"
+case "$OUT" in *"in pane herdr:w1:p1"*) ok "and its pane is still named" ;; *) bad "mac refusal: $OUT" ;; esac
+kill "$OTHER"; wait "$OTHER" 2>/dev/null
+(cd "$P" && bash "$MAC" check --pid "$$" >/dev/null 2>&1)
+eq "with a macOS start time, an exited writer does not block" 0 $?
+
+# ── --claim: a passing check writes this session's heartbeat at once ────────
+rm -f "$HB"
+ME=$(live)
+(cd "$P" && HERDR_PANE_ID="w2:p1" bash "$G" check --pid "$ME" --claim >/dev/null 2>&1)
+eq "check --claim passes with no other manager" 0 $?
+grep -q "owner=$ME:.* pane=herdr:w2:p1 monitor-loop starting" "$HB" \
+  && ok "--claim writes the starting manager's heartbeat" || bad "claim heartbeat: $(cat "$HB" 2>/dev/null)"
+(cd "$P" && bash "$G" check --pid "$$" --claim >/dev/null 2>&1)
+eq "a second manager arriving before the first iteration ends is refused" 3 $?
+grep -q "owner=$ME:" "$HB" && ok "a refused --claim leaves the first manager's heartbeat in place" \
+  || bad "refused claim overwrote the heartbeat: $(cat "$HB")"
+
 # ── bad arguments ───────────────────────────────────────────────────────────
 (cd "$P" && bash "$G" check --interval x >/dev/null 2>&1); eq "a bad --interval exits 2" 2 $?
 (cd "$P" && bash "$G" frob >/dev/null 2>&1); eq "an unknown command exits 2" 2 $?

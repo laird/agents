@@ -150,7 +150,11 @@ instead: each `/autocoder:monitor-workers` iteration ends by writing
 that is still alive wrote one within 3x the interval, `manager-guard.sh check` names
 that pane and exits 3. **Then stop here:** report its message and why, schedule nothing,
 register nothing, and close no pane. A heartbeat whose writer has exited (a restart), a
-stale one, or this session's own never stops the loop.
+stale one, or this session's own never stops the loop. When the check passes, `--claim`
+writes this session's heartbeat at once, so a second manager that reaches this command
+before the first iteration ends is refused as well. This is the loop's one claim, written
+when the loop starts; each iteration still writes its own heartbeat last (monitor-workers
+Step 9).
 
 ```bash
 GUARD_SH=$(
@@ -163,7 +167,7 @@ GUARD_SH=$(
     | awk -F/ '{print $(NF-2) "\t" $0}' | sort -V -t$'\t' -k1,1 | tail -1 | cut -f2-
 )
 if [ -n "$GUARD_SH" ]; then
-  bash "$GUARD_SH" check --interval "${INTERVAL_MINUTES:-15}"
+  bash "$GUARD_SH" check --interval "${INTERVAL_MINUTES:-15}" --claim
   GUARD_RC=$?
   if [ "$GUARD_RC" -eq 3 ]; then
     echo "🛑 Another manager is already running this repo's monitor loop; not starting a second one."

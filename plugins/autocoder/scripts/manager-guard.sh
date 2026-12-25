@@ -11,12 +11,15 @@
 #   manager-guard.sh heartbeat <summary> [--pid PID]
 #       Write the heartbeat line: "<ISO time> owner=<pid>:<start> pane=<pane> <summary>".
 #       The time stays first; the sentinel reads only the file's mtime.
-#   manager-guard.sh check [--interval MIN] [--pid PID]
+#   manager-guard.sh check [--interval MIN] [--pid PID] [--claim]
 #       Exit 0 when this session may start a monitor loop. Exit 3, naming the
 #       other manager's pane and pid and why, when a heartbeat newer than
 #       3 x the interval (default 15 min) was written by a different process
 #       that is still alive (same pid, same start time). A heartbeat with no
 #       owner, an owner that has exited, or this session's own pid never blocks.
+#       --claim: when the check passes, write this session's heartbeat at once
+#       ("monitor-loop starting"), so a second manager reaching /monitor-loop
+#       before this one's first iteration ends is refused too.
 #   manager-guard.sh panes [--pid PID]
 #       List the other agent panes whose directory is the repo root (herdr or
 #       tmux; a worker's worktree is not the root), one per line:
@@ -34,17 +37,19 @@ source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 # shellcheck source=mux-send-lib.sh
 source "$SCRIPT_DIR/mux-send-lib.sh"
 
-usage() { sed -n '2,28p' "$0"; }
+usage() { sed -n '2,31p' "$0"; }
 
 CMD="${1:-}"
 [ $# -gt 0 ] && shift
 SUMMARY=""
 INTERVAL=15
 SELF_PID=""
+CLAIM=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --interval) INTERVAL="${2:-}"; shift 2 || { usage >&2; exit 2; } ;;
     --pid)      SELF_PID="${2:-}"; shift 2 || { usage >&2; exit 2; } ;;
+    --claim)    CLAIM=true; shift ;;
     -h|--help)  usage; exit 0 ;;
     *)
       if [ "$CMD" = heartbeat ] && [ -z "$SUMMARY" ]; then SUMMARY="$1"; shift
@@ -73,9 +78,13 @@ self_pane() {
 
 file_mtime_epoch() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null; }
 
+# start_token <pid>: process_start_time as one token. Off Linux it is the
+# `ps -o lstart=` date, which has spaces; the heartbeat field must not.
+start_token() { local t; t=$(process_start_time "$1") || return 1; printf '%s\n' "$t" | tr -s ' \t' '__'; }
+
 cmd_heartbeat() {
   local owner="-" start pane
-  if [ -n "$SELF_PID" ] && start=$(process_start_time "$SELF_PID"); then
+  if [ -n "$SELF_PID" ] && start=$(start_token "$SELF_PID"); then
     owner="$SELF_PID:$start"
   fi
   pane=$(self_pane)
@@ -109,7 +118,7 @@ cmd_check() {
     echo "manager-guard: the last heartbeat (pid $pid) is ${age}s old, past ${limit}s; no other manager is ticking"
     return 0
   fi
-  if ! cur=$(process_start_time "$pid") || [ "$cur" != "$start" ]; then
+  if ! cur=$(start_token "$pid") || [ "$cur" != "$start" ]; then
     echo "manager-guard: the heartbeat's writer (pid $pid) has exited; no other manager is ticking"
     return 0
   fi
@@ -170,7 +179,12 @@ print(p.get("foreground_cwd") or p.get("cwd") or "")' 2>/dev/null)
 
 case "$CMD" in
   heartbeat) cmd_heartbeat ;;
-  check)     cmd_check ;;
+  check)
+    cmd_check; rc=$?
+    if [ "$rc" -eq 0 ] && [ "$CLAIM" = true ]; then
+      SUMMARY="monitor-loop starting"; cmd_heartbeat || true
+    fi
+    exit "$rc" ;;
   panes)     cmd_panes ;;
   -h|--help) usage ;;
   *) usage >&2; exit 2 ;;

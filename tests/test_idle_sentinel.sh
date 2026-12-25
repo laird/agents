@@ -767,11 +767,12 @@ if [ -d /proc/self ]; then
     && ok "a second tick keeps the adopted manager without re-adopting it" \
     || bad "second tick: pid=$(manifest_manager_field "$MF" pid), ADOPT lines=$(grep -c ADOPT "$P/.autocoder/sentinel.log")"
 
-  # #709: the whole restart. herdr restores the manager in its recorded pane
-  # without the marker, and two more agent panes in the same root (a person's
-  # session, a leftover manager). With claimable work queued, the sentinel adopts
-  # the manager in the recorded pane, starts no second manager, and leaves the
-  # extra panes alone.
+  # #709, the sentinel's side of a restart; test_manager_guard.sh covers the
+  # monitor loop's. herdr restores the manager in its recorded pane without the
+  # marker, and two more agent panes in the same root (a person's session, a
+  # leftover manager). With claimable work queued, the sentinel adopts the
+  # manager in the recorded pane, starts no second manager, and leaves the extra
+  # panes alone.
   kill "$APID" 2>/dev/null; wait "$APID" 2>/dev/null
   P=$(new_project restart709 file)
   SESSION="claude-$(basename "$P")"
@@ -786,9 +787,9 @@ if [ -d /proc/self ]; then
     && ok "restart (#709): the manager in the recorded pane is adopted" \
     || bad "restart (#709): manifest pid=$(manifest_manager_field "$MF" pid), wanted $APID"
   [ "$(state_get_t "$P" last_tick_result)" = "observe" ] \
-    && ! grep -q "MANIFEST cleared manager entry" "$P/.autocoder/sentinel.log" \
-    && ok "restart (#709): no second manager is started for the queued work" \
-    || bad "restart (#709): last_tick_result=$(state_get_t "$P" last_tick_result), wanted observe"
+    && [ "$(grep -c "ADOPT manager pid=$APID in its recorded pane (HERDR_PANE_ID=t709-$$:p1)" "$P/.autocoder/sentinel.log")" = 1 ] \
+    && ok "restart (#709): the tick observes the adopted manager and starts no second one for the queued work" \
+    || bad "restart (#709): last_tick_result=$(state_get_t "$P" last_tick_result), wanted observe after one ADOPT of $APID"
   kill -0 "$APID" 2>/dev/null && kill -0 "$X1" 2>/dev/null && kill -0 "$X2" 2>/dev/null \
     && ok "restart (#709): the manager and both extra panes' agents are left running" \
     || bad "restart (#709): a restored agent was killed"
