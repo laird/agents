@@ -75,7 +75,10 @@ _cand_ignored() {  # <signal>: rc 0 when the caller ignores it
 }
 
 _cand_term() {  # TERM to the job's process group, or to the job alone when it has no group (yet)
-  kill -s TERM -- "-$_cand_pid" 2>/dev/null || kill -s TERM "$_cand_pid" 2>/dev/null || true
+  kill -s TERM -- "-$_cand_pid" 2>/dev/null && return 0
+  # Only a job not yet reaped: a reaped job's pid may belong to another process by now.
+  _cand_running "$_cand_pid" && kill -s TERM "$_cand_pid" 2>/dev/null
+  return 0
 }
 
 # rc 0 while <pid> is a running job of this shell: not reaped, so the pid is still ours.
@@ -86,8 +89,18 @@ _cand_running() {
 }
 
 _cand_on_signal() {  # <signal>: the trap; ending the job is what makes the wait return
+  local i
   _cand_sig="$1"
-  [ -z "$_cand_pid" ] || _cand_term
+  [ -n "$_cand_pid" ] || return 0
+  # A job forked a moment ago can drop a TERM that comes before it has reset the traps it got
+  # from this shell; the wait would then last until the judge ends by itself (#635). Resend it
+  # until the job is in its own process group (which takes the TERM) or has ended, for up to 2 s.
+  for ((i = 0; i < 20; i++)); do
+    kill -s TERM -- "-$_cand_pid" 2>/dev/null && return 0
+    _cand_running "$_cand_pid" || return 0
+    kill -s TERM "$_cand_pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
 }
 
 # Wait for <pid>; returns its status, or over 128 at once when a signal arrives. Bash runs a trap

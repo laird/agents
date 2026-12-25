@@ -253,6 +253,20 @@ eq "signal while the delete stalls: the caller is not held up" "143 prompt soon 
 AUTOCODER_PUBLISH_JUDGE_CMD=true interrupt TERM sstart \
   "cd() { trap 'trap - TERM' TERM; echo \$BASHPID > '$TMP/pids'; while :; do sleep 0.2; done; }" "$TMP/pids"
 eq "signal while the judge is starting: it is ended even if it dropped the first TERM" "143 prompt " "$GOT $(judge_left)"; drop_cands
+# The same lost TERM when the trap runs after the wait loop's check, just before wait starts:
+# nothing else would end the job, so the trap itself resends the TERM until the job is gone.
+cat > "$TMP/gap.sh" <<'SH'
+source "$1"
+gap() {
+  local _cand_sig="" _cand_pid="" _cand_reader="" _cand_traps="" t0=$SECONDS
+  ( trap 'trap - TERM' TERM; for i in $(seq 100); do sleep 0.1; done ) & _cand_pid=$!
+  sleep 0.2                  # the job has its TERM-dropping trap by now
+  _cand_on_signal TERM       # the trap, run in the gap before the wait
+  wait "$_cand_pid"; echo "$? $((SECONDS - t0 < 4))"
+}
+gap
+SH
+eq "signal just before the wait: the trap resends the dropped TERM" "143 1" "$(bash "$TMP/gap.sh" "$S/candidate-publish-fns.sh")"
 # A stop request that arrives while the verdict is being read: nothing is pushed any more.
 cat > "$TMP/late.sh" <<'SH'
 source "$1"; trap 'echo stopped >/dev/null' TERM
