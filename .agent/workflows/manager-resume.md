@@ -230,6 +230,14 @@ does not know about. A bare `❯` prompt is **not** idle — the TUI shows an em
 input box mid-turn too — so do not substitute a `capture-pane | tail` for this
 check. Panes reported `SELF` are this manager session and are never workers.
 
+List the other agent panes in the repo root (#709). After a restart the multiplexer can
+restore more than one, and `reboot-recover.sh` prompts only the manager. Report each one
+in the brief. Never close one: it may be a person's own session.
+
+```bash
+bash "${SCRIPT_DIR:?set SCRIPT_DIR to the path the Step 2 block resolved}/manager-guard.sh" panes
+```
+
 ### Step 3: Compute delta
 
 Compare live state to saved state. Identify:
@@ -290,6 +298,10 @@ Stale "working" labels (>60min, no activity):
   (or "(none)")
 
 ## Current Status
+
+Other agent panes in the repo root (not this manager; left alone):
+  - <mux> <pane> <directory>
+  (or "(none)")
 
 Workers:
   | Worker | Pane | Branch | Age | Status | Issue |
