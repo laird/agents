@@ -231,23 +231,39 @@ eq "signal between polls: does not wait out the interval" "143 prompt" "$GOT"
 eq "signal between polls: the candidate ref is deleted" "" "$(cands)"; drop_cands
 # A remote that stalls must not hold the publisher: its caller may be SIGKILLed 5 s after the TERM.
 REAL_GIT=$(command -v git); mkdir -p "$TMP/slow"
+# Each stalled call records "<pid> <args>" first: a stub still alive after the publisher returned is
+# a push that would land its ref later (#713).
 cat > "$TMP/slow/git" <<STUB
 #!/bin/bash
-case "\$* " in *push*"\$SLOW_PUSH"*) : > "$TMP/pushing"; sleep 20 ;; esac
+case "\$* " in *push*"\$SLOW_PUSH"*) echo "\$\$ \$*" >> "$TMP/stalled"; : > "$TMP/pushing"; sleep 20 ;; esac
 exec "$REAL_GIT" "\$@"
 STUB
 chmod +x "$TMP/slow/git"
+stalled_left() {  # <pattern>: the stalled calls matching it that are still running
+  local pid args
+  while read -r pid args; do
+    case "$args" in *"$1"*) kill -0 "$pid" 2>/dev/null && echo "$pid" ;; esac
+  done < "$TMP/stalled"
+}
 slow() {  # <push to stall> <id> <ready file>
-  rm -f "$TMP/pushing"; T0=$SECONDS
+  rm -f "$TMP/pushing"; : > "$TMP/stalled"; T0=$SECONDS
   SLOW_PUSH="$1" PATH="$TMP/slow:$PATH" AUTOCODER_PUBLISH_JUDGE_CMD="$4" interrupt TERM "$2" "" "$3"
   [ $((SECONDS - T0)) -lt 8 ] && GOT="$GOT soon" || GOT="$GOT after $((SECONDS - T0))s"
 }
+unstall() {  # end what a slow case left stalled (the delete may carry on), so no later case sees it
+  local pid
+  for pid in $(stalled_left ""); do pkill -P "$pid" 2>/dev/null; kill "$pid" 2>/dev/null; done
+}
 slow ":refs/heads/cand/" cslow "$TMP/pushing" true
 eq "signal during the candidate push: ends it at once" "143 prompt soon " "$GOT $(cands)"
+eq "signal during the candidate push: the push is not left running" "" "$(stalled_left "$S2:refs/heads/cand/")"
+unstall
 slow ":refs/heads/master" mslow "$TMP/pushing" "echo '::autocoder::judge=PASS::'"
 eq "signal during the integration push: ends it at once" "143 prompt soon $S1 " "$GOT $(tip) $(cands)"; drop_cands
+eq "signal during the integration push: the push is not left running" "" "$(stalled_left "$S2:refs/heads/master")"
+unstall
 slow " :refs/heads/cand/" dslow "$TMP/pids" "$LONG_JUDGE"
-eq "signal while the delete stalls: the caller is not held up" "143 prompt soon " "$GOT $(judge_left)"; drop_cands
+eq "signal while the delete stalls: the caller is not held up" "143 prompt soon " "$GOT $(judge_left)"; unstall; drop_cands
 # A judge that is still starting can lose the first TERM; left alone it would run on, or hang on the
 # output pipe, holding the publisher's lease. Here cd, which runs just before the judge, drops it.
 AUTOCODER_PUBLISH_JUDGE_CMD=true interrupt TERM sstart \

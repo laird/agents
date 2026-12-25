@@ -74,8 +74,20 @@ _cand_ignored() {  # <signal>: rc 0 when the caller ignores it
   return 1
 }
 
+# The process group a push runs in, once git_net has started it (see _cand_push); fails otherwise.
+_cand_push_group() {
+  local g
+  g=$(cat "$_cand_tmp/push.pgid" 2>/dev/null) && [[ "$g" =~ ^[1-9][0-9]*$ ]] && echo "$g"
+}
+
+_cand_signal_group() {  # <signal>: to the job's process group, or the push's own; rc 1 when neither is there
+  local g
+  kill -s "$1" -- "-$_cand_pid" 2>/dev/null && return 0
+  g=$(_cand_push_group) && kill -s "$1" -- "-$g" 2>/dev/null
+}
+
 _cand_term() {  # TERM to the job's process group, or to the job alone when it has no group (yet)
-  kill -s TERM -- "-$_cand_pid" 2>/dev/null && return 0
+  _cand_signal_group TERM && return 0
   # Only a job not yet reaped: a reaped job's pid may belong to another process by now.
   _cand_running "$_cand_pid" && kill -s TERM "$_cand_pid" 2>/dev/null
   return 0
@@ -96,7 +108,7 @@ _cand_on_signal() {  # <signal>: the trap; ending the job is what makes the wait
   # from this shell; the wait would then last until the judge ends by itself (#635). Resend it
   # until the job is in its own process group (which takes the TERM) or has ended, for up to 2 s.
   for ((i = 0; i < 20; i++)); do
-    kill -s TERM -- "-$_cand_pid" 2>/dev/null && return 0
+    _cand_signal_group TERM && return 0
     _cand_running "$_cand_pid" || return 0
     kill -s TERM "$_cand_pid" 2>/dev/null || return 0
     sleep 0.1
@@ -153,14 +165,24 @@ _cand_judge() {
 _cand_push() {
   local rc=0
   [ -z "$_cand_sig" ] || return 130   # never start a push after a request to stop
+  rm -f "$_cand_tmp/push.pgid"
   (
-    # Become the command git_net_long runs, so that _cand_pid is its process group.
-    if command -v timeout >/dev/null 2>&1; then timeout() { exec timeout "$@"; }; else git() { exec git "$@"; }; fi
+    # git_net runs the push in a process group of its own, a new session under setsid or perl, led
+    # by a subshell of this one. Whichever of these it starts first records its pid, which is that
+    # group's id: a signal to _cand_pid alone would leave the push running, to land its ref after the
+    # publisher has gone (#713). With no timeout(1), git runs here, in _cand_pid itself.
+    if command -v timeout >/dev/null 2>&1; then
+      for c in setsid perl timeout; do
+        eval "$c() { echo \"\$BASHPID\" > \"\$_cand_tmp/push.pgid\"; exec $c \"\$@\"; }"
+      done
+    else
+      git() { exec git "$@"; }
+    fi
     git_net_long -C "$repo" push -q "$remote" "$1"
   ) </dev/null >"$_cand_tmp/push" 2>&1 & _cand_pid=$!
   [ -z "$_cand_sig" ] || _cand_term   # the signal came before _cand_pid was set
   _cand_wait "$_cand_pid" || rc=$?
-  [ -n "$_cand_sig" ] || _cand_pid=""
+  [ -n "$_cand_sig" ] || { _cand_pid=""; rm -f "$_cand_tmp/push.pgid"; }
   return "$rc"
 }
 
@@ -176,13 +198,18 @@ _cand_done() {  # <rc>: delete the candidate ref, then return <rc>; a signal doe
 # sentinel) or 10 (the train), and the caller's own cleanup still has to run. A delete that needs
 # longer carries on in the background.
 _cand_interrupted() {  # returns 30
-  local n=0 deleter left p
+  local n=0 deleter left p g
   CANDIDATE_WHY="interrupted by SIG$_cand_sig: ${1:-$ref was not ruled on; $branch untouched}"
   AUTOCODER_GIT_TIMEOUT_LONG=30 _cand_delete_ref "$repo" "$remote" "$ref" "$sha" </dev/null >/dev/null 2>&1 & deleter=$!
   while :; do
     left=""
-    if [ -n "$_cand_pid" ] && kill -0 -- "-$_cand_pid" 2>/dev/null; then
-      left=1; [ "$n" -lt 3 ] || kill -s KILL -- "-$_cand_pid" 2>/dev/null
+    if [ -n "$_cand_pid" ] && _cand_signal_group 0; then
+      left=1; [ "$n" -lt 3 ] || _cand_signal_group KILL
+    fi
+    # A push that took the signal before it had its group got only the TERM to _cand_pid, which
+    # does not reach it. Its group is the push alone, so a TERM again is harmless (#713).
+    if g=$(_cand_push_group) && kill -s 0 -- "-$g" 2>/dev/null; then
+      left=1; [ "$n" -ge 3 ] || kill -s TERM -- "-$g" 2>/dev/null
     fi
     # A job that is still starting has no group yet, and may have dropped the first TERM: bash loses
     # a signal that reaches a subshell before its traps are reset. Signal it again. Only while it
