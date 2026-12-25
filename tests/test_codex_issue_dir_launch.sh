@@ -43,6 +43,8 @@ tmux -f "$T/tmux.conf" new-session -d -s keepalive
 start() {  # start <name> [agent]: a one-worker swarm in $T/<name>; its launcher output in $OUT
   local p="$T/$1"
   mkdir -p "$p"; git -C "$p" init -q -b main . && git -C "$p" commit -q --allow-empty -m init
+  # A local origin: the shell loop's claim fetches it before it starts codex (#654).
+  git init -q --bare "$p.git" && git -C "$p" remote add origin "$p.git" && git -C "$p" push -q origin main
   OUT=$(cd "$p" && AUTOCODER_MANAGER_PID_WAIT=1 bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent "${2:-codex}" \
     --issue-source file --issue-dir "$T/shared issues" 2>&1 </dev/null) || true
 }
@@ -82,6 +84,9 @@ check "a worker moved to Codex" "$T/moved-wt-1"
 
 echo "without /goal: shell loops, which work out the flags in their panes"
 touch "$T/nogoals"; rm -f "$T"/calls/* "/tmp/codex-goals-probe-codex-cli-stub.$$"
+# The shared worker loop (#654) starts codex only for work the gate hands it, so give it one issue.
+ISSUE_DIR_PATH="$T/shared issues" python3 -I "$SCRIPTS/issues-file.py" create --title "a fixture issue" --body "fixture" --priority P2 >/dev/null \
+  || bad "could not create the fixture issue"
 start loop
 check "the worker loop" "$T/loop-wt-1"
 
