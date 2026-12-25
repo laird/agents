@@ -586,8 +586,8 @@ def test_carried_proof_compares_every_merge_base(fx, stacked):
 
 def test_carried_proof_refuses_a_driver_only_base_the_tip_landed_without(fx):
     """#681 review: the tip landed without its base, and the only path that differs is the driver-owned one the
-    tip's proof used to ignore: the base's entire work. Since #711 the tip's own proof refuses it too (the row
-    `row` it carries never landed), and the carried proof must still refuse the base."""
+    tip's proof used to ignore: the base's entire work. Since #711 the tip's own proof refuses this one (the row
+    `row` it carries never landed); the next test keeps the carried-proof guard covered."""
     cfg = fx.cfg()
     sh("git", "config", "merge.theirs.driver", "cp %B %A", cwd=fx.work)
     attrs = (fx.work / ".gitattributes").read_text() if (fx.work / ".gitattributes").exists() else ""
@@ -598,6 +598,21 @@ def test_carried_proof_refuses_a_driver_only_base_the_tip_landed_without(fx):
     base, top = _tip(fx, "feature/base"), _tip(fx, "feature/top")
     assert T.landing_proof(cfg, top) == ""
     assert T.landing_gap(cfg, top) == "reg.txt: row"
+    assert T.carried_proof(cfg, base, others=[top]) == ""
+
+
+def test_carried_proof_refuses_a_driver_only_base_behind_a_restamp(fx):
+    """#681 guard, after #711: the base only re-stamps a driver-owned line that master re-stamped differently,
+    so the tip still proves `drivers`; a base with no plain path must not be carried by that proof."""
+    cfg = fx.cfg()
+    sh("git", "config", "merge.theirs.driver", "cp %B %A", cwd=fx.work)
+    attrs = (fx.work / ".gitattributes").read_text() if (fx.work / ".gitattributes").exists() else ""
+    fx.commit_on("master", {".gitattributes": attrs + "reg.txt merge=theirs\n", "reg.txt": "a\nstamp: 0\n"})
+    fx.branch("feature/base", {"reg.txt": "a\nstamp: base\n"})
+    fx.branch("feature/top", {"top.txt": "1\n"}, base="feature/base")
+    fx.commit_on("master", {"top.txt": "1\n", "reg.txt": "a\nstamp: master\n"}, "the tip alone, re-stamped")
+    base, top = _tip(fx, "feature/base"), _tip(fx, "feature/top")
+    assert T.landing_proof(cfg, top) == "drivers (ignored driver-owned: reg.txt)"
     assert T.carried_proof(cfg, base, others=[top]) == ""
 
 
