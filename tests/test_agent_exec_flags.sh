@@ -101,7 +101,14 @@ allow "$MAIN" "$MAIN/planted" 2>/dev/null; allow "$MAIN" "$TMP/alias/planted" 2>
 is "a link planted in the checkout does not get its target approved" "$(issue_dir "$LINKED" 2>/dev/null)" ""
 ln -s "$SHARED" "$TMP/own link"; allow "$MAIN" "$TMP/own link"
 is "the operator's own link outside the checkout does" "$(issue_dir "$LINKED")" "$SHARED"
-rm "$MAIN/planted" "$TMP/alias" "$TMP/own link" "$XDG_STATE_HOME/autocoder/codex-issue-dirs"; allow "$TMP/repo" "$SHARED"
+rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
+ln -s "$MAIN/planted" "$TMP/chain"; ln -s "../main repo/planted" "$TMP/rel chain"
+allow "$MAIN" "$TMP/chain" 2>/dev/null; is "an operator link that resolves through a planted one is refused" "$?" 1
+allow "$MAIN" "$TMP/rel chain" 2>/dev/null; is "so is a relative one" "$?" 1
+is "and neither target is approved" "$(issue_dir "$LINKED" 2>/dev/null)" ""
+ln -s . "$MAIN/self"; allow "$MAIN" "$MAIN/self" 2>/dev/null; is "a planted link back into the same checkout is refused" "$?" 1
+rm "$MAIN/planted" "$MAIN/self" "$TMP/alias" "$TMP/own link" "$TMP/chain" "$TMP/rel chain"
+rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"; allow "$TMP/repo" "$SHARED"
 is "an approval for another project does not count" "$(issue_dir "$LINKED" 2>/dev/null)" ""
 rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
 printf '{"issueSource":"file","issueDir":"../shared issues"}' > "$MAIN/.autocoder.json"

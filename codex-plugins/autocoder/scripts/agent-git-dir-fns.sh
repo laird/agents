@@ -107,26 +107,49 @@ _agent_issue_dir_record() {
 }
 
 # agent_issue_dir_allow <main checkout> <dir>: record that the operator named <dir>.
-# Refuses a <dir> that leaves a checkout through a symlink inside it: the repository or
-# an agent can plant that link, so the operator did not choose where it leads.
+# Refuses a <dir> whose resolution passes through a symlink that lives inside a checkout,
+# at any hop of the chain (a link of the operator's own may lead into one): the repository
+# or an agent can plant that link, so the operator did not choose where it leads.
 agent_issue_dir_allow() {
-  local main dir file p at tops top
+  local main dir file tops planted
   main=$(cd "$1" 2>/dev/null && pwd -P) && dir=$(cd "$2" 2>/dev/null && pwd -P) || return 1
   [ "$dir" != "$main/.issues" ] || return 0
   tops=$(git -C "$main" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
-  while IFS= read -r top; do
-    top=$(cd "${top:-$main}" 2>/dev/null && pwd -P) || continue
-    case "$dir/" in "$top"/*) continue ;; esac
-    p="$2"
-    while [ "$p" != / ] && [ "$p" != . ]; do
-      at=$(cd "$(dirname "$p")" 2>/dev/null && pwd -P) || return 1
-      case "$at/" in "$top"/*)
-        echo "⚠️  $2 is a link out of the checkout, to $dir. If you want Codex to write there, name that directory itself." >&2
-        return 1 ;;
-      esac
-      p=$(dirname "$p")
-    done
-  done <<< "$tops"
+  [ -n "$tops" ] || tops="$main"
+  # Resolve <dir> one component at a time, following each link, and print the first
+  # link found inside a checkout. Exit 2 when the walk cannot finish (a loop or an error).
+  planted=$(python3 -I -c '
+import os, sys
+path, tops = sys.argv[1], [os.path.realpath(t) for t in sys.argv[2].split("\n") if t]
+def inside(p):
+    return any(p == t or p.startswith(t.rstrip("/") + "/") for t in tops)
+todo = [c for c in os.path.abspath(path).split("/") if c][::-1]
+cur, hops = "/", 0
+while todo:
+    c = todo.pop()
+    if c == ".":
+        continue
+    if c == "..":
+        cur = os.path.dirname(cur)
+        continue
+    nxt = os.path.join(cur, c)
+    if os.path.islink(nxt):
+        if inside(cur):
+            print(nxt); sys.exit(0)
+        hops += 1
+        if hops > 64:
+            sys.exit(2)
+        target = os.readlink(nxt)
+        if target.startswith("/"):
+            cur = "/"
+        todo.extend([t for t in target.split("/") if t][::-1])
+    else:
+        cur = nxt
+' "$2" "$tops") || return 1
+  if [ -n "$planted" ]; then
+    echo "⚠️  $2 resolves through the link $planted inside a checkout, to $dir. If you want Codex to write there, name that directory itself." >&2
+    return 1
+  fi
   file=$(_agent_issue_dir_record)
   grep -qxF -- "$main"$'\t'"$dir" "$file" 2>/dev/null && return 0
   mkdir -p "$(dirname "$file")" && printf '%s\t%s\n' "$main" "$dir" >> "$file"
