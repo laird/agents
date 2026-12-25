@@ -30,8 +30,8 @@ unset AUTOCODER_CODEX_FLAGS AUTOCODER_DROID_FLAGS AUTOCODER_CLAUDE_PERMISSION_MO
 
 # ── Stubs ────────────────────────────────────────────────────────────────────
 # An agent stub appends its argv to $STUB_LOG, one bracketed word each, then "|cwd=".
-# STUB_AUTH=out makes its login probe report logged out. As claude's gate session it hands
-# issue 1 over, and on the tick after the fix it ends the loop that started it.
+# STUB_AUTH=out makes its login probe report logged out. Run as a /autocoder:gate session it
+# hands issue 1 over, and on the tick after the fix it ends the loop that started it.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/agent-stub" <<'STUB'
 #!/bin/bash
@@ -41,6 +41,9 @@ case "$*" in
     if [ "${STUB_AUTH:-in}" = out ]; then echo "Not logged in"; exit 1; fi
     echo "Logged in"; exit 0 ;;
   "features list") exit 1 ;;   # probe-codex-goals.sh: no /goal, so codex uses its shell loop
+  models)                      # grok's login probe (#669): exits 0 either way
+    if [ "${STUB_AUTH:-in}" = out ]; then echo "You are not authenticated."; else echo "You are logged in with grok.com."; fi
+    exit 0 ;;
 esac
 { printf '%s ' "$name"; for a in "$@"; do printf '[%s]' "$a"; done; printf '|cwd=%s\n' "$PWD"; } >> "$STUB_LOG"
 case "$*" in
@@ -127,10 +130,11 @@ check_launch() {
   local got prompt cwd="|cwd=$WT"
   case "$P" in
     claude)
-      got=$(AUTOCODER_LOG_DIR="$D/logs dir" AUTOCODER_STREAM=0 launched bash "$TREE/claude-worker-loop.sh" --sleep 0 --model 'opus[1m]' | head -2)
+      # The shared worker loop (#653) runs the gate in the shell, then the fix in a new
+      # session; one tick is enough, and bounds the run.
+      got=$(AUTOCODER_LOG_DIR="$D/logs dir" AUTOCODER_STREAM=0 launched bash "$TREE/claude-worker-loop.sh" --sleep 0 --max-iterations 1 --model 'opus[1m]')
       is "the worker loop runs the gate, then the fix in a new session" "$got" \
-"claude [-p][--permission-mode][bypassPermissions][--model][opus[1m]][/autocoder:gate]$cwd
-claude [-p][--permission-mode][bypassPermissions][--model][opus[1m]][/autocoder:fix 1]$cwd" ;;
+"claude [-p][--permission-mode][bypassPermissions][--model][opus[1m]][/autocoder:fix 1]$cwd" ;;
     codex)
       # The loop claims through start-issue-work.sh before it starts codex. Issue 2: 1 is the gate's.
       got=$(launched bash "$TREE/codex-fix-loop.sh" --issue 2 --max-iterations 1)
@@ -199,7 +203,12 @@ check_quota_auth() {
     if quota_pane_exhausted "$agent" <<< "$line"; then fail "read as exhaustion: $line"; else ok "not exhaustion: ${line%%:*}"; fi
   done
   if [ "$agent" = pi ]; then mkdir -p .pi; printf '{"defaultProvider":"openai"}\n' > .pi/settings.json; fi
+  # gemini and droid have no login command; their probe reads the saved credentials (#671).
+  local cred=""
+  case "$agent" in gemini) cred="$HOME/.gemini/oauth_creds.json" ;; droid) cred="$HOME/.factory/auth.v2.file" ;; esac
+  [ -z "$cred" ] || { mkdir -p "$(dirname "$cred")"; echo '{}' > "$cred"; }
   if STUB_AUTH=in quota_agent_usable "$agent"; then ok "a logged-in CLI is usable"; else fail "a logged-in CLI was called unusable"; fi
+  [ -z "$cred" ] || rm -f "$cred"
   if STUB_AUTH=out quota_agent_usable "$agent"; then fail "a logged-out CLI was called usable"; else ok "a logged-out CLI is not usable"; fi
 }
 
