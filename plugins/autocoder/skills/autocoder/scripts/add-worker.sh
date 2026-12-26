@@ -97,9 +97,6 @@ fi
 # ── Agent launch config ───────────────────────────────────────────────────────
 # shellcheck source=worker-launch-lib.sh
 source "$SCRIPT_DIR/worker-launch-lib.sh"
-
-# Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
-ensure_statusline --quiet
 # shellcheck source=issue-source-lib.sh
 source "$SCRIPT_DIR/issue-source-lib.sh"
 # shellcheck source=swarm-manifest-lib.sh
@@ -143,6 +140,37 @@ else
     agent_issue_dir_launch_check "$PROJECT_ROOT" "${_issue_dir_route%%$'\t'*}" "${_issue_dir_route#*$'\t'} issue source" || exit 1
   fi
 fi
+
+# There must be a fleet to add to. Refuse here, before a paused worker is started, a
+# worktree or branch is created, or anything is written under ~/.claude (#722).
+case "$MUX" in
+  tmux)
+    if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
+      echo "❌ No tmux session '$SESSION_NAME' found." >&2
+      echo "   Start the fleet first with: start-parallel" >&2
+      exit 1
+    fi
+    ;;
+  cmux)
+    if ! cmux ping &>/dev/null; then
+      echo "❌ cmux is not running. Launch cmux.app first." >&2
+      exit 1
+    fi
+    ;;
+  herdr)
+    if ! herdr_is_running; then
+      echo "❌ No herdr server is running. Launch herdr first (run \`herdr\` or \`herdr server\`)." >&2
+      exit 1
+    fi
+    ;;
+  *)
+    echo "❌ Unknown multiplexer '$MUX'. Use 'tmux', 'cmux', or 'herdr'" >&2
+    exit 1
+    ;;
+esac
+
+# Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
+ensure_statusline --quiet
 
 if [ "$HAS_MANIFEST" = true ]; then
   STARTED_EXISTING=0
@@ -219,12 +247,6 @@ echo ""
 # ── Inject into existing session ─────────────────────────────────────────────
 if [ "$MUX" = "tmux" ]; then
 
-  if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
-    echo "❌ No tmux session '$SESSION_NAME' found." >&2
-    echo "   Start the fleet first with: start-parallel" >&2
-    exit 1
-  fi
-
   # Resolve the agents window by name (falling back to the first window) rather
   # than assuming index 0: tmux honours the user's `base-index` setting, so a
   # hardcoded ":0" fails with "can't find window: 0" under `base-index 1`.
@@ -290,11 +312,6 @@ if [ "$MUX" = "tmux" ]; then
 
 elif [ "$MUX" = "cmux" ]; then
 
-  if ! cmux ping &>/dev/null; then
-    echo "❌ cmux is not running. Launch cmux.app first." >&2
-    exit 1
-  fi
-
   WS_OUTPUT=$(cmux new-workspace --cwd "$WORKER_DIR")
   WS_REF=$(echo "$WS_OUTPUT" | grep -o 'workspace:[0-9]*')
 
@@ -349,11 +366,6 @@ elif [ "$MUX" = "cmux" ]; then
   echo "   Worktree: $WORKER_DIR"
 
 elif [ "$MUX" = "herdr" ]; then
-
-  if ! herdr_is_running; then
-    echo "❌ No herdr server is running. Launch herdr first (run \`herdr\` or \`herdr server\`)." >&2
-    exit 1
-  fi
 
   # One workspace per worker, labeled wt<N>-<project> like the cmux layout.
   # The workspace's root pane is the send target.

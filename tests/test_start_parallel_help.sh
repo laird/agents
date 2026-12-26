@@ -56,4 +56,22 @@ for launcher in "$SCRIPT" "$(cd "$(dirname "$0")/.." && pwd)/.agent/scripts/star
   done
 done
 
+# #722: add-worker.sh refuses a missing tmux session, a cmux or herdr that is not running,
+# and an unknown multiplexer, before it creates or writes anything.
+printf '#!/bin/sh\n[ "$1" != has-session ]\n' > "$T/bin/tmux"
+refuses_add() { # refuses_add <text the output must hold> <args...>
+  local text="$1" rc=0 out; shift
+  out=$(cd "$T/live" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH -u TMUX AUTOCODER_STRICT_AGENT=1 HOME="$T/home" CLAUDE_CONFIG_DIR="$T/home/.claude" \
+    PATH="$T/bin:$PATH" bash "$ADD_WORKER" "$@" --agent claude --no-attach 2>&1 </dev/null) || rc=$?
+  [ "$rc" -eq 1 ] && grep -Fq -- "$text" <<<"$out" || { echo "FAIL: add-worker $*: exit $rc, want 1 with '$text': $(tail -3 <<<"$out")" >&2; exit 1; }
+  [ "$(git -C "$T/live" worktree list | wc -l)" -eq 1 ] && [ ! -e "$T/live-wt-1" ] || { echo "FAIL: add-worker $*: left a worktree" >&2; exit 1; }
+  [ "$(git -C "$T/live" branch | wc -l)" -eq 1 ] || { echo "FAIL: add-worker $*: left a branch" >&2; exit 1; }
+  [ ! -e "$T/home/.claude" ] || { echo "FAIL: add-worker $*: wrote to the Claude config" >&2; exit 1; }
+}
+refuses_add "No tmux session 'claude-live' found" --mux tmux
+refuses_add "No tmux session 'claude-live' found" 2 --mux tmux
+refuses_add "cmux is not running" --mux cmux
+refuses_add "No herdr server is running" --mux herdr
+refuses_add "Unknown multiplexer 'nosuchmux'" --mux nosuchmux
+
 echo "ok start-parallel help"
