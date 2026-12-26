@@ -174,10 +174,14 @@ assert_eq "malformed settings left untouched" "$BEFORE" "$(cat "$H4/.claude/sett
 #    invokes is the failure this whole feature is one step away from.
 assert_eq "worker-launch-lib defines ensure_statusline" "yes" \
   "$(grep -q '^ensure_statusline()' "$ROOT/plugins/autocoder/scripts/worker-launch-lib.sh" && echo yes || echo no)"
-for s in start-parallel-agents.sh add-worker.sh restart-worker.sh; do
+for s in start-parallel-agents.sh add-worker.sh; do
   assert_eq "$s calls ensure_statusline" "yes" \
     "$(grep -q '^ensure_statusline' "$ROOT/plugins/autocoder/scripts/$s" && echo yes || echo no)"
 done
+# restart-worker.sh calls it in each multiplexer's branch, once the pane is open (#721).
+assert_eq "restart-worker.sh calls ensure_statusline for tmux, cmux and herdr" "tmux cmux herdr" \
+  "$(awk '/^(el)?if \[ "\$MUX" = "/ { split($0, q, "\""); mux = q[4] }
+          /^ *ensure_statusline/ { print mux }' "$ROOT/plugins/autocoder/scripts/restart-worker.sh" | paste -sd' ' -)"
 
 # ── Test 14: the installer resolves its renderer from the lib dir, not from a
 #    repo_root walk. That walk is what broke worker relaunch in issue #94, and

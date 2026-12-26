@@ -197,14 +197,13 @@ if [ "$MUX" = "tmux" ]; then
     exit 1
   fi
 
-  # Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
-  # Only once the pane is found or opened: a refused restart writes nothing to ~/.claude (#721).
-  ensure_statusline --quiet
-
   echo "   Killing hung process and respawning pane $PANE ..."
   # -k kills the pane's running process and starts a fresh login shell in the
   # same pane, preserving its cwd.
   tmux respawn-pane -k -t "$PANE"
+  # Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
+  # Only once the pane is respawned or opened: a refused restart writes nothing to ~/.claude (#721).
+  ensure_statusline --quiet
   sleep 1
 
   tmux send-keys -t "$PANE" "$(printf 'cd %q' "$WORKTREE")" C-m

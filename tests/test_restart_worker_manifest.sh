@@ -32,6 +32,7 @@ EOF
 cat > "$T/bin/tmux" <<'EOF'
 #!/bin/bash
 printf 'tmux %s\n' "$*" >> "$MUX_LOG"
+[ -n "${TMUX_PANE_GONE:-}" ] && [ "$1" = respawn-pane ] && { echo "can't find pane" >&2; exit 1; }
 exit 0
 EOF
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/cmux"
@@ -142,6 +143,10 @@ for mux in tmux cmux herdr; do
     || fail "$mux: refused restart wrote: $(ls -A "$CLAUDE_CONFIG_DIR" | paste -sd' ' -)"
   rm -rf "$CLAUDE_CONFIG_DIR"
 done
+TMUX_PANE_GONE=1 restart "$T/proj-wt-1" --mux tmux --pane %999
+[ "$RC" -ne 0 ] && [ ! -e "$CLAUDE_CONFIG_DIR" ] && grep -q '^tmux respawn-pane' "$T/mux.log" \
+  && pass "tmux: a --pane that is gone writes nothing to the Claude config" || fail "gone --pane: exit $RC: $OUT"
+rm -rf "$CLAUDE_CONFIG_DIR"
 restart "$T/proj-wt-1" --mux herdr
 [ "$RC" -eq 0 ] && [ -f "$CLAUDE_CONFIG_DIR/autocoder-statusline.sh" ] \
   && pass "an accepted restart installs the status line" || fail "no status line after a restart (exit $RC): $OUT"
