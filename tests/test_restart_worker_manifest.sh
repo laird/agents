@@ -20,6 +20,7 @@ mkdir -p "$T/bin"
 cat > "$T/bin/herdr" <<'EOF'
 #!/bin/bash
 printf 'herdr %s\n' "$*" >> "$MUX_LOG"
+[ -z "${HERDR_DOWN:-}" ] || exit 1
 case "$1 $2" in
   "workspace list")   echo '{"result":{"workspaces":[]}}' ;;
   "workspace create") echo '{"result":{"root_pane":{"pane_id":"w9:p1"}}}' ;;
@@ -131,6 +132,19 @@ restart "$T/proj-wt-1" --mux tmux --pane %7 --prompt "/autocoder:fix 1"
 [ "$RC" -eq 3 ] && pass "--prompt for a shell-loop worker exits 3" || fail "shell-loop --prompt: exit $RC, want 3: $OUT"
 case "$OUT" in *"--prompt is only for an interactive agent"*) pass "--prompt refusal says why" ;; *) fail "no --prompt refusal message: $OUT" ;; esac
 [ -z "$CALLS" ] && pass "--prompt refusal touches no pane" || fail "--prompt refusal drove the multiplexer: $CALLS"
+
+# ── 5. The status line is installed only once the pane is found or opened (#721) ──
+export CLAUDE_CONFIG_DIR="$T/claude-config"
+for mux in tmux cmux herdr; do
+  HERDR_DOWN=1 restart "$T/proj-wt-1" --mux "$mux"
+  [ "$RC" -eq 1 ] && pass "$mux: no pane to restart exits 1" || fail "$mux: exit $RC, want 1: $OUT"
+  [ ! -e "$CLAUDE_CONFIG_DIR" ] && pass "$mux: a refused restart writes nothing to the Claude config" \
+    || fail "$mux: refused restart wrote: $(ls -A "$CLAUDE_CONFIG_DIR" | paste -sd' ' -)"
+  rm -rf "$CLAUDE_CONFIG_DIR"
+done
+restart "$T/proj-wt-1" --mux herdr
+[ "$RC" -eq 0 ] && [ -f "$CLAUDE_CONFIG_DIR/autocoder-statusline.sh" ] \
+  && pass "an accepted restart installs the status line" || fail "no status line after a restart (exit $RC): $OUT"
 
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"

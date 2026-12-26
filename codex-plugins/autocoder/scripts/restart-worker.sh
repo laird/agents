@@ -162,8 +162,6 @@ fi
 # shellcheck source=worker-launch-lib.sh
 source "$SCRIPT_DIR/worker-launch-lib.sh"
 
-# Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
-ensure_statusline --quiet
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$WORKTREE" || exit 1
 
 # Quota failover passes the resume slash command. A shell-loop agent (pi,
@@ -198,6 +196,10 @@ if [ "$MUX" = "tmux" ]; then
     fi
     exit 1
   fi
+
+  # Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
+  # Only once the pane is found or opened: a refused restart writes nothing to ~/.claude (#721).
+  ensure_statusline --quiet
 
   echo "   Killing hung process and respawning pane $PANE ..."
   # -k kills the pane's running process and starts a fresh login shell in the
@@ -283,6 +285,7 @@ elif [ "$MUX" = "cmux" ]; then
   WS_OUTPUT=$(cmux new-workspace --cwd "$WORKTREE")
   WS_REF=$(echo "$WS_OUTPUT" | grep -o 'workspace:[0-9]*')
   [ -z "$WS_REF" ] && { echo "❌ Could not create cmux workspace" >&2; exit 1; }
+  ensure_statusline --quiet  # not before the workspace is open (#721)
 
   [ -n "$WT_NUM" ] && cmux rename-workspace --workspace "$WS_REF" "wt${WT_NUM}-${PROJECT_NAME}" >/dev/null || true
 
@@ -377,6 +380,7 @@ for ws in (data.get("result") or {}).get("workspaces") or []:
   PANE_ID=$(herdr workspace create --cwd "$WORKTREE" --label "wt${WT_NUM:-x}-${PROJECT_NAME}" --no-focus \
     | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null)
   [ -z "$PANE_ID" ] && { echo "❌ Could not create herdr workspace" >&2; exit 1; }
+  ensure_statusline --quiet  # not before the workspace is open (#721)
   # The manifest names the live pane, so the next quota tick reads this one (#590).
   if [ -n "$WORKER_NUM" ]; then
     manifest_set_worker_field "$MANIFEST_PATH" "$WORKER_NUM" herdrPane "$PANE_ID" \

@@ -254,6 +254,24 @@ case "$MUX" in
     ;;
 esac
 
+# An installed multiplexer may still not be running. Refuse here, before any worktree
+# is created or anything is written under ~/.claude (#721).
+if [ "$MUX" = "cmux" ]; then
+  # Verify cmux is running (it's a GUI app, must be open)
+  if ! cmux ping &>/dev/null; then
+    echo "❌ Error: cmux is not running" >&2
+    echo "   Please launch cmux.app first, then re-run this script" >&2
+    exit 1
+  fi
+elif [ "$MUX" = "herdr" ]; then
+  # Verify a herdr server is up (herdr status alone only describes the client).
+  if ! herdr_is_running; then
+    echo "❌ Error: no herdr server is running" >&2
+    echo "   Launch herdr first (run \`herdr\` or \`herdr server\`), then re-run this script" >&2
+    exit 1
+  fi
+fi
+
 # Pick the agent: the requested one if it can run, else the first agent in the
 # preference order (.autocoder.json agentPreference) that is installed, logged
 # in and not out of quota on this host -- the same rule quota-failover.sh uses
@@ -815,13 +833,6 @@ if [ "$MUX" = "tmux" ]; then
 # ============================================================================
 elif [ "$MUX" = "cmux" ]; then
 
-  # Verify cmux is running (it's a GUI app, must be open)
-  if ! cmux ping &>/dev/null; then
-    echo "❌ Error: cmux is not running" >&2
-    echo "   Please launch cmux.app first, then re-run this script" >&2
-    exit 1
-  fi
-
   # Extract workspace ref (e.g. "workspace:3") from "OK workspace:3" output
   parse_ws_ref() {
     echo "$1" | grep -o 'workspace:[0-9]*'
@@ -1012,13 +1023,6 @@ elif [ "$MUX" = "cmux" ]; then
 # HERDR MODE
 # ============================================================================
 elif [ "$MUX" = "herdr" ]; then
-
-  # Verify a herdr server is up (herdr status alone only describes the client).
-  if ! herdr_is_running; then
-    echo "❌ Error: no herdr server is running" >&2
-    echo "   Launch herdr first (run \`herdr\` or \`herdr server\`), then re-run this script" >&2
-    exit 1
-  fi
 
   # `herdr workspace create` answers in JSON; the root pane of each worker's
   # workspace is the send target recorded in the manifest, and its workspace id

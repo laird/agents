@@ -39,4 +39,21 @@ writes_nothing 1 "Unknown route" --route nowhere
 writes_nothing 1 "Unknown multiplexer" --mux nosuchmux
 writes_nothing 1 "Not launching" 1 --mux tmux --agent claude
 
+# #721: an installed multiplexer that is not running is refused before a worktree or branch
+# is created and before the Claude config is written, by the plugin and Antigravity copies.
+printf '#!/bin/sh\nexit 1\n' | tee "$T/bin/cmux" > "$T/bin/herdr"; chmod +x "$T/bin/cmux" "$T/bin/herdr"
+git init -q -b main "$T/live"; git -C "$T/live" commit -q --allow-empty -m init
+for launcher in "$SCRIPT" "$(cd "$(dirname "$0")/.." && pwd)/.agent/scripts/start-parallel-agents.sh"; do
+  for mux in cmux herdr; do
+    rc=0
+    out=$(cd "$T/live" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH AUTOCODER_STRICT_AGENT=1 HOME="$T/home" CLAUDE_CONFIG_DIR="$T/home/.claude" \
+      PATH="$T/bin:$PATH" bash "$launcher" 2 --mux "$mux" --agent claude --issue-source file 2>&1 </dev/null) || rc=$?
+    what="$launcher --mux $mux, not running"
+    [ "$rc" -ne 0 ] && grep -Eq "cmux is not running|no herdr server is running" <<<"$out" || { echo "FAIL: $what: exit $rc: $(tail -3 <<<"$out")" >&2; exit 1; }
+    [ "$(git -C "$T/live" worktree list | wc -l)" -eq 1 ] && [ ! -e "$T/live-wt-1" ] || { echo "FAIL: $what: left a worktree" >&2; exit 1; }
+    [ "$(git -C "$T/live" branch | wc -l)" -eq 1 ] || { echo "FAIL: $what: left a branch" >&2; exit 1; }
+    [ ! -e "$T/home/.claude" ] || { echo "FAIL: $what: wrote to the Claude config" >&2; exit 1; }
+  done
+done
+
 echo "ok start-parallel help"
