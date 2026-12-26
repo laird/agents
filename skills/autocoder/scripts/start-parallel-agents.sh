@@ -349,13 +349,20 @@ if [ "$USE_WORKTREES" = true ]; then
     echo "   Use --no-worktrees flag to run without git worktrees" >&2
     exit 1
   fi
+  # A worktree needs a commit to start from (#725).
+  if ! git rev-parse --verify --quiet HEAD >/dev/null; then
+    echo "❌ Error: This repository has no commits yet" >&2
+    echo "   Make a first commit, then launch again: worktrees need one to start from" >&2
+    exit 1
+  fi
 fi
 
 # Get project info
 PROJECT_ROOT=$(pwd)
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
 SESSION_NAME="${AGENT}-${PROJECT_NAME}"
-CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+# With no commits git prints HEAD and still fails: replace that output, don't add to it (#725).
+CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 
 resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_main_worktree)" || exit 1
 # Every route to a file-backend issue directory is checked for a planted link before the

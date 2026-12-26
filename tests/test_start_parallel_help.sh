@@ -23,7 +23,7 @@ grep -Fq "Usage: remove-worker WORKER_NUMBER" <<<"$REMOVE_HELP"
 # #720: the status line is installed only after the arguments, agent and issue source are
 # accepted. --help, or a launch refused on any of those, writes nothing to the Claude config.
 T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
-mkdir -p "$T/bin" "$T/repo" "$T/elsewhere"; git -C "$T/repo" init -q -b main
+mkdir -p "$T/bin" "$T/repo" "$T/elsewhere"; git -C "$T/repo" init -q -b main; git -C "$T/repo" commit -q --allow-empty -m init
 printf '#!/bin/sh\nexit 0\n' | tee "$T/bin/claude" > "$T/bin/tmux"; chmod +x "$T/bin/claude" "$T/bin/tmux"
 ln -s "$T/elsewhere" "$T/repo/link"; printf '{"issueSource":"file","issueDir":"link/issues"}' > "$T/repo/.autocoder.json"
 writes_nothing() { # writes_nothing <want rc> <text the output must hold> <args...>
@@ -94,6 +94,25 @@ for launcher in "$SCRIPT" "$AG_SCRIPT" "$ADD_WORKER"; do
   launch_in "$T/repo" "$launcher" 1 --mux tmux --agent claude
   [ "$rc" -eq 1 ] && grep -Fq "Not launching" <<<"$out" || { echo "FAIL: $launcher, linked issue directory: exit $rc: $(tail -3 <<<"$out")" >&2; exit 1; }
   [ ! -e "$ROOTS" ] || { echo "FAIL: $launcher registered a swarm root for a refused launch" >&2; exit 1; }
+done
+printf '#!/bin/sh\necho %%1\n' > "$T/bin/tmux"
+# #725: a repository with no commits is refused before anything is created or written, and
+# without worktrees the branch it reports is one name.
+git init -q -b main "$T/unborn"; printf '{"issueSource":"file"}' > "$T/unborn/.autocoder.json"
+for launcher in "$SCRIPT" "$AG_SCRIPT" "$ADD_WORKER"; do
+  launch_in "$T/unborn" "$launcher" 1 --mux tmux --agent claude
+  [ "$rc" -eq 1 ] && grep -Fq "has no commits yet" <<<"$out" || { echo "FAIL: $launcher, no commits: exit $rc: $(tail -3 <<<"$out")" >&2; exit 1; }
+  [ -z "$(ls -d "$T"/unborn-wt-* 2>/dev/null)" ] && [ -z "$(git -C "$T/unborn" for-each-ref)" ] || { echo "FAIL: $launcher, no commits: left a worktree or branch" >&2; exit 1; }
+  [ "$(ls -A "$T/unborn" | paste -sd' ' -)" = ".autocoder.json .git" ] || { echo "FAIL: $launcher, no commits: wrote to the repository" >&2; exit 1; }
+  [ ! -e "$T/home/.claude" ] && [ ! -e "$ROOTS" ] || { echo "FAIL: $launcher, no commits: wrote to the Claude config or swarm-roots" >&2; exit 1; }
+done
+printf '#!/bin/sh\n[ "$1" != has-session ] || exit 1\necho %%1\n' > "$T/bin/tmux"
+printf '#!/bin/sh\nexit 0\n' > "$T/bin/sleep"; chmod +x "$T/bin/sleep"   # don't wait for stub panes
+for launcher in "$SCRIPT" "$AG_SCRIPT"; do
+  rm -rf "$T/unborn/.autocoder"
+  launch_in "$T/unborn" "$launcher" 1 --mux tmux --agent claude --no-worktrees
+  got=$(jq -r '[.. | strings | select(test("^HEAD|^main"))] | unique | @json' "$T"/unborn/.autocoder/swarm/*.json 2>&1) || true
+  [ "$got" = '["main"]' ] || { echo "FAIL: $launcher --no-worktrees, no commits: branch $got (exit $rc): $(tail -3 <<<"$out")" >&2; exit 1; }
 done
 printf '#!/bin/sh\necho %%1\n' > "$T/bin/tmux"
 for launcher in "$SCRIPT" "$AG_SCRIPT" "$ADD_WORKER"; do

@@ -275,6 +275,12 @@ if [ "$USE_WORKTREES" = true ]; then
     echo "   Use --no-worktrees flag to run without git worktrees" >&2
     exit 1
   fi
+  # A worktree needs a commit to start from (#725).
+  if ! git rev-parse --verify --quiet HEAD >/dev/null; then
+    echo "❌ Error: This repository has no commits yet" >&2
+    echo "   Make a first commit, then launch again: worktrees need one to start from" >&2
+    exit 1
+  fi
 fi
 
 # Get project info
@@ -285,7 +291,8 @@ SESSION_NAME="${AGENT}-${PROJECT_NAME}"
 # worker_marker_export: each worker pane exports AUTOCODER_WORKER=<session>:<N>
 # before its agent starts, as the manager pane exports AUTOCODER_MANAGER.
 worker_marker_line() { printf 'export AUTOCODER_WORKER=%q' "$SESSION_NAME:$1"; }
-CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+# With no commits git prints HEAD and still fails: replace that output, don't add to it (#725).
+CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 
 # Resolve the backend once, in the dispatcher, and propagate it to every worker
 # below via issue_env_exports. Workers also source issue-config.sh, which reads
