@@ -65,6 +65,18 @@ need 1 'send_issue_env_herdr "$MANAGER_PANE_ID"' # herdr manager
 awk '/Creating manager-only tmux session/{m=1} m&&/send_issue_env_tmux/{f=1} m&&/write_launch_manifest/{exit} END{exit f?0:1}' "$AGENT" \
   && ok "agent copy: the manager-only pane gets the env" || bad "agent copy: the manager-only pane does not get the env"
 
+# #717: an issue dir through a link planted in the checkout stops the agent copy's launch
+# too, before any worktree is made or anything is written through the link. Refused right
+# after the issue source resolves, so no multiplexer is reached.
+PT=$(cd "$(mktemp -d)" && pwd -P)
+mkdir -p "$PT/repo" "$PT/elsewhere"; git -C "$PT/repo" init -q -b main . && git -C "$PT/repo" commit -q --allow-empty -m init
+ln -s "$PT/elsewhere" "$PT/repo/link"; printf '{"issueSource":"file","issueDir":"link/issues"}' > "$PT/repo/.autocoder.json"
+P_OUT=$(cd "$PT/repo" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH bash "$AGENT" 1 --mux tmux 2>&1 </dev/null) && P_RC=0 || P_RC=$?
+[ "$P_RC" -ne 0 ] && ok "agent copy: a planted issueDir link stops the launch" || bad "agent copy: launched through a planted issueDir link"
+case "$P_OUT" in *"Not launching"*"configured issue source"*) ok "agent copy: and names the route" ;; *) bad "agent copy: no reason given: $(tail -3 <<< "$P_OUT")" ;; esac
+[ ! -e "$PT/repo-wt-1" ] && [ -z "$(ls -A "$PT/elsewhere")" ] && ok "agent copy: and makes nothing" || bad "agent copy: a worktree or issue dir was made"
+rm -rf "$PT"
+
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

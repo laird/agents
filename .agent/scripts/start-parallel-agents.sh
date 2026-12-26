@@ -281,6 +281,17 @@ CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
 # config, so without this propagation workers resolve a different issue store
 # than the one the swarm was pointed at.
 resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_main_worktree)" || exit 1
+# Whatever route set it (--issue-dir, ISSUE_DIR_PATH, issueDir in .autocoder.json, the
+# default .issues), a file-backend issue directory reached through a link planted inside a
+# checkout, or one that cannot be resolved, stops the launch (#717): every worker would
+# read and write through that link.
+if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
+  # shellcheck source=agent-git-dir-fns.sh
+  source "$SCRIPT_DIR/agent-git-dir-fns.sh"
+  _issue_dir_from="$ISSUE_SOURCE_ORIGIN issue source"
+  [ -z "$CLI_ISSUE_DIR" ] || _issue_dir_from="--issue-dir $CLI_ISSUE_DIR"
+  agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "$_issue_dir_from" || exit 1
+fi
 
 # Generate shared task list ID for coordination
 TASK_LIST_ID="parallel-$(date +%Y%m%d-%H%M%S)"

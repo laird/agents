@@ -111,6 +111,19 @@ exec 9>"$LOCK_PATH"
 flock -x 9
 SWARM_MANIFEST_LOCK_HELD="$LOCK_PATH"   # the manifest helpers must not lock again (#238)
 
+ISSUE_SOURCE=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
+ISSUE_DIR_PATH=$(manifest_get "$MANIFEST_PATH" 'm.get("issueDir")')
+ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
+export ISSUE_SOURCE ISSUE_DIR_PATH ISSUE_BACKEND
+# The manifest is in the main checkout, where an agent can edit it: check its issueDir
+# for a planted link on every read, and stop rather than launch through one (#717),
+# before any worker is marked starting.
+if [ "$ISSUE_SOURCE" = "file" ] && [ -n "$ISSUE_DIR_PATH" ]; then
+  # shellcheck source=agent-git-dir-fns.sh
+  source "$SCRIPT_DIR/agent-git-dir-fns.sh"
+  agent_issue_dir_launch_check "$MAIN_WORKTREE" "$ISSUE_DIR_PATH" "issueDir in $MANIFEST_PATH" || exit 1
+fi
+
 SELECTED_FILE=$(mktemp)
 trap 'rm -f "$SELECTED_FILE"' EXIT
 
@@ -198,11 +211,6 @@ finally:
 for worker in selected:
     print(json.dumps(worker))
 PY
-
-ISSUE_SOURCE=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
-ISSUE_DIR_PATH=$(manifest_get "$MANIFEST_PATH" 'm.get("issueDir")')
-ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
-export ISSUE_SOURCE ISSUE_DIR_PATH ISSUE_BACKEND
 
 # Send WORKER_CMD to one worker. An agent-input worker hosts an agent TUI that
 # may be showing a consent or trust dialog; send_agent_prompt returns 3 and

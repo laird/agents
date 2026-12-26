@@ -111,5 +111,58 @@ for a in codex gemini; do
   [ ! -e "$T/elsewhere-$a/issues" ] && ok "$a: and creates nothing at its target" || bad "$a: the launch created $T/elsewhere-$a/issues through the planted link"
 done
 
+echo "every other route to the issue dir is checked the same way (#717)"
+launch() {  # launch <name>: start-parallel in $T/<name> with no issue flags; env from the caller
+  local p="$T/$1"
+  OUT=$(cd "$p" && AUTOCODER_MANAGER_PID_WAIT=1 bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent gemini \
+    2>&1 </dev/null) && RC=0 || RC=$?
+}
+refused() {  # refused <who> <name>: the launch in $T/<name> stopped before any worktree or swarm
+  [ "$RC" -ne 0 ] && ok "$1: the launch exits non-zero" || bad "$1: the launch went ahead: $(tail -5 <<< "$OUT")"
+  case "$OUT" in *"Not launching"*"$1"*) ok "$1: and names the route" ;; *) bad "$1: no reason given: $(tail -5 <<< "$OUT")" ;; esac
+  [ ! -e "$T/$2-wt-1" ] && ok "$1: and makes no worktree" || bad "$1: a worktree was made"
+  [ ! -e "$T/$2/.autocoder/swarm" ] && ok "$1: and records no swarm" || bad "$1: a swarm manifest was written"
+}
+repo() {  # repo <name>: a checkout in $T/<name> with a planted link, $T/<name>/link -> $T/<name>-elsewhere
+  local p="$T/$1"
+  mkdir -p "$p" "$p-elsewhere"; git -C "$p" init -q -b main . && git -C "$p" commit -q --allow-empty -m init
+  git init -q --bare "$p.git" && git -C "$p" remote add origin "$p.git" && git -C "$p" push -q origin main
+  ln -s "$p-elsewhere" "$p/link"
+}
+repo cfg; printf '{"issueSource":"file","issueDir":"link/issues"}' > "$T/cfg/.autocoder.json"
+launch cfg; refused "configured issue source" cfg
+repo env; ISSUE_SOURCE=file ISSUE_DIR_PATH="$T/env/link/issues" launch env; refused "environment issue source" env
+repo dflt; mv "$T/dflt/link" "$T/dflt/.issues"   # the default issue dir is itself a planted link
+printf '{"issueSource":"file"}' > "$T/dflt/.autocoder.json"
+launch dflt; refused "configured issue source" dflt
+[ -z "$(ls -A "$T/dflt-elsewhere")" ] && ok "a symlinked default .issues gets nothing written through it" || bad "the launch wrote through $T/dflt/.issues"
+repo loopy; ln -s "$T/loop-b" "$T/loop-a"; ln -s "$T/loop-a" "$T/loop-b"
+ISSUE_SOURCE=file ISSUE_DIR_PATH="$T/loop-a/issues" launch loopy
+[ "$RC" -ne 0 ] && ok "a link walk that cannot finish stops the launch (fail closed)" || bad "a looping issue dir was launched: $(tail -5 <<< "$OUT")"
+case "$OUT" in *"cannot resolve"*) ok "and says it could not check it" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
+
+echo "the swarm manifest's issueDir is checked on every read (#717)"
+# The manifest is in the main checkout, where an agent can edit it after the launch checked it.
+MAN=$(ls "$T/goal/.autocoder/swarm/"*.json | head -1)
+mkdir -p "$T/goal-elsewhere"; ln -s "$T/goal-elsewhere" "$T/goal/link"
+python3 -I - "$MAN" "$T/goal/link/issues" <<'PY2'
+import json, sys
+m = json.load(open(sys.argv[1])); m["issueDir"] = sys.argv[2]; json.dump(m, open(sys.argv[1], "w"))
+PY2
+OUT=$(cd "$T/goal" && bash "$SCRIPTS/restart-worker.sh" --worktree "$T/goal-wt-1" --mux tmux --agent codex 2>&1 </dev/null) && RC=0 || RC=$?
+[ "$RC" -ne 0 ] && ok "restart-worker refuses an edited manifest issueDir" || bad "restart-worker launched through it: $(tail -5 <<< "$OUT")"
+case "$OUT" in *"Not launching"*"issueDir in"*) ok "and says it came from the manifest" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
+STATE_BEFORE=$(python3 -I -c 'import json,sys; print([w.get("state") for w in json.load(open(sys.argv[1]))["workers"]])' "$MAN")
+OUT=$(cd "$T/goal" && bash "$SCRIPTS/start-workers.sh" 1 --mux tmux --agent codex 2>&1 </dev/null) && RC=0 || RC=$?
+[ "$RC" -ne 0 ] && ok "start-workers refuses it" || bad "start-workers launched through it: $(tail -5 <<< "$OUT")"
+case "$OUT" in *"Not launching"*"issueDir in"*) ok "and says why" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
+STATE_AFTER=$(python3 -I -c 'import json,sys; print([w.get("state") for w in json.load(open(sys.argv[1]))["workers"]])' "$MAN")
+[ "$STATE_BEFORE" = "$STATE_AFTER" ] && ok "and marks no worker starting" || bad "worker states changed: $STATE_BEFORE -> $STATE_AFTER"
+OUT=$(cd "$T/goal" && bash "$SCRIPTS/add-worker.sh" 1 --mux tmux --agent codex --no-attach 2>&1 </dev/null) && RC=0 || RC=$?
+[ "$RC" -ne 0 ] && ok "add-worker refuses it" || bad "add-worker launched through it: $(tail -5 <<< "$OUT")"
+case "$OUT" in *"Not launching"*"issueDir in"*) ok "and says why" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
+[ ! -e "$T/goal-wt-2" ] && ok "and makes no worktree" || bad "add-worker made $T/goal-wt-2"
+[ -z "$(ls -A "$T/goal-elsewhere")" ] && ok "nothing is written through the edited manifest's link" || bad "something was written in $T/goal-elsewhere"
+
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

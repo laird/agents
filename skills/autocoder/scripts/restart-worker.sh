@@ -150,6 +150,13 @@ ISSUE_SOURCE=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
 ISSUE_DIR_PATH=$(manifest_get "$MANIFEST_PATH" 'm.get("issueDir")')
 ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
 export ISSUE_SOURCE ISSUE_DIR_PATH ISSUE_BACKEND
+# The manifest is in the main checkout, where an agent can edit it: check its issueDir
+# for a planted link on every read, and stop rather than launch through one (#717).
+if [ "$ISSUE_SOURCE" = "file" ] && [ -n "$ISSUE_DIR_PATH" ]; then
+  # shellcheck source=agent-git-dir-fns.sh
+  source "$SCRIPT_DIR/agent-git-dir-fns.sh"
+  agent_issue_dir_launch_check "$PROJECT_ROOT" "$ISSUE_DIR_PATH" "issueDir in $MANIFEST_PATH" || exit 1
+fi
 
 # ── Agent launch config (shared with add-worker.sh) ──────────────────────────
 # shellcheck source=worker-launch-lib.sh

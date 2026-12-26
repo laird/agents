@@ -348,24 +348,30 @@ SESSION_NAME="${AGENT}-${PROJECT_NAME}"
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
 
 resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_main_worktree)" || exit 1
-# --issue-dir is the operator naming the directory, so a sandboxed Codex may write it, in
-# this swarm and in workers restarted later (#652). Recorded whatever the agent, because
-# quota failover can move the swarm to Codex. Before the launch lines are built.
-# Checked before it is created (#715): a refused path, one through a link planted in a
-# checkout, must not get a directory made at the link's target.
-if [ -n "$CLI_ISSUE_DIR" ] && [ "$ISSUE_SOURCE" = "file" ]; then
+# Every route to a file-backend issue directory is checked for a planted link before the
+# launch (#717): --issue-dir, ISSUE_DIR_PATH, issueDir in .autocoder.json and the default
+# .issues. A link planted in a checkout, or a path that cannot be resolved, stops the launch
+# (#716), since every agent, and issues-file.py on its first write, would go through it.
+# --issue-dir is also the operator naming the directory, so a sandboxed Codex may write it,
+# in this swarm and in workers restarted later (#652): recorded whatever the agent, because
+# quota failover can move the swarm to Codex. Checked before it is created (#715).
+if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  # A refusal (2) stops the launch (#716): the path goes through a link planted in a checkout,
-  # and every agent, and issues-file.py on its first write, would go through that link.
-  _issue_dir_rc=0
-  agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" || _issue_dir_rc=$?
-  case $_issue_dir_rc in
-    0) mkdir -p "$ISSUE_DIR_PATH" ;;
-    2) echo "❌ Not launching: --issue-dir $CLI_ISSUE_DIR goes through a link inside a checkout, which the repository or an agent could have planted. Check where it leads before naming that directory instead." >&2
-       exit 1 ;;
-    *) echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2 ;;
-  esac
+  if [ -n "$CLI_ISSUE_DIR" ]; then
+    _issue_dir_rc=0
+    agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" || _issue_dir_rc=$?
+    case $_issue_dir_rc in
+      0) mkdir -p "$ISSUE_DIR_PATH" ;;
+      3) echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2
+         mkdir -p "$ISSUE_DIR_PATH" ;;
+      *) agent_issue_dir_refusal "$_issue_dir_rc" "$ISSUE_DIR_PATH" "--issue-dir $CLI_ISSUE_DIR"
+         exit 1 ;;
+    esac
+  else
+    agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "$ISSUE_SOURCE_ORIGIN issue source" \
+      || exit 1
+  fi
 fi
 
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1

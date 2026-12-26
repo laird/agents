@@ -142,6 +142,25 @@ rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
 allow "$MAIN" "$TMP/own link/../own link/sub"
 is "a .. after an operator link goes to the target's parent, as cd -P does" "$(cut -f2 "$XDG_STATE_HOME/autocoder/codex-issue-dirs")" "$SHARED/sub"
 rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
+# #717: the check alone, as every launch route runs it: it prints the resolved directory,
+# records nothing, fails closed on a walk that cannot finish, and only a record-write
+# failure is told apart (3) from a refusal.
+check_dir() { (source "$REPO_ROOT/plugins/autocoder/scripts/agent-git-dir-fns.sh"; agent_issue_dir_check "$@"); }
+launch_check() { (source "$REPO_ROOT/plugins/autocoder/scripts/agent-git-dir-fns.sh"; agent_issue_dir_launch_check "$@"); }
+rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
+is "the check prints the resolved directory" "$(check_dir "$MAIN" "$TMP/own link/sub")" "$SHARED/sub"
+[ ! -e "$XDG_STATE_HOME/autocoder/codex-issue-dirs" ] && ok "and records nothing" || fail "the check recorded an approval"
+check_dir "$MAIN" "$MAIN/planted" >/dev/null 2>&1; is "the check refuses a planted link" "$?" 2
+ln -s "$TMP/loop b" "$TMP/loop a"; ln -s "$TMP/loop a" "$TMP/loop b"
+check_dir "$MAIN" "$TMP/loop a/x" >/dev/null 2>&1; is "a walk that cannot finish fails closed" "$?" 1
+allow "$MAIN" "$TMP/loop a/x" 2>/dev/null; is "and so does the approval" "$?" 1
+launch_check "$MAIN" "$TMP/loop a/x" "a test" 2>/dev/null; is "a launch stops on it" "$?" 1
+case "$(launch_check "$MAIN" "$MAIN/planted" "a test" 2>&1)" in *"Not launching"*"(from a test)"*) ok "a launch refusal names the route" ;; *) fail "no route in the refusal" ;; esac
+launch_check "$MAIN" "$SHARED" "a test"; is "a launch goes ahead on a safe directory" "$?" 0
+rm "$TMP/loop a" "$TMP/loop b"
+REAL_STATE=$XDG_STATE_HOME; export XDG_STATE_HOME="$TMP/not a dir"; : > "$XDG_STATE_HOME"
+allow "$MAIN" "$SHARED" 2>/dev/null; is "a failed record write is 3, not a refusal" "$?" 3
+rm "$XDG_STATE_HOME"; export XDG_STATE_HOME="$REAL_STATE"
 rm "$MAIN/planted" "$MAIN/self" "$TMP/alias" "$TMP/own link" "$TMP/chain" "$TMP/rel chain"
 rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"; allow "$TMP/repo" "$SHARED"
 is "an approval for another project does not count" "$(issue_dir "$LINKED" 2>/dev/null)" ""

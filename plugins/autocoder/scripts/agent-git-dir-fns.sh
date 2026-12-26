@@ -106,15 +106,17 @@ _agent_issue_dir_record() {
   printf '%s/autocoder/codex-issue-dirs' "${XDG_STATE_HOME:-$HOME/.local/state}"
 }
 
-# agent_issue_dir_allow <main checkout> <dir>: record that the operator named <dir>.
+# agent_issue_dir_check <main checkout> <dir>: is <dir> free of a planted link?
 # Refuses a <dir> whose resolution passes through a symlink that lives inside a checkout,
 # at any hop of the chain (a link of the operator's own may lead into one): the repository
 # or an agent can plant that link, so the operator did not choose where it leads.
 # <dir> need not exist yet, and nothing is created here: the caller creates it only once
 # this has approved it, so a refused path never gets a directory made through the link (#715).
-# Returns 2 for that refusal, so a caller can tell it from 1, a failure to resolve or record (#716).
-agent_issue_dir_allow() {
-  local main dir file tops walk
+# Prints the resolved <dir> and returns 0 when it is safe. Returns 2 for a planted link
+# (#716) and 1 when <dir> cannot be resolved (a loop or an error); callers refuse both,
+# so a walk that fails does not let the path through (#717).
+agent_issue_dir_check() {
+  local main tops walk
   main=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
   tops=$(git -C "$main" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
   [ -n "$tops" ] || tops="$main"
@@ -156,15 +158,48 @@ print("dir\t%s" % cur)
   case "$walk" in
     planted$'\t'*)
       walk=${walk#planted$'\t'}
-      echo "⚠️  $2 resolves through the link ${walk%%$'\t'*} inside a checkout, to ${walk#*$'\t'}. If you want Codex to write there, name that directory itself." >&2
+      echo "⚠️  $2 resolves through the link ${walk%%$'\t'*} inside a checkout, to ${walk#*$'\t'}. Name the directory it leads to instead, once you have checked it." >&2
       return 2 ;;
-    dir$'\t'/*) dir=${walk#dir$'\t'} ;;
+    dir$'\t'/*) printf '%s\n' "${walk#dir$'\t'}" ;;
     *) return 1 ;;
   esac
+}
+
+# agent_issue_dir_allow <main checkout> <dir>: record that the operator named <dir>, once
+# agent_issue_dir_check has passed it. Returns its 1 or 2 when it does not, and 3 when only
+# writing the record failed: the path is safe, but Codex will not be granted it.
+agent_issue_dir_allow() {
+  local main dir file rc=0
+  dir=$(agent_issue_dir_check "$1" "$2") || rc=$?
+  [ "$rc" -eq 0 ] || return "$rc"
+  main=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
   [ "$dir" != "$main/.issues" ] || return 0
   file=$(_agent_issue_dir_record)
   grep -qxF -- "$main"$'\t'"$dir" "$file" 2>/dev/null && return 0
-  mkdir -p "$(dirname "$file")" && printf '%s\t%s\n' "$main" "$dir" >> "$file"
+  { mkdir -p "$(dirname "$file")" && printf '%s\t%s\n' "$main" "$dir" >> "$file"; } 2>/dev/null || return 3
+}
+
+# agent_issue_dir_launch_check <main checkout> <dir> <where it came from>: the check every
+# launch runs on the issue directory, whatever set it (#717): --issue-dir, ISSUE_DIR_PATH,
+# issueDir in .autocoder.json, the default .issues, or issueDir in the swarm manifest, which
+# a worker can edit and so is checked again on each read. Prints why and returns 1 when the
+# launch must stop: a planted link, or a path that cannot be resolved (fail closed).
+agent_issue_dir_launch_check() {
+  local rc=0
+  agent_issue_dir_check "$1" "$2" >/dev/null || rc=$?
+  [ "$rc" -eq 0 ] && return 0
+  agent_issue_dir_refusal "$rc" "$2" "$3"
+  return 1
+}
+
+# agent_issue_dir_refusal <rc> <dir> <where it came from>: say why a launch stops, for an
+# agent_issue_dir_check (or _allow) return code of 2 or 1.
+agent_issue_dir_refusal() {
+  if [ "$1" -eq 2 ]; then
+    echo "❌ Not launching: the issue directory $2 (from $3) goes through a link inside a checkout, which the repository or an agent could have planted." >&2
+  else
+    echo "❌ Not launching: cannot resolve the issue directory $2 (from $3) to check it for a planted link." >&2
+  fi
 }
 
 # agent_codex_exec_flags <repo>: fill two arrays for `codex exec` run on <repo>,
