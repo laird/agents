@@ -114,7 +114,15 @@ for launcher in "$SCRIPT" "$AG_SCRIPT"; do
   got=$(jq -r '[.. | strings | select(test("^HEAD|^main"))] | unique | @json' "$T"/unborn/.autocoder/swarm/*.json 2>&1) || true
   [ "$got" = '["main"]' ] || { echo "FAIL: $launcher --no-worktrees, no commits: branch $got (exit $rc): $(tail -3 <<<"$out")" >&2; exit 1; }
 done
+# A paused worker is started, not refused: it needs no new worktree. Asking for more is refused.
+rm -rf "$T/unborn/.autocoder"
+launch_in "$T/unborn" "$SCRIPT" 1 --mux tmux --agent claude --no-worktrees --paused
 printf '#!/bin/sh\necho %%1\n' > "$T/bin/tmux"
+states() { jq -c '[.workers[].state]' "$T/unborn/.autocoder/swarm/claude-unborn.json"; }
+launch_in "$T/unborn" "$ADD_WORKER" 2 --mux tmux --agent claude --no-attach
+[ "$rc" -eq 1 ] && grep -Fq "has no commits yet" <<<"$out" && [ "$(states)" = '["paused"]' ] || { echo "FAIL: add-worker 2, one paused, no commits: exit $rc, $(states): $(tail -3 <<<"$out")" >&2; exit 1; }
+launch_in "$T/unborn" "$ADD_WORKER" --mux tmux --agent claude --no-attach
+[ "$rc" -eq 0 ] && [ "$(states)" = '["started"]' ] || { echo "FAIL: add-worker, one paused, no commits: exit $rc, $(states): $(tail -3 <<<"$out")" >&2; exit 1; }
 for launcher in "$SCRIPT" "$AG_SCRIPT" "$ADD_WORKER"; do
   repo="$T/accepted-$(basename "$(dirname "$(dirname "$launcher")")")-$(basename "$launcher" .sh)"
   git init -q -b main "$repo"; git -C "$repo" commit -q --allow-empty -m init

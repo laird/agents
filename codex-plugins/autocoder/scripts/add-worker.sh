@@ -105,13 +105,6 @@ PROJECT_ROOT=$(resolve_main_worktree)
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PROJECT_ROOT" || exit 1
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
 SESSION_NAME="${AGENT}-${PROJECT_NAME}"
-# A worktree needs a commit to start from (#725).
-if [ "$USE_WORKTREES" = true ] && git -C "$PROJECT_ROOT" rev-parse --git-dir >/dev/null 2>&1 \
-   && ! git -C "$PROJECT_ROOT" rev-parse --verify --quiet HEAD >/dev/null; then
-  echo "❌ This repository has no commits yet" >&2
-  echo "   Make a first commit, then add the worker: worktrees need one to start from" >&2
-  exit 1
-fi
 # With no commits git prints HEAD and still fails: replace that output, don't add to it (#725).
 CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 MANIFEST_PATH=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")
@@ -171,6 +164,20 @@ case "$MUX" in
     exit 1
     ;;
 esac
+
+# A new worktree needs a commit to start from (#725). Paused workers are started first and
+# need none, so refuse only when there are not enough of them.
+if [ "$USE_WORKTREES" = true ] && git -C "$PROJECT_ROOT" rev-parse --git-dir >/dev/null 2>&1 \
+   && ! git -C "$PROJECT_ROOT" rev-parse --verify --quiet HEAD >/dev/null; then
+  PAUSED_WORKERS=0
+  [ "$HAS_MANIFEST" = false ] \
+    || PAUSED_WORKERS=$(manifest_get "$MANIFEST_PATH" 'len([w for w in m.get("workers", []) if w.get("state") == "paused"])')
+  if [ "${PAUSED_WORKERS:-0}" -lt "$NUM_WORKERS" ]; then
+    echo "❌ The current branch has no commits yet" >&2
+    echo "   Make a first commit, then add the worker: a new worktree needs one to start from" >&2
+    exit 1
+  fi
+fi
 
 # Remember this swarm root for reboot recovery (#275): on a tmux host nothing
 # else names it after a reboot. Best effort. After the last refusal, so a

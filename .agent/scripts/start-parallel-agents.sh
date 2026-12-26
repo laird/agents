@@ -277,7 +277,7 @@ if [ "$USE_WORKTREES" = true ]; then
   fi
   # A worktree needs a commit to start from (#725).
   if ! git rev-parse --verify --quiet HEAD >/dev/null; then
-    echo "❌ Error: This repository has no commits yet" >&2
+    echo "❌ Error: The current branch has no commits yet" >&2
     echo "   Make a first commit, then launch again: worktrees need one to start from" >&2
     exit 1
   fi
