@@ -71,7 +71,10 @@ awk '/Creating manager-only tmux session/{m=1} m&&/send_issue_env_tmux/{f=1} m&&
 PT=$(cd "$(mktemp -d)" && pwd -P)
 mkdir -p "$PT/repo" "$PT/elsewhere"; git -C "$PT/repo" init -q -b main . && git -C "$PT/repo" commit -q --allow-empty -m init
 ln -s "$PT/elsewhere" "$PT/repo/link"; printf '{"issueSource":"file","issueDir":"link/issues"}' > "$PT/repo/.autocoder.json"
-P_OUT=$(cd "$PT/repo" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH bash "$AGENT" 1 --mux tmux 2>&1 </dev/null) && P_RC=0 || P_RC=$?
+# Stub CLIs: the launcher looks for a multiplexer and an agent before it resolves the issue
+# source, and CI has no agent installed (#719).
+mkdir "$PT/bin"; printf '#!/bin/sh\nexit 0\n' | tee "$PT/bin/claude" > "$PT/bin/tmux"; chmod +x "$PT/bin/claude" "$PT/bin/tmux"
+P_OUT=$(cd "$PT/repo" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH PATH="$PT/bin:$PATH" bash "$AGENT" 1 --mux tmux 2>&1 </dev/null) && P_RC=0 || P_RC=$?
 [ "$P_RC" -ne 0 ] && ok "agent copy: a planted issueDir link stops the launch" || bad "agent copy: launched through a planted issueDir link"
 case "$P_OUT" in *"Not launching"*"configured issue source"*) ok "agent copy: and names the route" ;; *) bad "agent copy: no reason given: $(tail -3 <<< "$P_OUT")" ;; esac
 [ ! -e "$PT/repo-wt-1" ] && [ -z "$(ls -A "$PT/elsewhere")" ] && ok "agent copy: and makes nothing" || bad "agent copy: a worktree or issue dir was made"
