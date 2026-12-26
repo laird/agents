@@ -1308,6 +1308,17 @@ if [ -n "$(git rev-list --merges "${INT_SEEN_SHA}..HEAD")" ]; then
   SQUASH_MSG="Issue #${ISSUE_NUM}: ${FEATURE} (squashed: the branch contained merge commits)
 
 $(git log --no-merges --format='- %s' "${SQUASH_BASE}..HEAD")"
+  # Per-member changed-path trailers (train-path-trailers.py): the consumer's `train.pathTrailers` path classes, one
+  # trailer per train member and match. Read BEFORE the soft reset below, while the member merges are still in HEAD's
+  # history. No configuration, or any failure, adds nothing: a trailer is a record of the landing, never a reason to refuse it.
+  _TRAILER_MAIN="$(git -C "${CALLER_DIR:-.}" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+  PATH_TRAILERS="$(python3 "$_MTI_DIR/train-path-trailers.py" --repo . --base "$SQUASH_BASE" --head HEAD \
+    --config "${_TRAILER_MAIN:-${CALLER_DIR:-.}}/.autocoder.json" 2>/dev/null)" || PATH_TRAILERS=""
+  if [ -n "$PATH_TRAILERS" ]; then
+    SQUASH_MSG="${SQUASH_MSG}
+
+${PATH_TRAILERS}"
+  fi
   git reset -q --soft "$SQUASH_BASE" \
     || _fail 1 "could not squash ${FEATURE_SHA:0:8}, which contains merge commits, before rebasing it"
   if git diff --cached --quiet; then
