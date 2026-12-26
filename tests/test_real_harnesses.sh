@@ -56,6 +56,9 @@ if [ "$run" != 1 ]; then
 fi
 picked="${picked:-$ALL}"
 
+# A real claude needs the real login, not the prelude's empty config dir (#720).
+if [ -n "$TEST_REAL_CLAUDE_CONFIG_DIR" ]; then export CLAUDE_CONFIG_DIR="$TEST_REAL_CLAUDE_CONFIG_DIR"; else unset CLAUDE_CONFIG_DIR; fi
+
 REAL_HOME="$HOME"
 LIMIT="${AUTOCODER_HARNESS_TIMEOUT:-600}"
 ROOT_PARENT="${AUTOCODER_HARNESS_ROOT:-$REAL_HOME/.cache/autocoder}"

@@ -92,6 +92,11 @@ else
     && ok "swarm session created under base-index 1" \
     || bad "no swarm session under base-index 1: $(tail -3 <<<"$OUT")"
 
+  # #720: a launch that goes ahead still installs the status line, in the test's own config.
+  [ -x "$CLAUDE_CONFIG_DIR/autocoder-statusline.sh" ] && grep -q autocoder-statusline "$CLAUDE_CONFIG_DIR/settings.json" \
+    && ok "a launch installs the status line" \
+    || bad "a launch did not install the status line in $CLAUDE_CONFIG_DIR"
+
   WINDOWS=$(tmux list-windows -t "$SESSION" -F '#{window_name}:#{window_panes}' 2>/dev/null | tr '\n' ' ')
   [ "$WINDOWS" = "agents:2 review:1 " ] \
     && ok "agents window has both worker panes and the review window exists" \

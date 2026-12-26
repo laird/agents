@@ -238,7 +238,7 @@ done
 # Names are matched as exact strings; a typo is a silent no-op forever. Prefer
 # the installed plugin's tree when present so an upstream rename is caught.
 PSTACK_SKILLS="architect arena automate-me babysit blast-radius bro create-verification-skill deslop figure-it-out fix-ci fix-merge-conflicts get-pr-comments how interrogate maintain-verification-skill make-pr-easy-to-review no-comments poteto-mode recall reflect setup-pstack show-me-your-work swarm tdd teach technical-writing thermo-nuclear-code-quality-review typescript-best-practices unslop what-did-i-get-done why"
-cache="$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/pstack-claude/pstack/*/skills 2>/dev/null | sort -V | tail -1)"
+cache="$(ls -d "${TEST_REAL_CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/pstack-claude/pstack/*/skills 2>/dev/null | sort -V | tail -1)"
 if [ -n "$cache" ]; then
   PSTACK_SKILLS="$(ls "$cache" | tr '\n' ' ')"
 fi
@@ -280,7 +280,7 @@ done
 # would either start a person-driven tool in an unattended worker or route
 # product definition back to brainstorming without telling anyone.
 NLYU_PM_SKILLS="scout prototype prd log weekly create-skill"
-nlyu_cache="$(ls -d "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nlyu-pm/nlyu-pm/*/skills 2>/dev/null | sort -V | tail -1)"
+nlyu_cache="$(ls -d "${TEST_REAL_CLAUDE_CONFIG_DIR:-$HOME/.claude}"/plugins/cache/nlyu-pm/nlyu-pm/*/skills 2>/dev/null | sort -V | tail -1)"
 if [ -n "$nlyu_cache" ]; then
   NLYU_PM_SKILLS="$(ls "$nlyu_cache" | tr '\n' ' ')"
 fi

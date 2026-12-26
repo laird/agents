@@ -48,9 +48,6 @@ AGENTS_REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 # shellcheck source=worker-launch-lib.sh
 source "$SCRIPT_DIR/worker-launch-lib.sh"
-
-# Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
-ensure_statusline --quiet
 # shellcheck source=issue-source-lib.sh
 source "$SCRIPT_DIR/issue-source-lib.sh"
 # shellcheck source=swarm-manifest-lib.sh
@@ -375,6 +372,11 @@ if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
 fi
 
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1
+
+# Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
+# After the arguments, agent and issue source are accepted: --help or a launch refused
+# on any of those must not edit ~/.claude (#720).
+ensure_statusline --quiet
 if [ "$AGENT" = "codex" ]; then
   if [ "$WORKER_COMMAND_MODE" = "agent-input" ]; then
     echo "✅ Codex /goal available — using native goal loop"

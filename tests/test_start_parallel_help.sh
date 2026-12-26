@@ -20,4 +20,23 @@ REMOVE_WORKER="$(cd "$(dirname "$0")/.." && pwd)/plugins/autocoder/scripts/remov
 REMOVE_HELP=$("$REMOVE_WORKER" --help)
 grep -Fq "Usage: remove-worker WORKER_NUMBER" <<<"$REMOVE_HELP"
 
+# #720: the status line is installed only after the arguments, agent and issue source are
+# accepted. --help, or a launch refused on any of those, writes nothing to the Claude config.
+T=$(cd "$(mktemp -d)" && pwd -P); trap 'rm -rf "$T"' EXIT
+mkdir -p "$T/bin" "$T/repo" "$T/elsewhere"; git -C "$T/repo" init -q -b main
+printf '#!/bin/sh\nexit 0\n' | tee "$T/bin/claude" > "$T/bin/tmux"; chmod +x "$T/bin/claude" "$T/bin/tmux"
+ln -s "$T/elsewhere" "$T/repo/link"; printf '{"issueSource":"file","issueDir":"link/issues"}' > "$T/repo/.autocoder.json"
+writes_nothing() { # writes_nothing <want rc> <text the output must hold> <args...>
+  local want="$1" text="$2" rc=0 out; shift 2
+  out=$(cd "$T/repo" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH AUTOCODER_STRICT_AGENT=1 HOME="$T/home" CLAUDE_CONFIG_DIR="$T/home/.claude" \
+    PATH="$T/bin:$PATH" bash "$SCRIPT" "$@" 2>&1 </dev/null) || rc=$?
+  [ "$rc" -eq "$want" ] && grep -Fq -- "$text" <<<"$out" || { echo "FAIL: '$*' exited $rc, want $want with '$text': $(tail -3 <<<"$out")" >&2; exit 1; }
+  [ ! -e "$T/home/.claude" ] || { echo "FAIL: '$*' wrote to the Claude config: $(ls -A "$T/home/.claude" | paste -sd' ' -)" >&2; exit 1; }
+}
+writes_nothing 0 "Usage: start-parallel-agents.sh" --help
+writes_nothing 1 "Unknown argument" --no-such-flag
+writes_nothing 1 "Unknown route" --route nowhere
+writes_nothing 1 "Unknown multiplexer" --mux nosuchmux
+writes_nothing 1 "Not launching" 1 --mux tmux --agent claude
+
 echo "ok start-parallel help"

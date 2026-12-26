@@ -77,6 +77,16 @@ XDG_STATE_HOME=$(mktemp -d "${TMPDIR:-/tmp}/test-state-home.XXXXXX" 2>/dev/null 
   || { echo "private-event-logs.sh: cannot create a private XDG_STATE_HOME; refusing to run against the real one" >&2; exit 1; }
 export XDG_STATE_HOME
 
+# The user's Claude config (#720). A launcher installs the status line into
+# ${CLAUDE_CONFIG_DIR:-~/.claude}, so a launch test run on its own rewrote the
+# developer's own script and could edit their settings.json. Always a fresh private
+# directory. The inherited value (empty when unset) stays readable as
+# TEST_REAL_CLAUDE_CONFIG_DIR for a test that must read the real one.
+export TEST_REAL_CLAUDE_CONFIG_DIR="${TEST_REAL_CLAUDE_CONFIG_DIR-${CLAUDE_CONFIG_DIR:-}}"
+CLAUDE_CONFIG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/test-claude-config.XXXXXX" 2>/dev/null || mktemp -d "/tmp/test-claude-config.XXXXXX") \
+  || { echo "private-event-logs.sh: cannot create a private CLAUDE_CONFIG_DIR; refusing to run against the real one" >&2; exit 1; }
+export CLAUDE_CONFIG_DIR
+
 # A fixed git identity (#599): tests build fixture repos and run code that commits or
 # rebases, and a host with no user.name/user.email (or an empty gecos) fails them.
 # A value the caller already exported wins.

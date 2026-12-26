@@ -59,6 +59,17 @@ got=$(AUTOCODER_ISSUE_EVENTS="$TMP/mine.jsonl" AUTOCODER_MERGE_EVENTS="$TMP/m.js
   source "$1"; printf "%s %s" "$AUTOCODER_ISSUE_EVENTS" "$AUTOCODER_MERGE_EVENTS"' _ "$PRELUDE")
 [ "$got" = "$TMP/mine.jsonl $TMP/m.jsonl" ] && ok "inherited paths kept" || bad "inherited paths replaced: $got"
 
+echo "=== the user's Claude config is out of reach (#720) ==="
+got=$(CLAUDE_CONFIG_DIR="$TMP/real-claude" TMPDIR="$TMP" env -u TEST_REAL_CLAUDE_CONFIG_DIR HOME="$FAKE_HOME" bash -c '
+  source "$1"; source "$2/worker-launch-lib.sh"; ensure_statusline --quiet
+  printf "%s|%s" "$CLAUDE_CONFIG_DIR" "$TEST_REAL_CLAUDE_CONFIG_DIR"' _ "$PRELUDE" "$LIB")
+case "$got" in "$TMP"/test-claude-config.*"|$TMP/real-claude") ok "private config dir set, the inherited one kept by name" ;; *) bad "config dirs are '$got'" ;; esac
+[ -f "${got%%|*}/autocoder-statusline.sh" ] && [ ! -e "$TMP/real-claude" ] && [ ! -e "$FAKE_HOME/.claude" ] \
+  && ok "a status line install stays in the private dir" || bad "the status line install reached the real config (dirs: $got)"
+got=$(env -u CLAUDE_CONFIG_DIR -u TEST_REAL_CLAUDE_CONFIG_DIR TMPDIR="$TMP" bash -c '
+  source "$1"; bash -c '\''source "$1"; printf "%s" "[$TEST_REAL_CLAUDE_CONFIG_DIR]"'\'' _ "$1"' _ "$PRELUDE")
+[ "$got" = "[]" ] && ok "a nested test does not take the outer private dir for the real one" || bad "nested real config is '$got'"
+
 echo "=== the merge job's context variables are dropped (#327) ==="
 JOB_VARS="AUTOCODER_GATE_RETEST_FILES AUTOCODER_GATE_RETEST_DIR AUTOCODER_LANDING_REPO AUTOCODER_LANDING_BATCH AUTOCODER_LANDING_MEMBERS AUTOCODER_STAGE_TIMINGS_FILE AUTOCODER_SCRIPTS_DIR AUTOCODER_MERGE_ATTEMPT AUTOCODER_LANDING_LEASE_HELD"
 got=$(env $(for v in $JOB_VARS; do printf '%s=leak ' "$v"; done) TMPDIR="$TMP" bash -c '
