@@ -158,7 +158,7 @@ print("dir\t%s" % cur)
   case "$walk" in
     planted$'\t'*)
       walk=${walk#planted$'\t'}
-      echo "⚠️  $2 resolves through the link ${walk%%$'\t'*} inside a checkout, to ${walk#*$'\t'}. Name the directory it leads to instead, once you have checked it." >&2
+      echo "⚠️  $2 resolves through the link ${walk%%$'\t'*} inside a checkout, to ${walk#*$'\t'}. Check where it leads, then name that directory itself." >&2
       return 2 ;;
     dir$'\t'/*) printf '%s\n' "${walk#dir$'\t'}" ;;
     *) return 1 ;;

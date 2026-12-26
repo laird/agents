@@ -131,6 +131,10 @@ repo() {  # repo <name>: a checkout in $T/<name> with a planted link, $T/<name>/
 }
 repo cfg; printf '{"issueSource":"file","issueDir":"link/issues"}' > "$T/cfg/.autocoder.json"
 launch cfg; refused "configured issue source" cfg
+OUT=$(cd "$T/cfg" && bash "$SCRIPTS/add-worker.sh" 1 --mux tmux --agent gemini --no-attach 2>&1 </dev/null) && RC=0 || RC=$?
+[ "$RC" -ne 0 ] && ok "add-worker with no manifest refuses the configured link" || bad "add-worker launched through it: $(tail -5 <<< "$OUT")"
+case "$OUT" in *"Not launching"*"configured issue source"*) ok "and names the route" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
+[ ! -e "$T/cfg-wt-1" ] && ok "and makes no worktree" || bad "add-worker made $T/cfg-wt-1"
 repo env; ISSUE_SOURCE=file ISSUE_DIR_PATH="$T/env/link/issues" launch env; refused "environment issue source" env
 repo dflt; mv "$T/dflt/link" "$T/dflt/.issues"   # the default issue dir is itself a planted link
 printf '{"issueSource":"file"}' > "$T/dflt/.autocoder.json"

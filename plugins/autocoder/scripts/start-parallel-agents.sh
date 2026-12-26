@@ -369,7 +369,7 @@ if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
          exit 1 ;;
     esac
   else
-    agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "$ISSUE_SOURCE_ORIGIN issue source" \
+    agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source" \
       || exit 1
   fi
 fi

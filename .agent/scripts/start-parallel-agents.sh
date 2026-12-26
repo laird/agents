@@ -288,7 +288,7 @@ resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_m
 if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  _issue_dir_from="$ISSUE_SOURCE_ORIGIN issue source"
+  _issue_dir_from="the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source"
   [ -z "$CLI_ISSUE_DIR" ] || _issue_dir_from="--issue-dir $CLI_ISSUE_DIR"
   agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "$_issue_dir_from" || exit 1
 fi

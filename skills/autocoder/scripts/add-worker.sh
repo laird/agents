@@ -131,6 +131,17 @@ if [ -f "$MANIFEST_PATH" ]; then
     source "$SCRIPT_DIR/agent-git-dir-fns.sh"
     agent_issue_dir_launch_check "$PROJECT_ROOT" "$ISSUE_DIR_PATH" "issueDir in $MANIFEST_PATH" || exit 1
   fi
+else
+  # No manifest: the new worker resolves its issue directory itself, from the environment,
+  # .autocoder.json or the default .issues. Check that directory too (#717), in a subshell,
+  # so nothing else here changes. No issue source configured means nothing to check.
+  _issue_dir_route=$(resolve_effective_issue_source "" "" "$PROJECT_ROOT" >/dev/null 2>&1 \
+    && [ "$ISSUE_SOURCE" = "file" ] && printf '%s\t%s' "$ISSUE_DIR_PATH" "$ISSUE_SOURCE_ORIGIN") || _issue_dir_route=""
+  if [ -n "$_issue_dir_route" ]; then
+    # shellcheck source=agent-git-dir-fns.sh
+    source "$SCRIPT_DIR/agent-git-dir-fns.sh"
+    agent_issue_dir_launch_check "$PROJECT_ROOT" "${_issue_dir_route%%$'\t'*}" "${_issue_dir_route#*$'\t'} issue source" || exit 1
+  fi
 fi
 
 if [ "$HAS_MANIFEST" = true ]; then
