@@ -351,12 +351,16 @@ resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_m
 # --issue-dir is the operator naming the directory, so a sandboxed Codex may write it, in
 # this swarm and in workers restarted later (#652). Recorded whatever the agent, because
 # quota failover can move the swarm to Codex. Before the launch lines are built.
+# Checked before it is created (#715): a refused path, one through a link planted in a
+# checkout, must not get a directory made at the link's target.
 if [ -n "$CLI_ISSUE_DIR" ] && [ "$ISSUE_SOURCE" = "file" ]; then
-  mkdir -p "$ISSUE_DIR_PATH"
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" \
-    || echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2
+  if agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH"; then
+    mkdir -p "$ISSUE_DIR_PATH"
+  else
+    echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2
+  fi
 fi
 
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1

@@ -40,13 +40,13 @@ export PATH="$T/bin:$PATH"
 printf 'set -g default-command "exec bash --noprofile --norc"\n' > "$T/tmux.conf"
 tmux -f "$T/tmux.conf" new-session -d -s keepalive
 
-start() {  # start <name> [agent]: a one-worker swarm in $T/<name>; its launcher output in $OUT
+start() {  # start <name> [agent] [issue dir]: a one-worker swarm in $T/<name>; its launcher output in $OUT
   local p="$T/$1"
   mkdir -p "$p"; git -C "$p" init -q -b main . && git -C "$p" commit -q --allow-empty -m init
   # A local origin: the shell loop's claim fetches it before it starts codex (#654).
   git init -q --bare "$p.git" && git -C "$p" remote add origin "$p.git" && git -C "$p" push -q origin main
   OUT=$(cd "$p" && AUTOCODER_MANAGER_PID_WAIT=1 bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent "${2:-codex}" \
-    --issue-source file --issue-dir "$T/shared issues" 2>&1 </dev/null) || true
+    --issue-source file --issue-dir "${3:-$T/shared issues}" 2>&1 </dev/null) || true
 }
 
 argv_in() {  # argv_in <dir>: the argv of the codex started there, once there is one
@@ -89,6 +89,14 @@ ISSUE_DIR_PATH="$T/shared issues" python3 -I "$SCRIPTS/issues-file.py" create --
   || bad "could not create the fixture issue"
 start loop
 check "the worker loop" "$T/loop-wt-1"
+
+echo "an --issue-dir through a link planted in the checkout (#715)"
+# The approval is refused, and it is checked before anything is created: the link's target
+# must not get the directory made in it on the way to the refusal.
+mkdir -p "$T/planted" "$T/elsewhere"; ln -s "$T/elsewhere" "$T/planted/link"
+start planted codex "$T/planted/link/issues"
+case "$OUT" in *"inside a checkout"*) ok "the launch refuses the planted link" ;; *) bad "no refusal: $(tail -5 <<< "$OUT")" ;; esac
+[ ! -e "$T/elsewhere/issues" ] && ok "and creates nothing at its target" || bad "the launch created $T/elsewhere/issues through the planted link"
 
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

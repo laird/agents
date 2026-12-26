@@ -110,18 +110,20 @@ _agent_issue_dir_record() {
 # Refuses a <dir> whose resolution passes through a symlink that lives inside a checkout,
 # at any hop of the chain (a link of the operator's own may lead into one): the repository
 # or an agent can plant that link, so the operator did not choose where it leads.
+# <dir> need not exist yet, and nothing is created here: the caller creates it only once
+# this has approved it, so a refused path never gets a directory made through the link (#715).
 agent_issue_dir_allow() {
-  local main dir file tops planted
-  # Both <dir> and the walk below resolve physically (cd -P; `..` after a link is its
-  # target's parent), and a relative <dir> against the cwd alone (no CDPATH), so they
-  # always reach the same directory (#714).
-  main=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) && dir=$(CDPATH= cd -P -- "$2" 2>/dev/null && pwd -P) || return 1
-  [ "$dir" != "$main/.issues" ] || return 0
+  local main dir file tops walk
+  main=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
   tops=$(git -C "$main" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
   [ -n "$tops" ] || tops="$main"
-  # Resolve <dir> one component at a time, following each link, and print the first
-  # link found inside a checkout. Exit 2 when the walk cannot finish (a loop or an error).
-  planted=$(python3 -I -c '
+  # One pass (#715): resolve <dir> one component at a time, following each link, and either
+  # stop at the first link found inside a checkout ("planted<TAB>link<TAB>target") or take
+  # the walk's end as <dir> ("dir<TAB>path"). Resolving and checking separately left a window
+  # in which a link swapped between the two got a target recorded that the check never saw.
+  # A component that does not exist yet is taken as it is. `..` goes to the parent of where
+  # the walk is, as cd -P does. Exit 2 when the walk cannot finish (a loop or an error).
+  walk=$(python3 -I -c '
 import os, sys
 path, tops = sys.argv[1], [os.path.realpath(t) for t in sys.argv[2].split("\n") if t]
 def inside(p):
@@ -138,7 +140,7 @@ while todo:
     nxt = os.path.join(cur, c)
     if os.path.islink(nxt):
         if inside(cur):
-            print(nxt); sys.exit(0)
+            print("planted\t%s\t%s" % (nxt, os.path.realpath(path))); sys.exit(0)
         hops += 1
         if hops > 64:
             sys.exit(2)
@@ -148,11 +150,17 @@ while todo:
         todo.extend([t for t in target.split("/") if t][::-1])
     else:
         cur = nxt
+print("dir\t%s" % cur)
 ' "$2" "$tops") || return 1
-  if [ -n "$planted" ]; then
-    echo "⚠️  $2 resolves through the link $planted inside a checkout, to $dir. If you want Codex to write there, name that directory itself." >&2
-    return 1
-  fi
+  case "$walk" in
+    planted$'\t'*)
+      walk=${walk#planted$'\t'}
+      echo "⚠️  $2 resolves through the link ${walk%%$'\t'*} inside a checkout, to ${walk#*$'\t'}. If you want Codex to write there, name that directory itself." >&2
+      return 1 ;;
+    dir$'\t'/*) dir=${walk#dir$'\t'} ;;
+    *) return 1 ;;
+  esac
+  [ "$dir" != "$main/.issues" ] || return 0
   file=$(_agent_issue_dir_record)
   grep -qxF -- "$main"$'\t'"$dir" "$file" 2>/dev/null && return 0
   mkdir -p "$(dirname "$file")" && printf '%s\t%s\n' "$main" "$dir" >> "$file"
