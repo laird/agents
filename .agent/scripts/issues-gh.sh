@@ -53,7 +53,8 @@ REQUIRED_LABEL="$(required_issue_label)"
 # waiting for a green tip or a human merge) are excluded from the claimable queue but
 # deliberately absent from BLOCKED_LABELS_JSON: neither is a human-decision gate, so
 # /review-blocked must not surface them.
-BLOCKING_LABELS_JSON='["working","needs-design","needs-clarification","needs-feedback","needs-approval","too-complex","blocked-external","future","proposal","awaiting-integration","merging"]'
+# `history-log` marks append-to-history.sh's log issue: never work, so never triaged or claimed (#724).
+BLOCKING_LABELS_JSON='["working","needs-design","needs-clarification","needs-feedback","needs-approval","too-complex","blocked-external","future","proposal","awaiting-integration","merging","history-log"]'
 # A consumer's own blocking labels (#706): `.autocoder.json` `claims.extraBlockingLabels`,
 # kept out of the claimable queue like the built-ins. Not added to BLOCKED_LABELS_JSON:
 # /review-blocked lists the built-in human gates, and these are cleared by whoever set them.

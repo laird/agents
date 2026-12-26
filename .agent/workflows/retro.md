@@ -209,8 +209,8 @@ fi
 
 For GitHub backend (`$ISSUE_SOURCE = "github"`):
 ```bash
-HISTORY_ISSUE=$(gh issue list --label "history-log" --state open --limit 1 \
-  --json number --jq '.[0].number' 2>/dev/null)
+HISTORY_ISSUE=$(gh issue list --label "history-log" --state open --limit 100 \
+  --json number --jq '[.[].number] | min' 2>/dev/null)   # the oldest, as append-to-history.sh writes
 if [ -n "$HISTORY_ISSUE" ] && [ "$HISTORY_ISSUE" != "null" ]; then
   echo "📖 Reading history from issue #${HISTORY_ISSUE}..."
   if [ -n "$RETRO_LABEL" ]; then

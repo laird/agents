@@ -54,20 +54,46 @@ if [ "$BACKEND" = "github" ]; then
   # Ensure the history-log label exists (idempotent — safe to call repeatedly)
   gh label create "history-log" --description "Autocoder history log" --color "0075ca" 2>/dev/null || true
 
-  # Find or create the history-log issue
-  HISTORY_ISSUE=$(gh issue list --label "history-log" --state open --limit 1 --json number --jq '.[0].number' 2>/dev/null)
+  GH_ERR=$(mktemp) || exit 1
+  trap 'rm -f "$GH_ERR"' EXIT
 
-  if [ -z "$HISTORY_ISSUE" ] || [ "$HISTORY_ISSUE" = "null" ]; then
-    HISTORY_ISSUE=$(gh issue create \
+  # The history log is the oldest open history-log issue; /retro reads the same one.
+  # REST, not `gh issue list --label`: that is a search, and its index can miss an
+  # issue created seconds ago.
+  find_history_issue() {
+    gh api --method GET 'repos/{owner}/{repo}/issues' -f labels=history-log -f state=open \
+      -f sort=created -f direction=asc -f per_page=100 \
+      --jq '[.[] | select(has("pull_request") | not) | .number] | min // empty' 2>"$GH_ERR"
+  }
+
+  # A failed lookup is not "no issue": creating one then would start a second log.
+  if ! HISTORY_ISSUE=$(find_history_issue); then
+    echo "⚠️  Could not look up the history-log issue: $(cat "$GH_ERR")" >&2
+    exit 1
+  fi
+
+  if [ -z "$HISTORY_ISSUE" ]; then
+    # `gh issue create` has no --json: it prints the new issue's URL (#724).
+    CREATED=$(gh issue create \
       --label "history-log" \
       --title "Autocoder History Log" \
       --body "Auto-created by autocoder to track agent activity. Each comment is one history entry." \
-      --json number --jq '.number' 2>/dev/null)
-    if [ -z "$HISTORY_ISSUE" ] || [ "$HISTORY_ISSUE" = "null" ]; then
-      echo "⚠️  Could not create history-log issue — check gh auth and label permissions" >&2
+      2>"$GH_ERR") || CREATED=""
+    CREATED=$(printf '%s\n' "$CREATED" | sed -nE 's#^https?://.*/issues/([0-9]+)$#\1#p' | tail -1)
+    if [ -z "$CREATED" ]; then
+      echo "⚠️  Could not create history-log issue: $(cat "$GH_ERR")" >&2
       exit 1
     fi
-    echo "✅ Created history-log issue #${HISTORY_ISSUE}"
+    # Another worker may have created one at the same moment. Everyone uses the oldest;
+    # whoever made a later one closes it.
+    HISTORY_ISSUE=$(find_history_issue) || HISTORY_ISSUE=""
+    if [ -n "$HISTORY_ISSUE" ] && [ "$HISTORY_ISSUE" -lt "$CREATED" ]; then
+      gh issue close "$CREATED" --comment "Duplicate of #${HISTORY_ISSUE}, created at the same moment by another worker." >/dev/null 2>&1 \
+        || echo "⚠️  Could not close duplicate history-log issue #${CREATED}; entries go to #${HISTORY_ISSUE}" >&2
+    else
+      HISTORY_ISSUE=$CREATED
+      echo "✅ Created history-log issue #${HISTORY_ISSUE}"
+    fi
   fi
 
   # Post history entry as a comment
@@ -77,7 +103,7 @@ if [ "$BACKEND" = "github" ]; then
 
 **Why Changed**: ${WHY_CHANGED}
 
-**Impact**: ${IMPACT}"
+**Impact**: ${IMPACT}" || { echo "⚠️  Could not post the history entry to issue #${HISTORY_ISSUE}" >&2; exit 1; }
   echo "✅ History entry posted to issue #${HISTORY_ISSUE}"
 
 else
