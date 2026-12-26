@@ -20,10 +20,12 @@ cat > "$T/bin/gh" <<'PY'
 import fcntl, json, os, subprocess, sys, time
 FLAGS = {"label create": {"--description", "--color"}, "issue create": {"--label", "--title", "--body"},
          "issue list": {"--label", "--state", "--limit", "--json", "--jq"}, "issue comment": {"--body"},
-         "issue close": {"--comment"}, "api": {"--method", "-f", "--jq"}}
+         "issue close": {"--comment"}}
 a = sys.argv[1:]
-call = a[0] if a[0] == "api" else " ".join(a[:2])
-rest, opts, pos = a[len(call.split()):], {}, []
+call = " ".join(a[:2])                          # `gh api` is not answered: it can ask another host
+if call not in FLAGS:
+    sys.exit(f"stub: not answered: {a}")
+rest, opts, pos = a[2:], {}, []
 while rest:
     x = rest.pop(0)
     if x.startswith("-"):
@@ -59,11 +61,6 @@ elif call == "issue close":
 elif call == "issue list":                       # newest first, as gh prints them
     got = match(opts.get("--label", [""])[0], opts["--state"][0])[::-1][:int(opts["--limit"][0])]
     jq(got) if "--jq" in opts else print(json.dumps(got))
-elif call == "api":
-    if pos != ["repos/{owner}/{repo}/issues"]:
-        sys.exit(f"stub: no such endpoint {pos}")
-    f = dict(x.split("=", 1) for x in opts["-f"])
-    jq(match(f.get("labels", ""), f["state"]))
 json.dump(issues, open(store, "w"))
 PY
 chmod +x "$T/bin/gh"
@@ -81,13 +78,13 @@ has "first entry: says which issue was created" "Created history-log issue #1" "
 OUT=$(log "second entry"); eq "second entry: exit 0" 0 $?
 eq "one issue holds both entries" "1 2 true" "$(q '"\(length) \(.[0].comments|length) \((.[0].comments[0]|test("first entry")) and (.[0].comments[1]|test("second entry")))"')"
 
-# Two are open already: the oldest is used, and a pull request with the label is not an issue.
-new_store two "[{\"number\":3,\"state\":\"OPEN\",\"pull_request\":{},$LOG},{\"number\":5,\"state\":\"OPEN\",$LOG},{\"number\":8,\"state\":\"OPEN\",$LOG}]"
+# Two are open already: the oldest is used, and an older issue without the label is not a log.
+new_store two "[{\"number\":3,\"state\":\"OPEN\",\"title\":\"a bug\",\"body\":\"\",\"labels\":[{\"name\":\"bug\"}],\"comments\":[]},{\"number\":5,\"state\":\"OPEN\",$LOG},{\"number\":8,\"state\":\"OPEN\",$LOG}]"
 OUT=$(log entry); eq "two open logs: exit 0" 0 $?
 eq "the entry goes to the oldest issue, and none is created" "3:0 5:1 8:0" "$(q '[.[]|"\(.number):\(.comments|length)"]|join(" ")')"
 
 # Failures say what gh said, and a failed lookup or create leaves nothing behind.
-for call in "issue create" "api"; do
+for call in "issue create" "issue list"; do
   new_store fail; OUT=$(GH_FAIL="$call" log entry); eq "failed '$call': exit 1" 1 $?
   has "failed '$call': the message includes gh's own" "HTTP 403: stub refuses $call" "$OUT"
   eq "failed '$call': no issue is created" 0 "$(q length)"

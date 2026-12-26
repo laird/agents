@@ -1025,7 +1025,7 @@ Every time `/fix` resolves an issue, it appends a structured entry to the histor
 
 **File backend** (`ISSUE_SOURCE=file`): `HISTORY.md` in your project root. In parallel-agent setups, all workers resolve to the main worktree's `HISTORY.md` automatically — no merge step needed.
 
-**GitHub backend** (`ISSUE_SOURCE=github`): An issue labeled `history-log` is created on first use; each event becomes a comment. The issue is created automatically, and workers never triage or claim it. If more than one is open, the oldest is used.
+**GitHub backend** (`ISSUE_SOURCE=github`): An issue labeled `history-log` is created on first use; each event becomes a comment. The issue is created automatically, and the fix loop does not pick it up as work. If more than one is open, the oldest is used.
 
 ### `/retro` — Analyze and Improve
 

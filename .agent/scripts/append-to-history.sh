@@ -58,12 +58,12 @@ if [ "$BACKEND" = "github" ]; then
   trap 'rm -f "$GH_ERR"' EXIT
 
   # The history log is the oldest open history-log issue; /retro reads the same one.
-  # REST, not `gh issue list --label`: that is a search, and its index can miss an
-  # issue created seconds ago.
+  # Labels are matched here, not with --label: that is a search, and its index can miss an
+  # issue created seconds ago. Not `gh api` either: it asks gh's default host, which need
+  # not be the one this repo is on.
   find_history_issue() {
-    gh api --method GET 'repos/{owner}/{repo}/issues' -f labels=history-log -f state=open \
-      -f sort=created -f direction=asc -f per_page=100 \
-      --jq '[.[] | select(has("pull_request") | not) | .number] | min // empty' 2>"$GH_ERR"
+    gh issue list --state open --limit 1000 --json number,labels \
+      --jq '[.[] | select(any(.labels[]; .name == "history-log")) | .number] | min // empty' 2>"$GH_ERR"
   }
 
   # A failed lookup is not "no issue": creating one then would start a second log.
