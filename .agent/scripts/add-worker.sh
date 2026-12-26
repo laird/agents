@@ -103,11 +103,6 @@ source "$SCRIPT_DIR/issue-source-lib.sh"
 source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 PROJECT_ROOT=$(resolve_main_worktree)
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PROJECT_ROOT" || exit 1
-# Remember this swarm root for reboot recovery (#275): on a tmux host nothing
-# else names it after a reboot. Best effort.
-# shellcheck source=reboot-lib.sh
-source "$SCRIPT_DIR/reboot-lib.sh"
-swarm_roots_register "$PROJECT_ROOT"
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
 SESSION_NAME="${AGENT}-${PROJECT_NAME}"
 CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
@@ -168,6 +163,13 @@ case "$MUX" in
     exit 1
     ;;
 esac
+
+# Remember this swarm root for reboot recovery (#275): on a tmux host nothing
+# else names it after a reboot. Best effort. After the last refusal, so a
+# launch that is refused is not remembered (#723).
+# shellcheck source=reboot-lib.sh
+source "$SCRIPT_DIR/reboot-lib.sh"
+swarm_roots_register "$PROJECT_ROOT"
 
 # Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
 ensure_statusline --quiet

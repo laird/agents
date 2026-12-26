@@ -279,11 +279,6 @@ fi
 
 # Get project info
 PROJECT_ROOT=$(pwd)
-# Remember this swarm root for reboot recovery (#275): on a tmux host nothing
-# else names it after a reboot. Best effort.
-# shellcheck source=reboot-lib.sh
-source "$SCRIPT_DIR/reboot-lib.sh"
-swarm_roots_register "$PROJECT_ROOT"
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
 SESSION_NAME="${AGENT}-${PROJECT_NAME}"
 # Worker identity marker (#216), mirrored by hand from worker-launch-lib.sh's
@@ -310,6 +305,13 @@ if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
   [ -z "$CLI_ISSUE_DIR" ] || _issue_dir_from="--issue-dir $CLI_ISSUE_DIR"
   agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "$_issue_dir_from" || exit 1
 fi
+
+# Remember this swarm root for reboot recovery (#275): on a tmux host nothing
+# else names it after a reboot. Best effort. After the last refusal, so a
+# launch that is refused is not remembered (#723).
+# shellcheck source=reboot-lib.sh
+source "$SCRIPT_DIR/reboot-lib.sh"
+swarm_roots_register "$PROJECT_ROOT"
 
 # Generate shared task list ID for coordination
 TASK_LIST_ID="parallel-$(date +%Y%m%d-%H%M%S)"

@@ -353,11 +353,6 @@ fi
 
 # Get project info
 PROJECT_ROOT=$(pwd)
-# Remember this swarm root for reboot recovery (#275): on a tmux host nothing
-# else names it after a reboot. Best effort.
-# shellcheck source=reboot-lib.sh
-source "$SCRIPT_DIR/reboot-lib.sh"
-swarm_roots_register "$PROJECT_ROOT"
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
 SESSION_NAME="${AGENT}-${PROJECT_NAME}"
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
@@ -390,6 +385,13 @@ if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
 fi
 
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1
+
+# Remember this swarm root for reboot recovery (#275): on a tmux host nothing
+# else names it after a reboot. Best effort. After the last refusal, so a
+# launch that is refused is not remembered (#723).
+# shellcheck source=reboot-lib.sh
+source "$SCRIPT_DIR/reboot-lib.sh"
+swarm_roots_register "$PROJECT_ROOT"
 
 # Every pane reports ctx/mem/model/worktree/branch. Advisory: never blocks launch.
 # After the arguments, agent and issue source are accepted: --help or a launch refused

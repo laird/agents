@@ -80,4 +80,28 @@ printf '{"version":1,"session":"claude-live","agent":"claude","mux":"tmux","stat
 refuses_add "No tmux session 'claude-live' found" --mux tmux
 cmp -s "$T/paused.json" "$T/live/.autocoder/swarm/claude-live.json" || { echo "FAIL: a refused add-worker started a paused worker" >&2; exit 1; }
 
+# #723: none of the launches refused above was remembered for reboot recovery; one refused
+# on its issue directory is not either, and an accepted one is.
+ROOTS="$AUTOCODER_REBOOT_STATE_DIR/swarm-roots"
+AG_SCRIPT="$(cd "$(dirname "$0")/.." && pwd)/.agent/scripts/start-parallel-agents.sh"
+launch_in() { # launch_in <repo> <script> <args...>: sets rc and out
+  local repo="$1"; shift; rc=0
+  out=$(cd "$repo" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH -u TMUX AUTOCODER_STRICT_AGENT=1 AUTOCODER_MANAGER_PID_WAIT=0 HOME="$T/home" \
+    CLAUDE_CONFIG_DIR="$T/home/.claude" PATH="$T/bin:$PATH" bash "$@" 2>&1 </dev/null) || rc=$?
+}
+[ ! -e "$ROOTS" ] || { echo "FAIL: a refused launch registered a swarm root: $(cat "$ROOTS")" >&2; exit 1; }
+for launcher in "$SCRIPT" "$AG_SCRIPT" "$ADD_WORKER"; do
+  launch_in "$T/repo" "$launcher" 1 --mux tmux --agent claude
+  [ "$rc" -eq 1 ] && grep -Fq "Not launching" <<<"$out" || { echo "FAIL: $launcher, linked issue directory: exit $rc: $(tail -3 <<<"$out")" >&2; exit 1; }
+  [ ! -e "$ROOTS" ] || { echo "FAIL: $launcher registered a swarm root for a refused launch" >&2; exit 1; }
+done
+printf '#!/bin/sh\necho %%1\n' > "$T/bin/tmux"
+for launcher in "$SCRIPT" "$AG_SCRIPT" "$ADD_WORKER"; do
+  repo="$T/accepted-$(basename "$(dirname "$(dirname "$launcher")")")-$(basename "$launcher" .sh)"
+  git init -q -b main "$repo"; git -C "$repo" commit -q --allow-empty -m init
+  printf '{"issueSource":"file"}' > "$repo/.autocoder.json"
+  launch_in "$repo" "$launcher" 1 --mux tmux --agent claude
+  grep -qxF "$repo" "$ROOTS" 2>/dev/null || { echo "FAIL: $launcher did not register an accepted launch (exit $rc): $(tail -3 <<<"$out")" >&2; exit 1; }
+done
+
 echo "ok start-parallel help"
