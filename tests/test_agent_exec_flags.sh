@@ -103,14 +103,14 @@ ln -s "$SHARED" "$TMP/own link"; allow "$MAIN" "$TMP/own link"
 is "the operator's own link outside the checkout does" "$(issue_dir "$LINKED")" "$SHARED"
 rm "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
 ln -s "$MAIN/planted" "$TMP/chain"; ln -s "main repo/planted" "$TMP/rel chain"
-allow "$MAIN" "$TMP/chain" 2>/dev/null; is "an operator link that resolves through a planted one is refused" "$?" 1
-allow "$MAIN" "$TMP/rel chain" 2>/dev/null; is "so is a relative one" "$?" 1
+allow "$MAIN" "$TMP/chain" 2>/dev/null; is "an operator link that resolves through a planted one is refused" "$?" 2
+allow "$MAIN" "$TMP/rel chain" 2>/dev/null; is "so is a relative one" "$?" 2
 is "and neither target is approved" "$(issue_dir "$LINKED" 2>/dev/null)" ""
-ln -s . "$MAIN/self"; allow "$MAIN" "$MAIN/self" 2>/dev/null; is "a planted link back into the same checkout is refused" "$?" 1
+ln -s . "$MAIN/self"; allow "$MAIN" "$MAIN/self" 2>/dev/null; is "a planted link back into the same checkout is refused" "$?" 2
 # #714: `..` after a planted link is the target's parent, for cd and for the walk alike.
 # The text-collapsed "$MAIN/x" does not exist, so a logical cd fell back to the physical one.
-mkdir "$TMP/x"; allow "$MAIN" "$MAIN/planted/../x" 2>/dev/null; is "a planted link followed by .. is refused" "$?" 1
-(cd "$MAIN" && allow "$MAIN" "planted/../x") 2>/dev/null; is "so is a relative one" "$?" 1
+mkdir "$TMP/x"; allow "$MAIN" "$MAIN/planted/../x" 2>/dev/null; is "a planted link followed by .. is refused" "$?" 2
+(cd "$MAIN" && allow "$MAIN" "planted/../x") 2>/dev/null; is "so is a relative one" "$?" 2
 # A relative dir is not looked up on CDPATH: "planted/y" from $TMP is $TMP/planted/y, which
 # does not exist yet and goes through no link, so that is what is approved (#715), never
 # the CDPATH match $MAIN/planted/y, which resolves through the planted link.
@@ -125,7 +125,7 @@ mkdir -p "$SHARED/x"
 printf '{"issueSource":"file"}' > "$MAIN/.autocoder.json"
 (cd "$MAIN/planted" && source "$REPO_ROOT/plugins/autocoder/scripts/issue-source-lib.sh" \
   && resolve_effective_issue_source file x "$MAIN" && allow "$MAIN" "$ISSUE_DIR_PATH") 2>/dev/null
-is "a relative --issue-dir from inside a planted link is refused" "$?" 1
+is "a relative --issue-dir from inside a planted link is refused" "$?" 2
 is "and nothing is recorded" "$(cat "$XDG_STATE_HOME/autocoder/codex-issue-dirs" 2>/dev/null)" ""
 rmdir "$SHARED/x"
 printf '{"issueSource":"file","issueDir":"%s"}' "$SHARED" > "$MAIN/.autocoder.json"
@@ -133,7 +133,7 @@ printf '{"issueSource":"file","issueDir":"%s"}' "$SHARED" > "$MAIN/.autocoder.js
 # does not exist yet is approved where the walk ends; one through a planted link is not made.
 rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
 allow "$MAIN" "$MAIN/planted/new"
-is "a not-yet directory through a planted link is refused" "$?" 1
+is "a not-yet directory through a planted link is refused" "$?" 2
 [ ! -e "$SHARED/new" ] && ok "and nothing is created at the link's target" || fail "the refusal created $SHARED/new"
 allow "$MAIN" "$TMP/later/issues"; is "a directory that does not exist yet can be approved" "$?" 0
 [ ! -e "$TMP/later" ] && ok "and approving it creates nothing" || fail "the approval created $TMP/later"

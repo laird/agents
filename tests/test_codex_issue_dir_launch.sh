@@ -40,13 +40,13 @@ export PATH="$T/bin:$PATH"
 printf 'set -g default-command "exec bash --noprofile --norc"\n' > "$T/tmux.conf"
 tmux -f "$T/tmux.conf" new-session -d -s keepalive
 
-start() {  # start <name> [agent] [issue dir]: a one-worker swarm in $T/<name>; its launcher output in $OUT
+start() {  # start <name> [agent] [issue dir]: a one-worker swarm in $T/<name>; its output in $OUT, its status in $RC
   local p="$T/$1"
   mkdir -p "$p"; git -C "$p" init -q -b main . && git -C "$p" commit -q --allow-empty -m init
   # A local origin: the shell loop's claim fetches it before it starts codex (#654).
   git init -q --bare "$p.git" && git -C "$p" remote add origin "$p.git" && git -C "$p" push -q origin main
   OUT=$(cd "$p" && AUTOCODER_MANAGER_PID_WAIT=1 bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent "${2:-codex}" \
-    --issue-source file --issue-dir "${3:-$T/shared issues}" 2>&1 </dev/null) || true
+    --issue-source file --issue-dir "${3:-$T/shared issues}" 2>&1 </dev/null) && RC=0 || RC=$?
 }
 
 argv_in() {  # argv_in <dir>: the argv of the codex started there, once there is one
@@ -97,6 +97,19 @@ mkdir -p "$T/planted" "$T/elsewhere"; ln -s "$T/elsewhere" "$T/planted/link"
 start planted codex "$T/planted/link/issues"
 case "$OUT" in *"inside a checkout"*) ok "the launch refuses the planted link" ;; *) bad "no refusal: $(tail -5 <<< "$OUT")" ;; esac
 [ ! -e "$T/elsewhere/issues" ] && ok "and creates nothing at its target" || bad "the launch created $T/elsewhere/issues through the planted link"
+
+echo "and the launch stops, for every agent (#716)"
+# Every agent, and issues-file.py on its first write, would read and write through the link,
+# so the refusal is not only Codex's: the launch exits before any worktree or manifest.
+for a in codex gemini; do
+  mkdir -p "$T/planted-$a" "$T/elsewhere-$a"; ln -s "$T/elsewhere-$a" "$T/planted-$a/link"
+  start "planted-$a" "$a" "$T/planted-$a/link/issues"
+  [ "$RC" -ne 0 ] && ok "$a: the launch exits non-zero" || bad "$a: the launch went ahead: $(tail -5 <<< "$OUT")"
+  case "$OUT" in *"Not launching"*) ok "$a: and says why" ;; *) bad "$a: no reason given: $(tail -5 <<< "$OUT")" ;; esac
+  [ ! -e "$T/planted-$a-wt-1" ] && ok "$a: and makes no worktree" || bad "$a: a worktree was made for a refused --issue-dir"
+  [ ! -e "$T/planted-$a/.autocoder/swarm" ] && ok "$a: and records no swarm" || bad "$a: a swarm manifest was written for a refused --issue-dir"
+  [ ! -e "$T/elsewhere-$a/issues" ] && ok "$a: and creates nothing at its target" || bad "$a: the launch created $T/elsewhere-$a/issues through the planted link"
+done
 
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

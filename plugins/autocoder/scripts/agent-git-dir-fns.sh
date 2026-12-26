@@ -112,6 +112,7 @@ _agent_issue_dir_record() {
 # or an agent can plant that link, so the operator did not choose where it leads.
 # <dir> need not exist yet, and nothing is created here: the caller creates it only once
 # this has approved it, so a refused path never gets a directory made through the link (#715).
+# Returns 2 for that refusal, so a caller can tell it from 1, a failure to resolve or record (#716).
 agent_issue_dir_allow() {
   local main dir file tops walk
   main=$(CDPATH= cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
@@ -156,7 +157,7 @@ print("dir\t%s" % cur)
     planted$'\t'*)
       walk=${walk#planted$'\t'}
       echo "⚠️  $2 resolves through the link ${walk%%$'\t'*} inside a checkout, to ${walk#*$'\t'}. If you want Codex to write there, name that directory itself." >&2
-      return 1 ;;
+      return 2 ;;
     dir$'\t'/*) dir=${walk#dir$'\t'} ;;
     *) return 1 ;;
   esac

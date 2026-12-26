@@ -356,11 +356,16 @@ resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_m
 if [ -n "$CLI_ISSUE_DIR" ] && [ "$ISSUE_SOURCE" = "file" ]; then
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  if agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH"; then
-    mkdir -p "$ISSUE_DIR_PATH"
-  else
-    echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2
-  fi
+  # A refusal (2) stops the launch (#716): the path goes through a link planted in a checkout,
+  # and every agent, and issues-file.py on its first write, would go through that link.
+  _issue_dir_rc=0
+  agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" || _issue_dir_rc=$?
+  case $_issue_dir_rc in
+    0) mkdir -p "$ISSUE_DIR_PATH" ;;
+    2) echo "❌ Not launching: --issue-dir $CLI_ISSUE_DIR goes through a link inside a checkout, which the repository or an agent could have planted. Check where it leads before naming that directory instead." >&2
+       exit 1 ;;
+    *) echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2 ;;
+  esac
 fi
 
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1
