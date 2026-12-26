@@ -73,5 +73,11 @@ refuses_add "No tmux session 'claude-live' found" 2 --mux tmux
 refuses_add "cmux is not running" --mux cmux
 refuses_add "No herdr server is running" --mux herdr
 refuses_add "Unknown multiplexer 'nosuchmux'" --mux nosuchmux
+# A paused worker in the manifest is not started either: the manifest is left as it was.
+mkdir -p "$T/live/.autocoder/swarm"
+printf '{"version":1,"session":"claude-live","agent":"claude","mux":"tmux","state":"paused","workers":[{"number":1,"worktree":"%s","launchMode":"interactive","commandMode":"agent-input","agentLaunched":true,"tmuxTarget":"%%1","state":"paused","stateUpdatedAt":"2026-01-01T00:00:00Z"}]}\n' "$T/live" \
+  | tee "$T/paused.json" > "$T/live/.autocoder/swarm/claude-live.json"
+refuses_add "No tmux session 'claude-live' found" --mux tmux
+cmp -s "$T/paused.json" "$T/live/.autocoder/swarm/claude-live.json" || { echo "FAIL: a refused add-worker started a paused worker" >&2; exit 1; }
 
 echo "ok start-parallel help"
