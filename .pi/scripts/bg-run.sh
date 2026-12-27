@@ -10,8 +10,8 @@
 # Its pid is recorded in the worktree's own git dir with a token made for that run, and is signalled only while
 # that process still carries the token in its arguments: a reused pid, or another worktree's, is left alone.
 #
-# Exit: 0 started / passed / stopped or nothing to stop; 1 refused, the command failed, or it would not stop; 2 usage, or the run
-# died without a verdict; 75 still running (as merge-poll.sh).
+# Exit: 0 started / passed / stopped or nothing to stop; 1 refused, the command failed, or it would not stop;
+# 2 usage, or the run died without a verdict; 75 still running (as merge-poll.sh).
 set -u
 
 GIT_DIR_ABS=$(git rev-parse --absolute-git-dir 2>/dev/null) && ROOT=$(git rev-parse --show-toplevel 2>/dev/null) \
@@ -29,18 +29,18 @@ live_pid() {
   case "$args" in *" $token") echo "$pid" ;; *) return 1 ;; esac
 }
 
-# descendants <pid>: every process under it, including those that left its process group (`timeout` does)
-descendants() {
-  ps -A -o pid= -o ppid= | awk -v top="$1" '
-    { kids[$2] = kids[$2] " " $1 }
-    function walk(p,  a, n, i) { n = split(kids[p], a, " "); for (i = 1; i <= n; i++) { print a[i]; walk(a[i]) } }
-    END { walk(top) }'
-}
-
-# alive <pid>...: those that still run (a zombie does not)
-alive() {
-  local p st
-  for p in "$@"; do st=$(ps -o stat= -p "$p" 2>/dev/null); case "$st" in ''|Z*) ;; *) printf '%s ' "$p" ;; esac; done
+# members <in|out|all> <leader> [pid...]: the live processes of the run: its process group, the given pids, and
+# all that is under any of them. `in` prints those in the leader's group, `out` those that left it (`timeout` does).
+members() {
+  local which=$1 top=$2; shift 2
+  ps -A -o pid= -o ppid= -o pgid= -o stat= | awk -v which="$which" -v top="$top" -v known="$*" '
+    BEGIN { n = split(known, a, " "); for (i = 1; i <= n; i++) run[a[i]] = 1; run[top] = 1 }
+    { pid[NR] = $1; up[$1] = $2; grp[$1] = $3; dead[$1] = ($4 ~ /^Z/); if ($3 == top) run[$1] = 1 }
+    END {
+      do { more = 0; for (i = 1; i <= NR; i++) { p = pid[i]; if (!(p in run) && (up[p] in run)) { run[p] = 1; more = 1 } } } while (more)
+      for (i = 1; i <= NR; i++) { p = pid[i]
+        if ((p in run) && !dead[p] && (which == "all" || (which == "in") == (grp[p] == top))) printf "%s ", p }
+    }'
 }
 
 case "${1:-}" in
@@ -84,13 +84,16 @@ case "${1:-}" in
     esac ;;
   stop)
     pid=$(live_pid) || { echo "bg-run: no live run of this worktree; nothing stopped"; exit 0; }
-    all="$pid $(descendants "$pid")"
-    kill -- "-$pid" 2>/dev/null
-    # shellcheck disable=SC2086  # one pid per word
-    kill $all 2>/dev/null
-    for _ in $(seq 50); do left=$(alive $all); [ -n "$left" ] || break; sleep 0.1; done
-    # shellcheck disable=SC2086
-    if [ -n "$left" ]; then kill -9 $left 2>/dev/null; sleep 0.2; left=$(alive $left); fi
+    # shellcheck disable=SC2086  # one pid per word, throughout
+    {
+      left=$(members all "$pid"); out=$(members out "$pid")
+      kill -- "-$pid" 2>/dev/null
+      # Only those outside the group: a second TERM would cut short the cleanup the first one started.
+      [ -z "$out" ] || kill $out 2>/dev/null
+      # Look again each time: what ignores TERM may still start processes.
+      for _ in $(seq 50); do left=$(members all "$pid" $left); [ -n "$left" ] || break; sleep 0.1; done
+      for _ in $(seq 10); do [ -n "$left" ] || break; kill -9 $left 2>/dev/null; sleep 0.1; left=$(members all "$pid" $left); done
+    }
     [ -z "$left" ] || { echo "bg-run: still alive after KILL: $left" >&2; exit 1; }
     echo "bg-run: stopped pid $pid and what it started" ;;
   *)

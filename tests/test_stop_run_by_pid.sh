@@ -66,9 +66,11 @@ case "$out" in *"all good"*"PASS (exit 0)"*) ok "its log and verdict are printed
 bg mine start "echo broken; exit 7" >/dev/null; out=$(bg mine wait 20); check "a failing run" 1 "$?"
 case "$out" in *broken*"FAIL (exit 7)"*) ok "the failure names the command's status" ;; *) bad "the failure names the command's status ($out)" ;; esac
 case "$out" in *"command: echo broken; exit 7"*) ok "the verdict names its command" ;; *) bad "the verdict names its command ($out)" ;; esac
-start_suite mine "trap '' TERM; bash run-shell-suite.sh"   # its children ignore TERM
-bg mine stop >/dev/null; check "a run that ignores TERM: stop succeeds" 0 "$?"
-all_gone $LEAD $KIDS && ok "and nothing of it is left when stop returns" || bad "and nothing of it is left when stop returns"
+# It ignores TERM and starts another process while stop waits for it to end.
+printf '#!/bin/bash\ntrap "" TERM\necho $$ > "%s/mine.kids"\nsleep 1\nsleep 300 & echo $! > "%s/late"\nwait\n' "$T" "$T" > "$T/mine/late.sh"
+start_suite mine "bash late.sh"
+bg mine stop >/dev/null; check "a run that ignores TERM: stop succeeds" 0 "$?"; late=$(cat "$T/late"); PIDS+=("$late")
+[ -n "$late" ] && all_gone "$LEAD" $KIDS "$late" && ok "nothing of it is left, nor what it started while stop waited" || bad "nothing of it is left, nor what it started while stop waited"
 git init -q "$T/café"
 (cd "$T/café" && export LC_ALL=C && bash "$BG" start "sleep 300" && bash "$BG" stop) > "$T/out" 2>&1
 case "$(cat "$T/out")" in *"stopped pid"*) ok "a repo path that is not ASCII" ;; *) bad "a repo path that is not ASCII ($(cat "$T/out"))" ;; esac
