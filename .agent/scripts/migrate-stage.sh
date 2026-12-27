@@ -49,7 +49,8 @@ if [ -x "./scripts/append-to-history.sh" ]; then
         "Migration Stage $STAGE_NUM: $STAGE_NAME Complete" \
         "Migrated ${PATTERN:-all components} for stage $STAGE_NUM" \
         "Part of systematic migration process" \
-        "Stage $STAGE_NUM ready for next phase"
+        "Stage $STAGE_NUM ready for next phase" \
+        || echo "Warning: the stage passed, but its history entry was not written"
 fi
 
 echo ""
