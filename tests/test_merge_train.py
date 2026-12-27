@@ -1853,16 +1853,18 @@ def test_stale_days_reads_every_trackers_time_and_an_unreadable_one_stops_nothin
     """#737: with `staleDays` set, one comment time the parser refused raised out of the whole queue listing."""
     fx = Fixture(tmp_path, {"staleDays": 30})
     ns = {}
-    for name, ts in (("jira", JIRA_TIME), ("ado", ADO_TIME), ("bad", "2026-13-45T99:99:99Z"), ("fresh", None)):
+    for name, ts in (("jira", JIRA_TIME), ("ado", ADO_TIME), ("bad", "2026-13-45T99:99:99Z"),
+                     ("late", "9999-12-31T23:59:59-05:00"), ("early", "0001-01-01T00:00:00+05:00"), ("fresh", None)):
         fx.branch(f"feature/{name}", {f"{name}.txt": "1\n"})
         ns[name] = fx.ready(name, f"feature/{name}")
         if ts:
             restamp(fx, ns[name], ts)
     monkeypatch.setattr(T, "datetime", OldDatetime)
     q = fx.queue(now=datetime(2026, 2, 10, tzinfo=T.timezone.utc))
-    assert {name: q[n]["state"] for name, n in ns.items()} == {"jira": "stale", "ado": "stale", "bad": "queue", "fresh": "queue"}
+    assert {name: q[n]["state"] for name, n in ns.items()} == {
+        "jira": "stale", "ado": "stale", "bad": "queue", "late": "queue", "early": "queue", "fresh": "queue"}
     assert "40 days old" in q[ns["jira"]]["note"] and "39 days old" in q[ns["ado"]]["note"]
-    assert q[ns["bad"]]["readyAt"] == ""
+    assert [q[ns[k]]["readyAt"] for k in ("bad", "late", "early")] == ["", "", ""]   # the last two parse, but not into a UTC year
 
 
 def test_a_ready_is_newer_than_the_launch_by_the_clock_not_by_its_text(fx):

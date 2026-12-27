@@ -2943,23 +2943,23 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
 
 
 def parse_ts(ts):
-    """A tracker's time as an aware datetime in whole seconds, or None when there is none or it is unreadable.
+    """A tracker's time as a UTC datetime in whole seconds, or None when there is none or it is unreadable.
     Before Python 3.11 `fromisoformat` refuses an offset without a colon (Jira: `+0000`) and a fraction that is
     not 3 or 6 digits (ADO: `.88`), so both are rewritten first (#737)."""
     text = re.sub(r"(:\d\d)[.,]\d+", r"\1", str(ts or "").strip().replace("Z", "+00:00"))
     text = re.sub(r"(:\d\d[+-]\d\d)(\d\d)$", r"\1:\2", text)
     try:
         d = datetime.fromisoformat(text)
-    except ValueError:
+        return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):   # overflow: an offset that carries it out of years 1-9999
         return None
-    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
 
 
 def ledger_ts(ts):
     """A tracker's comment time as the landing ledger writes it (`YYYY-MM-DDTHH:MM:SSZ`, UTC), or None
     when the backend gave none or something unreadable (ADO and Jira give offsets and fractions)."""
     d = parse_ts(ts)
-    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if d else None
+    return d.strftime("%Y-%m-%dT%H:%M:%SZ") if d else None
 
 
 def note_readys(cfg: Config, rows, write):
