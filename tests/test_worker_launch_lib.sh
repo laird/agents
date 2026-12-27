@@ -11,6 +11,9 @@ trap 'rm -rf "$TMP"' EXIT
 REPO="$TMP/repo"
 mkdir -p "$REPO/plugins/autocoder/scripts" "$REPO/scripts" "$TMP/bin"
 git -C "$REPO" init -q
+# The lib reads managerModel / workerModel from the current directory's .autocoder.json,
+# else its git top level's. Run from here so the caller's checkout cannot set them (#733).
+cd "$REPO"
 touch "$REPO/plugins/autocoder/scripts/codex-fix-loop.sh"
 touch "$REPO/plugins/autocoder/scripts/codex-manage-workers-loop.sh"
 touch "$REPO/plugins/autocoder/scripts/droid-fix-loop.sh"
@@ -48,7 +51,7 @@ _launch() {  # _launch <env...>: MANAGER|AGENT launch commands for claude under 
     'source "$1"; resolve_worker_launch claude "$2" herdr; printf "%s|%s" "$MANAGER_LAUNCH_CMD" "$AGENT_LAUNCH_CMD"' \
     _ "$LIB_PATH_283" "$TMP" 2>/dev/null
 }
-LIB_PATH_283="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/plugins/autocoder/scripts/worker-launch-lib.sh"
+LIB_PATH_283="$SCRIPT_DIR/worker-launch-lib.sh"
 assert_eq "$(_launch)" "claude --permission-mode bypassPermissions|claude --permission-mode bypassPermissions" \
   "Claude launches in bypassPermissions by default"
 case "$(_launch)" in *dangerously*|*--model*) echo "FAIL: default claude launch forces a consent flag or a model" >&2; exit 1 ;; esac
