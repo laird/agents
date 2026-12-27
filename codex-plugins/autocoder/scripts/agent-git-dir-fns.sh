@@ -181,10 +181,10 @@ agent_issue_dir_allow() {
 }
 
 # agent_issue_dir_launch_check <main checkout> <dir> <where it came from>: the check every
-# launch runs on the issue directory, whatever set it (#717): issueDir in .autocoder.json,
-# the default .issues, or issueDir in the swarm manifest, which a worker can edit and so is
-# checked again on each read. Prints why and returns 1 when the launch must stop: a planted
-# link, or a path that cannot be resolved (fail closed).
+# launch runs on the issue directory, whatever set it (#717): issueDir in .autocoder.json
+# or the default .issues (the swarm manifest carries no issueDir of its own, #729), which a
+# worker can edit and so is checked again on each read. Prints why and returns 1 when the
+# launch must stop: a planted link, or a path that cannot be resolved (fail closed).
 agent_issue_dir_launch_check() {
   local rc=0
   agent_issue_dir_check "$1" "$2" >/dev/null || rc=$?

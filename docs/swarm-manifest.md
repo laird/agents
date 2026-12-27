@@ -67,7 +67,6 @@ wakes a manager for a session that has none (`issueSourceOrigin: "sentinel"`,
 | `issueSource` | string | Issue backend in use (`github`, `file`, `jira`, `ado`). |
 | `issueSourceOrigin` | string | Where `issueSource` was decided (informational; `sentinel` for a manifest the sentinel created). |
 | `issueBackend` | string \| null | Backend detail, when there is one. |
-| `issueDir` | path \| null | Issue directory for the `file` backend. |
 | `taskListId` | string | Shared task-list id given to the agents. |
 | `integrationBranch` | string | Branch the main checkout was on at launch. |
 | `workers` | array | Worker entries, sorted by `number`. May be empty. |

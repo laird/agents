@@ -204,19 +204,18 @@ write_swarm_manifest() {
   local issue_source="$7"
   local issue_source_origin="$8"
   local issue_backend="$9"
-  local issue_dir="${10}"
-  local task_list_id="${11}"
-  local integration_branch="${12}"
-  local workers_json="${13}"
-  local manager_json="${14}"
-  local state="${15}"
+  local task_list_id="${10}"
+  local integration_branch="${11}"
+  local workers_json="${12}"
+  local manager_json="${13}"
+  local state="${14}"
   local lock_path="${manifest_path%.json}.lock"
 
   mkdir -p "$(dirname "$manifest_path")"
   (
     flock -x 9
     python3 -I - "$manifest_path" "$session" "$project_root" "$project_name" "$agent" "$mux" \
-      "$issue_source" "$issue_source_origin" "$issue_backend" "$issue_dir" "$task_list_id" \
+      "$issue_source" "$issue_source_origin" "$issue_backend" "$task_list_id" \
       "$integration_branch" "$workers_json" "$manager_json" "$state" <<'PY'
 import json
 import os
@@ -225,7 +224,7 @@ import tempfile
 
 (
     path, session, project_root, project_name, agent, mux, issue_source,
-    issue_source_origin, issue_backend, issue_dir, task_list_id,
+    issue_source_origin, issue_backend, task_list_id,
     integration_branch, workers_json, manager_json, state
 ) = sys.argv[1:]
 
@@ -240,7 +239,6 @@ data = {
     "issueSource": issue_source,
     "issueSourceOrigin": issue_source_origin,
     "issueBackend": issue_backend or None,
-    "issueDir": issue_dir or None,
     "taskListId": task_list_id,
     "integrationBranch": integration_branch,
     "workers": json.loads(workers_json),

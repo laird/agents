@@ -116,10 +116,10 @@ if [ -f "$MANIFEST_PATH" ]; then
 fi
 # The new worker resolves its issue directory fresh, from .autocoder.json or the
 # default .issues, the same way whether or not a swarm manifest exists (#718, #728):
-# every worker already re-derives this fresh from the main checkout at runtime, so the
-# manifest's issueDir field (still written by start-parallel-agents.sh; dropping it
-# from the schema is a later sub-task) would only be a stale copy. A link planted in
-# the resolved directory stops this worker before it starts (#717).
+# every worker already re-derives this fresh from the main checkout at runtime, so
+# the manifest carries no issueDir field for it to read (dropped from the schema,
+# #729). A link planted in the resolved directory stops this worker before it
+# starts (#717).
 # issueSource/issueBackend are different: a swarm started with --issue-source or an
 # exported ISSUE_SOURCE has no OTHER record of that choice once .autocoder.json names
 # none, so the manifest is still the fallback behind it (#728 follow-up) — set it as the

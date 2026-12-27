@@ -195,7 +195,7 @@ write_manager_manifest() {
     "$ttarget" "" "" "$pid" "$start" "AUTOCODER_MANAGER=$session")
   mf=$(manifest_path_for_session "$proj" "$session")
   write_swarm_manifest "$mf" "$session" "$proj" "$(basename "$proj")" claude tmux \
-    file configured "" "$proj/.issues" task-test main "[]" "$mgr" running
+    file configured "" task-test main "[]" "$mgr" running
   echo "$mf"
 }
 
@@ -736,7 +736,7 @@ write_pane_manifest() {
   mgr=$(manifest_manager_json interactive true shell "" "" "" "$5" "$3" "$4" "AUTOCODER_MANAGER=$2")
   mf=$(manifest_path_for_session "$1" "$2")
   write_swarm_manifest "$mf" "$2" "$1" "$(basename "$1")" claude herdr \
-    file configured "" "$1/.issues" task-test main "[]" "$mgr" running
+    file configured "" task-test main "[]" "$mgr" running
   echo "$mf"
 }
 if [ -d /proc/self ]; then

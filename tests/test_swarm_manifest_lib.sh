@@ -14,7 +14,7 @@ workers=$(printf '%s\n%s\n' "$worker1" "$worker2" | json_array_from_lines)
 manager=$(manifest_manager_json "shell" false shell ".autocoder/swarm/test-session.ready.txt" "session:%0" "")
 
 MANIFEST="$TMP/$SWARM_STATE_DIR/test-session.json"
-write_paused_manifest "$MANIFEST" test-session "$TMP" project claude tmux file configured "" "$TMP/.issues" task-1 main "$workers" "$manager"
+write_paused_manifest "$MANIFEST" test-session "$TMP" project claude tmux file configured "" task-1 main "$workers" "$manager"
 
 state=$(manifest_get "$MANIFEST" 'm.get("state")')
 [ "$state" = "paused" ] || { echo "FAIL: state should be paused" >&2; exit 1; }

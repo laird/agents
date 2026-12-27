@@ -564,7 +564,7 @@ write_launch_manifest() {
   manager_json=$(manifest_manager_json "$mgr_launch_mode" "$mgr_launched" "$MANAGER_READINESS_MODE" "$READY_REL" \
     "$tmux_target" "$cmux_ws" "$herdr_pane" "$pid" "$pid_start" "$MANAGER_MARKER")
   write_swarm_manifest "$MANIFEST_PATH" "$SESSION_NAME" "$PROJECT_ROOT" "$PROJECT_NAME" "$AGENT" "$MUX" \
-    "$ISSUE_SOURCE" "$ISSUE_SOURCE_ORIGIN" "${ISSUE_BACKEND:-}" "${ISSUE_DIR_PATH:-}" "$TASK_LIST_ID" \
+    "$ISSUE_SOURCE" "$ISSUE_SOURCE_ORIGIN" "${ISSUE_BACKEND:-}" "$TASK_LIST_ID" \
     "$CURRENT_BRANCH" "$workers_json" "$manager_json" "$state"
 }
 

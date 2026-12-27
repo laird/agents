@@ -149,9 +149,9 @@ WORKER_INFO=$(manifest_find_worker "$WORKTREE" "${_manifests[@]}") || {
 { IFS= read -r WORKER_NUM; IFS= read -r WORKER_STATE; IFS= read -r MANIFEST_PATH; } <<< "$WORKER_INFO"
 # The restarted worker resolves its issue directory fresh, from .autocoder.json or the
 # default .issues, not from the manifest (#718, #728): every worker already re-derives
-# this fresh from the main checkout at runtime, so the manifest's issueDir field (still
-# written by start-parallel-agents.sh; dropping it from the schema is a later sub-task)
-# would only be a stale copy. A link planted in the resolved directory stops this worker
+# this fresh from the main checkout at runtime, so the manifest carries no issueDir
+# field for it to read (dropped from the schema, #729). A link planted in the
+# resolved directory stops this worker
 # before it starts (#717).
 # issueSource/issueBackend are different: a swarm started with --issue-source or an
 # exported ISSUE_SOURCE has no OTHER record of that choice once .autocoder.json names

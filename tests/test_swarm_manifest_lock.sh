@@ -22,7 +22,7 @@ fixture() {
   workers=$(printf '%s\n' "$w1" | json_array_from_lines)
   manager=$(manifest_manager_json shell false shell "" "s:%0" "")
   MANIFEST="$TMP/$1/$SWARM_STATE_DIR/s.json"
-  write_paused_manifest "$MANIFEST" s "$TMP/$1" project claude tmux file configured "" "" t main "$workers" "$manager"
+  write_paused_manifest "$MANIFEST" s "$TMP/$1" project claude tmux file configured "" t main "$workers" "$manager"
   LOCK="${MANIFEST%.json}.lock"
 }
 

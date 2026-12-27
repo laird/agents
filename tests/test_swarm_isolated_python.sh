@@ -28,7 +28,7 @@ rm -f "$TMP/imported"
 
 source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 M="$TMP/swarm/s.json"
-write_swarm_manifest "$M" s "$R" repo claude tmux file env "" "" list master \
+write_swarm_manifest "$M" s "$R" repo claude tmux file env "" list master \
   '[{"number": 1, "worktree": "/w/1", "state": "paused"}]' '{"pid": 42}' paused 2>/dev/null
 [ -s "$M" ] && ok "writes a manifest" || bad "wrote no manifest"
 eq "reads the manager entry" "42" "$(manifest_manager_field "$M" pid 2>&1)"

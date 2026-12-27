@@ -1347,7 +1347,7 @@ ensure_manifest_exists() {
   mgr_json=$(manifest_manager_json shell false shell "$SWARM_STATE_DIR/${SESSION_NAME}.ready.txt" \
     "$tmux_target" "$cmux_ws" "$herdr_pane" "" "" "$MANAGER_MARKER")
   write_swarm_manifest "$MANIFEST_PATH" "$SESSION_NAME" "$PROJECT_ROOT" "$PROJECT_NAME" "$AGENT_NAME" "$MUX" \
-    "${src:-github}" "sentinel" "" "${ISSUE_DIR_PATH:-}" "sentinel-$(date +%Y%m%d-%H%M%S)" \
+    "${src:-github}" "sentinel" "" "sentinel-$(date +%Y%m%d-%H%M%S)" \
     "$branch" "[]" "$mgr_json" paused
 }
 
