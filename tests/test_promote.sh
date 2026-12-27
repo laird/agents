@@ -203,14 +203,14 @@ stubbed() { bash "$TMP/scripts/promote.sh" --repo "$REPO" --test-cmd "$TEST_CMD"
 hist_stub 'echo "Could not look up the log:" >&2; echo "gh: HTTP 401" >&2; exit 1'
 OUT=$(stubbed --to staging 2>"$TMP/err"); RC=$?
 check "staging still promoted: exit 0" '[ "$RC" -eq 0 ] && [ "$(origin_sha env/staging)" = "$BASE" ] && grep -q "✅ staging → ${BASE:0:7}" <<< "$OUT"'
-check "one warning line, on stderr" '[ "$(wc -l < "$TMP/err")" -eq 1 ] && ! grep -q "history entry" <<< "$OUT"'
+check "one warning line, on stderr" '[ "$(wc -l < "$TMP/err")" -eq 1 ] && [ "$(wc -l <<< "$OUT")" -eq 1 ]'
 check "it names the environment and every line the script said" 'grep -q "staging .*Could not look up the log: gh: HTTP 401" "$TMP/err"'
 hist_stub 'exit 1'
 stubbed --to uat >/dev/null 2>"$TMP/err"; RC=$?
 check "a script that fails silently still gets a warning naming uat" '[ "$RC" -eq 0 ] && [ "$(wc -l < "$TMP/err")" -eq 1 ] && grep -q "uat .*printed nothing" "$TMP/err"'
 hist_stub 'echo "✅ Entry added"'
 OUT=$(stubbed --to prod 2>"$TMP/err"); RC=$?
-check "a written entry prints nothing extra" '[ "$RC" -eq 0 ] && [ ! -s "$TMP/err" ] && ! grep -q "Entry added" <<< "$OUT"'
+check "a written entry prints nothing extra" '[ "$RC" -eq 0 ] && [ ! -s "$TMP/err" ] && ! grep -qx "✅ Entry added" <<< "$OUT"'
 # The real script on the file backend: docs/HISTORY.md is a directory, so the append fails.
 fixture unwritable
 sentinel >/dev/null

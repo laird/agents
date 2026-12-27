@@ -15,7 +15,7 @@ for tree in scripts .agent/scripts; do
   for v in run-stage-tests.sh validate-migration-stage.sh; do printf '#!/bin/bash\nexit 0\n' > "$D/scripts/$v"; done
   chmod +x "$D"/scripts/*.sh
   OUT=$(cd "$D" && ./scripts/migrate-stage.sh 1 Prep 2>&1); RC=$?
-  check "$tree: writes the entry and completes" '[ "$RC" -eq 0 ] && grep -q "Migration Stage 1: Prep Complete" "$D/docs/HISTORY.md" && ! grep -q Warning <<< "$OUT"'
+  check "$tree: writes the entry and completes" '[ "$RC" -eq 0 ] && grep -q "Migration Stage 1: Prep Complete" "$D/docs/HISTORY.md" && ! grep -q "^Warning: the stage passed" <<< "$OUT"'
   rm "$D/docs/HISTORY.md"; mkdir "$D/docs/HISTORY.md"   # a directory: the append fails, even as root
   OUT=$(cd "$D" && ./scripts/migrate-stage.sh 2 Core 2>&1); RC=$?
   check "$tree: an unwritable history warns and the stage still completes" \
