@@ -60,12 +60,17 @@ cleanup() {
 trap cleanup EXIT
 
 # ── PATH shims ──────────────────────────────────────────────────────────────
+CLAUDE_ENV_DIR="$TMP/claude-env"
+mkdir -p "$CLAUDE_ENV_DIR"
 # claude: enough of an agent for `command -v claude`, and for the real-wake
 # test a long-lived process the marker scan can find. Prints nothing that
-# matches the consent-dialog pattern.
-cat > "$SHIM/claude" <<'EOF'
+# matches the consent-dialog pattern. Also records its own AUTOCODER_MANAGER
+# (keyed by pid), so a real (non-dry-run) wake can be checked for what the
+# pane shell actually set, not just what --dry-run would have printed (#747).
+cat > "$SHIM/claude" <<EOF
 #!/bin/bash
-echo "stub claude accepted ${#} args"
+printf '%s' "\$AUTOCODER_MANAGER" > "$CLAUDE_ENV_DIR/\$\$"
+echo "stub claude accepted \${#} args"
 sleep 120
 EOF
 # crontab: nothing in these tests may reach the real crontab; a shim that
@@ -275,9 +280,17 @@ done
 #      pane shell, not get interpreted (#747): the spawn-env export is built
 #      with pane_export, which single-quotes the value.
 # ═════════════════════════════════════════════════════════════════════════════
-WEIRD_SESSION="a b';touch PWNED;'"
+# The quote sits in its own self-contained pair (around "q"), outside the
+# `;touch PWNED;` span, so an UNQUOTED interpolation genuinely runs `touch
+# PWNED` as a separate shell command (verified by hand against both the
+# fixed and the reverted line) -- unlike a quote that happens to enclose the
+# whole `;...;` span and incidentally neutralizes it. Trailing `;x`, not a
+# bare trailing `;`: tmux's own session-name parsing (unrelated to this bug)
+# rejects a name ending in `;`, which the later real-wake test needs to
+# create as an actual tmux session.
+WEIRD_SESSION="a 'q' b;touch PWNED;x"
 OUT=$(run_sentinel "$BASEPATH" AUTOCODER_SESSION="$WEIRD_SESSION" AUTOCODER_MUX=tmux -- --dry-run --project "$P" 2>&1)
-echo "$OUT" | grep -qF "export AUTOCODER_MANAGER='a b'\\'';touch PWNED;'\\''' AUTOCODER_UNATTENDED=1" \
+echo "$OUT" | grep -qF "export AUTOCODER_MANAGER='a '\\''q'\\'' b;touch PWNED;x' AUTOCODER_UNATTENDED=1" \
   && ok "dry-run: a session name with a space/quote/; is single-quoted intact" \
   || bad "dry-run: weird session name not quoted safely: $OUT"
 [ ! -e "$TMP/PWNED" ] \
@@ -924,6 +937,43 @@ EOF
     || bad "last_duty_wake_at was not updated"
   env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
     tmux kill-session -t "$SESSION" 2>/dev/null
+
+  # ═══════════════════════════════════════════════════════════════════════
+  # 7+8b. Real (non-dry-run) wake with a session name holding a space, a
+  #    quote and `;` (#747): the --dry-run assertions above exercise only
+  #    the inert echo branch of dispatch_manager, which would still pass
+  #    even if the real `send_shell_line` call were reverted to the old
+  #    unquoted `export $MANAGER_MARKER ...`. This drives the live path: a
+  #    real tmux pane, a real stub claude process, and the real exported
+  #    AUTOCODER_MANAGER it inherited.
+  # ═══════════════════════════════════════════════════════════════════════
+  P2=$(new_project wakeweird file)
+  mkdir -p "$P2/.autocoder"
+  printf '2\n' > "$P2/.autocoder/quiescent-iterations"
+  seed_state "$P2" '{"version":1,"last_duty_wake_at":"2020-01-01T00:00:00Z"}'
+  env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
+    tmux new-session -d -s "$WEIRD_SESSION" -n review -c "$P2" -x 200 -y 50
+  run_sentinel "$BASEPATH" AUTOCODER_SESSION="$WEIRD_SESSION" AUTOCODER_MUX=tmux \
+    AUTOCODER_SENTINEL_ACTIVITY_TIMEOUT=25 -- --once --project "$P2" >/dev/null 2>&1
+  [ "$(state_get_t "$P2" last_tick_result)" = "wake:duty" ] \
+    && ok "real wake: a weird session name still reaches wake:duty" \
+    || bad "real wake: last_tick_result=$(state_get_t "$P2" last_tick_result), wanted wake:duty"
+  MF2=$(manifest_path_for_session "$P2" "$WEIRD_SESSION")
+  WPID2=$(manifest_manager_field "$MF2" pid)
+  if [ -n "$WPID2" ] && [ -f "$CLAUDE_ENV_DIR/$WPID2" ]; then
+    CLEANUP_PIDS+=("$WPID2")
+    CAPTURED=$(cat "$CLAUDE_ENV_DIR/$WPID2")
+    [ "$CAPTURED" = "$WEIRD_SESSION" ] \
+      && ok "real wake: the pane's actual AUTOCODER_MANAGER round-trips the weird session name intact" \
+      || bad "real wake: captured AUTOCODER_MANAGER='$CAPTURED', wanted '$WEIRD_SESSION'"
+  else
+    bad "real wake: no manifest pid or no captured env for the spawned manager (pid='$WPID2')"
+  fi
+  [ ! -e "$P2/PWNED" ] \
+    && ok "real wake: the weird session name never ran as a shell command" \
+    || bad "real wake: PWNED file was created in $P2 — session name was interpreted as shell"
+  env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
+    tmux kill-session -t "$WEIRD_SESSION" 2>/dev/null
 
   # #256: the consent check must tell claude's bypass-mode footer, shown the
   # whole time an accepted --dangerously-skip-permissions manager runs, from
