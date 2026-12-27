@@ -49,6 +49,12 @@ case "$url" in
       {"id":7,"fields":{"System.Title":"first","System.Description":"body one","System.Tags":"P1","System.State":"Active"}},
       {"id":8,"fields":{"System.Title":"second","System.Description":"","System.Tags":"","System.State":"Closed"}}
     ]}' 200 ;;
+  # 21: a server that ignores order=asc. 22: the second page fails. 23: the token never advances.
+  # 24: no comments endpoint.
+  */_apis/wit/workItems/21/comments*)  emit '{"comments":[{"id":4,"text":"d","createdDate":"2026-01-01T00:00:02Z"},{"id":3,"text":"c","createdDate":"2026-01-01T00:00:01.683Z"},{"id":2,"text":"b","createdDate":"2026-01-01T00:00:01.68Z"},{"id":1,"text":"a","createdDate":"2026-01-01T00:00:01.68Z"}]}' 200 ;;
+  */_apis/wit/workItems/22/comments*continuationToken=*) emit '{"message":"busy"}' 503 ;;
+  */_apis/wit/workItems/2[23]/comments*) emit '{"comments":[{"text":"one"}],"continuationToken":"t"}' 200 ;;
+  */_apis/wit/workItems/24/comments*)  emit '{"message":"no such api"}' 404 ;;
   */_apis/wit/workItems/404/comments*) emit '{"comments":[]}' 200 ;;
   */_apis/wit/workItems/*/comments*)   emit '{"comments":[{"text":"a comment","createdDate":"2026-01-01T00:01:27.12Z"},{"text":"undated"}]}' 200 ;;
   */_apis/wit/workitems/404*)          emit '{"message":"does not exist"}' 404 ;;
@@ -114,8 +120,21 @@ CMT=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdi
 assert_eq "get maps comments (text→body)" "a comment" "$CMT"
 assert_eq "get maps a comment's createdDate to createdAt, and omits it when absent (#735)" "2026-01-01T00:01:27.12Z none" \
   "$(printf '%s' "$OUT" | jq -r '[.comments[] | .createdAt // "none"] | join(" ")')"
+assert_contains "get asks for comments oldest first (#736)" "order=asc" "$(grep '/comments' "$CURL_CAPTURE" | cut -f2)"
 TAGS=$(printf '%s' "$OUT" | python3 -c 'import json,sys; print([l["name"] for l in json.load(sys.stdin)["labels"]])')
 assert_eq "get splits '; '-joined tags" "['P1', 'working']" "$TAGS"
+
+# ── get: comment order and paging failures (#736) ───────────────────────────
+run get 21
+assert_eq "get sorts comments by time, then id, when the server ignores order=asc" "a b c d" \
+  "$(printf '%s' "$OUT" | jq -r '[.comments[].body] | join(" ")')"
+run get 22
+assert_eq "get fails (3) when a later page of comments cannot be read, never a cut-off thread" "3:" "$RC:$OUT"
+run get 23
+assert_eq "get fails (3) on a continuation token that does not advance" "3:" "$RC:$OUT"
+assert_eq "...after two comment requests, not an endless loop" "2" "$(grep -c '/comments' "$CURL_CAPTURE")"
+run get 24
+assert_eq "get still works without the comments endpoint" "0 0" "$RC $(printf '%s' "$OUT" | jq '.comments | length')"
 
 run get 404
 assert_eq "get on a missing work item exits 1" "1" "$RC"

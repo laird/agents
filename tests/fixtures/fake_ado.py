@@ -14,7 +14,9 @@ Covers (project prefix ignored; routing keys off the /_apis/wit/... suffix):
   PATCH/_apis/wit/workitems/{id}          json-patch      -> {id,fields}
                                           (op add /relations/- appends a relation;
                                           a duplicate is a 400, as on real ADO)
-  GET  /_apis/wit/workItems/{id}/comments                 -> {comments:[{text}]}
+  GET  /_apis/wit/workItems/{id}/comments                 -> {comments:[{id,text,createdDate}],
+                                          continuationToken?}; newest first unless
+                                          order=asc, COMMENT_PAGE per response (#736)
   POST /_apis/wit/workItems/{id}/comments {text}          -> {id,text}
 
 Auth is accepted but ignored. State lives in memory for the process lifetime.
@@ -24,10 +26,12 @@ import json
 import re
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 DONE = {"Closed", "Done", "Resolved", "Removed", "Completed"}
 ITEMS = {}   # id -> {"fields": {...}, "comments": [text, ...]}
 NEXT = [1]
+COMMENT_PAGE = 2   # small, so any thread of three or more comments is paged
 
 def seed(title, tags, state):
     n = NEXT[0]; NEXT[0] += 1
@@ -116,7 +120,20 @@ class H(BaseHTTPRequestHandler):
         if m:
             n = int(m.group(1))
             if n in ITEMS:
-                return self._send(200, {"comments": [{"text": t, "createdDate": "2026-01-01T00:00:00.12Z"} for t in ITEMS[n]["comments"]]})
+                q = parse_qs(urlsplit(self.path).query)
+                rows = [{"id": i + 1, "text": t, "createdDate": "2026-01-01T%02d:%02d:%02d.12Z" % (i // 3600, i // 60 % 60, i % 60)}
+                        for i, t in enumerate(ITEMS[n]["comments"])]
+                if q.get("order", ["desc"])[0].lower() != "asc":
+                    rows.reverse()
+                # The token has characters that must be escaped in a URL, as base64 tokens do.
+                token = q.get("continuationToken", ["at+/=0"])[0]
+                if not re.fullmatch(r"at\+/=\d+", token):
+                    return self._send(400, {"message": "bad continuationToken"})
+                start = int(token[len("at+/="):])
+                page = {"totalCount": len(rows), "comments": rows[start:start + COMMENT_PAGE]}
+                if start + COMMENT_PAGE < len(rows):
+                    page["continuationToken"] = "at+/=%d" % (start + COMMENT_PAGE)
+                return self._send(200, page)
             return self._send(200, {"comments": []})
         m = re.search(r"/_apis/wit/workitems/(\d+)$", path)
         if m:

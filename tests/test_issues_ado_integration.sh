@@ -87,6 +87,19 @@ eq "tag edits preserve other tags" "True" "$KEPT"
 HASC=$("$BACKEND" get "$NUM" | python3 -c 'import json,sys; print(any(c["body"]=="hello there" for c in json.load(sys.stdin)["comments"]))')
 eq "comment is persisted and returned by get" "True" "$HASC"
 
+# A thread longer than one page comes back whole and oldest first (#736): the claim checks read
+# comments by position. The fake pages by two and lists newest first unless asked otherwise.
+for i in 1 2 3 4; do "$BACKEND" comment "$NUM" --body "note $i" >/dev/null; done
+eq "get returns every page of comments, oldest first" "hello there,note 1,note 2,note 3,note 4" \
+  "$("$BACKEND" get "$NUM" | python3 -c 'import json,sys; print(",".join(c["body"] for c in json.load(sys.stdin)["comments"]))')"
+# Together the comments exceed the 128 KiB one environment variable may hold.
+BIG=$(printf 'x%.0s' $(seq 1 50000))
+for _ in 1 2 3; do "$BACKEND" comment "$NUM" --body "$BIG" >/dev/null; done
+mkdir -p "$TMP/get-tmp"
+eq "get handles a thread over 128 KiB" "8" \
+  "$(TMPDIR="$TMP/get-tmp" "$BACKEND" get "$NUM" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["comments"]))')"
+eq "get leaves no temp file behind" "" "$(ls -A "$TMP/get-tmp")"
+
 "$BACKEND" update "$NUM" --add-label P3 >/dev/null
 HASP=$("$BACKEND" get "$NUM" | python3 -c 'import json,sys; print("P3" in [l["name"] for l in json.load(sys.stdin)["labels"]])')
 eq "update --add-label adds P3" "True" "$HASP"

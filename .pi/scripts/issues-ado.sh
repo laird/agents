@@ -282,17 +282,41 @@ cmd_get() {
     echo "issues-ado.sh: Azure DevOps returned HTTP $_ADO_CODE for GET $id" >&2; exit 3
   fi
   local wi_body="$_ADO_BODY"
-  # Comments live behind a separate (preview) endpoint.
-  local comments_json='{"comments":[]}'
-  if _ado_request GET "/_apis/wit/workItems/${id}/comments?api-version=${COMMENTS_API_VERSION}"; then
-    [ "$_ADO_CODE" -lt 400 ] 2>/dev/null && comments_json="$_ADO_BODY"
-  fi
-  DONE="$ADO_DONE_STATES" WI="$wi_body" CMT="$comments_json" python3 -I - <<'PY' || exit 3
+  # Comments live behind a separate (preview) endpoint, a page at a time (#736). Callers read
+  # them by position, so ask for oldest first: the API does not document its default order.
+  # Each page goes on its own line of a file, not in an environment variable (128 KiB cap).
+  # A server without the endpoint gives no comments; a thread cut off part way is an error,
+  # because a missing comment could be another worker's claim.
+  local pages token="" next path
+  pages=$(mktemp "${TMPDIR:-/tmp}/issues-ado-comments.XXXXXX") || exit 3
+  # shellcheck disable=SC2064  # expanded now: $pages is local and gone when the EXIT trap runs
+  trap "rm -f '$pages'" EXIT
+  while :; do
+    path="/_apis/wit/workItems/${id}/comments?order=asc&api-version=${COMMENTS_API_VERSION}"
+    if ! _ado_request GET "${path}${token:+&continuationToken=$token}" || ! [ "$_ADO_CODE" -lt 400 ] 2>/dev/null; then
+      [ -n "$token" ] || break
+      echo "issues-ado.sh: could not read all comments of work item $id (HTTP $_ADO_CODE)" >&2; exit 3
+    fi
+    next=$(printf '%s' "$_ADO_BODY" | PAGES="$pages" python3 -I -c '
+import json, os, sys, urllib.parse
+page = json.load(sys.stdin)
+with open(os.environ["PAGES"], "a") as fh:
+    fh.write(json.dumps(page) + "\n")
+print(urllib.parse.quote(str(page.get("continuationToken") or ""), safe=""))' 2>/dev/null) \
+      || { echo "issues-ado.sh: could not parse the comments of work item $id" >&2; exit 3; }
+    [ -n "$next" ] || break
+    if [ "$next" = "$token" ]; then
+      echo "issues-ado.sh: the comment pages of work item $id do not advance" >&2; exit 3
+    fi
+    token="$next"
+  done
+  DONE="$ADO_DONE_STATES" WI="$wi_body" PAGES="$pages" python3 -I - <<'PY' || exit 3
 import json, os
 done = set(os.environ["DONE"].split())
 try:
     it = json.loads(os.environ["WI"])
-    cm = json.loads(os.environ["CMT"])
+    with open(os.environ["PAGES"]) as fh:
+        raw = [c for line in fh for c in (json.loads(line).get("comments") or [])]
 except Exception:
     print("issues-ado.sh: could not parse work item response", file=__import__("sys").stderr)
     raise SystemExit(3)
@@ -309,8 +333,14 @@ def blocked_by(it):
     return out
 f = it.get("fields", {}) or {}
 tags = [t.strip() for t in (f.get("System.Tags") or "").split(";") if t.strip()]
+def when(c):
+    # "2019-01-17T02:03:12.88Z": the fraction varies in length, so pad it before comparing.
+    head, _, frac = c["createdDate"].rstrip("Z").partition(".")
+    return (head, frac.ljust(7, "0"), c.get("id") or 0)
+if all(c.get("createdDate") for c in raw):
+    raw.sort(key=when)   # for a server that ignores order=asc
 comments = []
-for c in (cm.get("comments") or []):
+for c in raw:
     out = {"body": c.get("text") or ""}
     if c.get("createdDate"):
         out["createdAt"] = c["createdDate"]   # the resume check dates a note by it (#735)
