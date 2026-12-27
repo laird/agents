@@ -77,7 +77,11 @@ _ctls_pick() {  # <session-or-empty>
   fi
   jq -e 'type == "object"' "$m" >/dev/null 2>&1 || { ctl_fail "$_S_ROOT" "the manifest $m is unreadable"; return 1; }
   _S_MANIFEST="$m"
-  _S_SESSION=$(basename "$m" .json)
+  # swarm_session_safe is idempotent on an already-safe name, so this also
+  # covers a manifest written before #754's fix: its file name may still
+  # carry a raw # that would otherwise run as a tmux format command on
+  # `tmux new-session -s` every time the swarm is resumed (#754 follow-up).
+  _S_SESSION=$(swarm_session_safe "$(basename "$m" .json)")
   _S_AGENT=$(jq -r '.agent // ""' "$m")
   _S_MUX=$(jq -r '.mux // ""' "$m")
 }

@@ -86,4 +86,37 @@ session "gemini-p_(echo ran > $CANARY_NAME)" && ok "the swarm starts under the s
   || bad "no session with the sanitized name: $(tail -5 "$T/start.out")"
 agent_in "$P" && ok "the agent runs in the # directory" || bad "no agent started in $P: $(cat "$T"/ran/* 2>/dev/null)"
 
+# ── ctl resume on a manifest written before this fix ────────────────────────
+# `autocoder-ctl.sh resume`'s session picker (_ctls_pick in ctl-swarm.sh) reads
+# the session name from the manifest's own FILE NAME, bypassing
+# swarm_session_name entirely. A manifest a pre-#754 build wrote still carries
+# a raw # in that file name, and `tmux new-session -s` on it would re-run the
+# embedded command on every resume (review of #754).
+RESUME_CANARY="resume-canary"
+RP="$T/resume-dir"
+mkdir -p "$RP/.autocoder/swarm"
+MF_NAME="claude-p#(echo ran > $RESUME_CANARY).json"
+printf '{"version":1,"session":"claude-p#(echo ran > %s)","agent":"claude","mux":"tmux"}' "$RESUME_CANARY" \
+  > "$RP/.autocoder/swarm/$MF_NAME"
+(
+  cd "$RP"
+  source "$SCRIPTS/ctl-swarm.sh"
+  _S_ROOT="$RP"
+  _ctls_pick ""
+  [ "$_S_SESSION" = "claude-p_(echo ran > $RESUME_CANARY)" ]
+) && ok "_ctls_pick sanitizes a pre-fix manifest's file name" \
+  || bad "_ctls_pick did not sanitize the stale manifest name"
+(
+  cd "$RP"
+  source "$SCRIPTS/ctl-swarm.sh"
+  _S_ROOT="$RP"
+  _ctls_pick ""
+  tmux new-session -d -s "$_S_SESSION" -c "$RP" 2>&1
+)
+sleep 0.5
+[ -f "$RP/$RESUME_CANARY" ] && bad "resuming a stale manifest ran the embedded command: $(cat "$RP/$RESUME_CANARY")" \
+  || ok "resuming a stale manifest does not run the embedded command"
+session "claude-p_(echo ran > $RESUME_CANARY)" && ok "the resumed session has the sanitized name" \
+  || bad "no resumed session with the sanitized name"
+
 finish
