@@ -131,7 +131,12 @@ if resolve_effective_issue_source "" "$MAIN_WORKTREE" 2>/dev/null \
    && [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  agent_issue_dir_launch_check "$MAIN_WORKTREE" "$ISSUE_DIR_PATH" "the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source" || exit 1
+  # The resolver only knows cli/configured/environment; name the manifest fallback
+  # correctly rather than call it "environment" (it clobbered any real one, #728).
+  _issue_source_label="the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source"
+  [ "$ISSUE_SOURCE_ORIGIN" = "environment" ] && [ -n "${_manifest_issue_source:-}" ] \
+    && _issue_source_label="the swarm's recorded issue source"
+  agent_issue_dir_launch_check "$MAIN_WORKTREE" "$ISSUE_DIR_PATH" "$_issue_source_label" || exit 1
 fi
 
 SELECTED_FILE=$(mktemp)
