@@ -39,10 +39,6 @@ link <number> --blocked-by <number>
 `comments`). Every backend maps its native model onto this shape, so the rest
 of the workflow never branches on which tracker is in use.
 
-When a backend can read only part of the comments, `get` still succeeds and adds
-`"commentsIncomplete": true`. Code that decides something from the comments (who holds a
-claim, for example) calls `issue_get_thread`, which fails on such a thread.
-
 **Uniform exit codes.** `0` success / work exists · `1` clean negative (no
 claimable work, race lost, not found) · `2` usage error · `3` backend error
 (network/auth/parse/config).

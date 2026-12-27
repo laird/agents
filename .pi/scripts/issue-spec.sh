@@ -11,7 +11,7 @@
 #   the stalest spec available, confidently. A later comment overrides the body.
 #
 # Usage:
-#   issue-spec.sh <issue-number>      # fetch via issue_get_thread (configured backend)
+#   issue-spec.sh <issue-number>      # fetch via issue_get (configured backend)
 #   issue-spec.sh --json <file|->     # format an issue_get JSON document
 #
 # Backend notes: the GitHub backend returns comments with author and timestamp;
@@ -62,7 +62,7 @@ case "${1:-}" in
     SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
     # shellcheck source=/dev/null
     source "$SELF_DIR/issue-fns.sh" || exit 2
-    json=$(issue_get_thread "$1") || { echo "issue-spec.sh: could not fetch issue #$1" >&2; exit 2; }
+    json=$(issue_get "$1") || { echo "issue-spec.sh: could not fetch issue #$1" >&2; exit 2; }
     printf '%s' "$json" | format_spec || exit 2
     ;;
 esac

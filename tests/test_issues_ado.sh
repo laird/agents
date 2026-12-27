@@ -130,18 +130,21 @@ run get 21
 assert_eq "get sorts comments by time, then id, when the server ignores order=asc" "a b c d" \
   "$(printf '%s' "$OUT" | jq -r '[.comments[].body] | join(" ")')"
 run get 22
-assert_eq "get keeps the state and the comments it read when a later page fails, and marks them incomplete" "0 OPEN one true" "$RC $(printf '%s' "$OUT" | jq -r '"\(.state) \(.comments[0].body) \(.commentsIncomplete)"')"
+assert_eq "get fails (3) when a later page of comments cannot be read, never a cut-off thread" "3:" "$RC:$OUT"
 assert_eq "...after three tries at that page" "3" "$(grep -c 'continuationToken=' "$CURL_CAPTURE")"
-PATH="$TMP/bin:$PATH" ADO_ORG_URL=https://dev.azure.com/acme ADO_PROJECT=Web ADO_PAT=x ISSUE_SOURCE=ado AUTOCODER_ADO_RETRY_DELAY=0 \
-  bash -c 'cd "$1" && source "$2/issue-fns.sh"; issue_get_thread 22' _ "$TMP" "$PWD/$(dirname "$BACKEND")" >"$TMP/thread" 2>/dev/null
-assert_eq "issue_get_thread refuses a thread that is incomplete" "3 0" "$? $(wc -c < "$TMP/thread" | tr -d ' ')"
+run get 22 --no-comments
+assert_eq "get --no-comments still gives the state and labels" "0 OPEN P1" "$RC $(printf '%s' "$OUT" | jq -r '"\(.state) \(.labels[0].name)"')"
+assert_eq "...without asking for comments" "0" "$(grep -c '/comments' "$CURL_CAPTURE")"
+assert_eq "issue_get_state reads the state through a comments outage" "OPEN" \
+  "$(PATH="$TMP/bin:$PATH" ADO_ORG_URL=https://dev.azure.com/acme ADO_PROJECT=Web ADO_PAT=x ISSUE_SOURCE=ado \
+     bash -c 'cd "$1"; source "$2/issue-fns.sh"; issue_get_state 22' _ "$TMP" "$PWD/$(dirname "$BACKEND")" 2>/dev/null | jq -r .state)"
 run get 23
-assert_eq "get marks the thread incomplete when the continuation token does not advance" "0 true" "$RC $(printf '%s' "$OUT" | jq .commentsIncomplete)"
+assert_eq "get fails (3) on a continuation token that does not advance" "3:" "$RC:$OUT"
 assert_eq "...after two comment requests, not an endless loop" "2" "$(grep -c '/comments' "$CURL_CAPTURE")"
 run get 24
-assert_eq "get treats a missing comments endpoint as no comments, not as incomplete" "0 0 null" "$RC $(printf '%s' "$OUT" | jq -r '"\(.comments | length) \(.commentsIncomplete)"')"
+assert_eq "get treats a missing comments endpoint as no comments" "0 0" "$RC $(printf '%s' "$OUT" | jq '.comments | length')"
 run get 25
-assert_eq "get marks the thread incomplete when the first page is throttled" "0 true" "$RC $(printf '%s' "$OUT" | jq .commentsIncomplete)"
+assert_eq "get fails (3) when the first page stays throttled" "3:" "$RC:$OUT"
 
 run get 404
 assert_eq "get on a missing work item exits 1" "1" "$RC"

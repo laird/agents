@@ -115,7 +115,7 @@ for n in $NUMS; do
     echo "kept #$n: a branch exists for it"; continue
   fi
 
-  issue_json=$(issue_get_thread "$n" 2>/dev/null) || { echo "kept #$n: could not read its comments"; continue; }
+  issue_json=$(issue_get "$n" 2>/dev/null) || { echo "kept #$n: could not read its comments"; continue; }
 
   # No claim record at all: a person put the label on (#617).
   if issue_working_without_claim "$issue_json" 2>/dev/null; then

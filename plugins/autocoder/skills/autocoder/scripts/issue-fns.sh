@@ -104,20 +104,11 @@ issue_list_open_labelled() {
   printf '%s' "$out" | jq -ce 'if type == "array" then [.[] | select(((.state // "OPEN") | ascii_upcase) == "OPEN")] else error("not a list") end'
 }
 issue_get()           { "$_ifns_BACKEND_BIN" get           "$@"; }
-# issue_get for a caller that decides something from the comments, such as who holds a claim:
-# also fails (3) when the backend could read only part of the thread (#736), because the
-# comment that is missing may be the one that matters.
-issue_get_thread() {
-  local out
-  out=$(issue_get "$@") || return $?
-  case "$out" in
-    *'"commentsIncomplete"'*)
-      if printf '%s' "$out" | jq -e '.commentsIncomplete == true' >/dev/null 2>&1; then
-        echo "issue_get_thread: only part of the comments of #$1 could be read" >&2
-        return 3
-      fi ;;
-  esac
-  printf '%s\n' "$out"
+# issue_get for a caller that reads only the state, labels or title. issue_get fails when the
+# comments cannot all be read; this must not, so on Azure DevOps, which serves comments
+# separately, it does not ask for them (#736). Never look for a comment in its output.
+issue_get_state() {
+  if [ "${ISSUE_SOURCE:-}" = ado ]; then issue_get "$1" --no-comments; else issue_get "$1"; fi
 }
 issue_update() {
   "$_ifns_BACKEND_BIN" update "$@" || return $?

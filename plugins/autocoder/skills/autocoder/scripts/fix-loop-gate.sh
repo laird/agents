@@ -511,8 +511,6 @@ claim_comment_wins() {
   issue_comment "$n" --body "🔒 claim $WORKER_ID $now_ms $OWNER_EXTRA" 2>/dev/null || return 0
   CLAIM_MS="$now_ms"   # recorded with the claim, so a resume can prove it is still ours (#182)
   issue_json="$(issue_get "$n" 2>/dev/null)" || return 0
-  # Part of the thread (#736): a rival's claim may be in the rest, so the race is not settled.
-  if printf '%s' "$issue_json" | jq -e '.commentsIncomplete == true' >/dev/null 2>&1; then return 2; fi
   json_file=$(_claim_json_file "$issue_json") || return 2
   # A lost race exits 1. Under set -e that must not abort before the file is removed.
   rc=0
@@ -607,7 +605,7 @@ release_pending_claim() {
   PENDING_CLAIM=""
   # The file backend's claim is an atomic rename: if it succeeded, the issue is ours.
   if [ "$ISSUE_SOURCE" != file ]; then
-    if ! json="$(issue_get_thread "$n" 2>/dev/null)"; then
+    if ! json="$(issue_get "$n" 2>/dev/null)"; then
       echo "fix-loop-gate: cannot read #${n} back; leaving its claim for the takeover rules" >&2
       return 0
     fi
@@ -679,7 +677,7 @@ take_over_abandoned() {
   declare -F claims_abandoned >/dev/null || return 1
   [ "$takeover_checks" -lt "$TAKEOVER_MAX" ] || return 1
   takeover_checks=$((takeover_checks + 1))
-  json="$(issue_get_thread "$n" 2>/dev/null)" || return 1
+  json="$(issue_get "$n" 2>/dev/null)" || return 1
   abandoned="$(claims_abandoned "$json" "$n")" || return 1
   # From here our claim marker may be on the issue: release it if the gate fails (#204).
   PENDING_CLAIM="$n"; PENDING_FRESH=0; PENDING_EXCLUDE="$abandoned"
@@ -715,7 +713,7 @@ ${list}
 # through the same claim and race rules as a priority pick.
 dispatch_take() {
   local n="$1" by="$2" note="$3" json state ls phase prio plan rc session
-  json="$(issue_get_thread "$n" 2>/dev/null)" || { echo "fix-loop-gate: dispatched #${n} cannot be read from the tracker; keeping the dispatch for the next tick" >&2; return 1; }
+  json="$(issue_get "$n" 2>/dev/null)" || { echo "fix-loop-gate: dispatched #${n} cannot be read from the tracker; keeping the dispatch for the next tick" >&2; return 1; }
   state="$(printf '%s' "$json" | jq -r '(.state // "") | ascii_upcase' 2>/dev/null)"
   ls="$(printf '%s' "$json" | jq -r '[.labels[]?.name] | join(" ")' 2>/dev/null)"
   local blocked="" l

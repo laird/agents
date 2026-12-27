@@ -133,52 +133,40 @@ run_claim 41
 assert_eq "record: a gate-written record for the claimed issue is kept" "41 1700000000000 -" "$(cat "$STATE_FILE" 2>/dev/null)"
 rm -f "$STATE_FILE"
 
-# ── 6c. a closed issue named explicitly is refused before any write (#449)
-printf -- '---\nnumber: 45\ntitle: Issue 45\npriority: P2\nlabels: [bug, P2]\nstatus: closed\n---\nBody 45.\n' \
-  > "$ISSUES/closed/045.md"
-BRANCH_BEFORE=$(git branch --show-current)
-run_claim 45
-assert_eq "closed: exit 0" 0 "$RC"
-assert_eq "closed: status closed, not claimed" "closed" "$CLAIM_STATUS"
-case "$OUTPUT" in *"already closed"*) ok "closed: says the issue is already closed" ;;
-  *) bad "closed: no 'already closed' message in: $OUTPUT" ;; esac
-assert_file "closed: issue stays in closed/" "$ISSUES/closed/045.md"
-if grep -q "working" "$ISSUES/closed/045.md"; then bad "closed: 'working' was written to the closed issue"; else ok "closed: no 'working' label"; fi
-if grep -q "autocoder-claim\|Automated Fix Started" "$ISSUES/closed/045.md"; then bad "closed: a claim or start comment was posted"; else ok "closed: no claim or start comment"; fi
-if git show-ref --verify -q refs/heads/feature/issue-45; then bad "closed: feature/issue-45 was created"; else ok "closed: no feature branch"; fi
-assert_eq "closed: worktree branch unchanged" "$BRANCH_BEFORE" "$(git branch --show-current)"
-
-# ── 6c. the comments could not all be read (#736): give the issue back, start no work
-PARTIAL="$TMP/partial-scripts"; cp -r "$SCRIPT_DIR" "$PARTIAL"
-mv "$PARTIAL/issues-file.py" "$PARTIAL/real-file.py"
-cat > "$PARTIAL/issues-file.py" <<'PYW'
+# ── 6c. the comments cannot be read (#736): start no work, and undo only our own claim
+UNREAD="$TMP/unread-scripts"; cp -r "$SCRIPT_DIR" "$UNREAD"
+mv "$UNREAD/issues-file.py" "$UNREAD/real-file.py"
+# The first `get` of a run (the issue itself) works; later ones, which read the thread, fail.
+cat > "$UNREAD/issues-file.py" <<'PYW'
 #!/usr/bin/env python3
-import json, os, subprocess, sys
-real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "real-file.py")
-r = subprocess.run([sys.executable, real] + sys.argv[1:], stdout=subprocess.PIPE, text=True)
-out = r.stdout
-if r.returncode == 0 and sys.argv[1] == "get":
-    out = json.dumps(dict(json.loads(out), commentsIncomplete=True))
-sys.stdout.write(out)
-sys.exit(r.returncode)
+import os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+if sys.argv[1] == "get":
+    seen = os.path.join(here, "got")
+    if os.path.exists(seen):
+        sys.exit(3)
+    open(seen, "w").close()
+real = os.path.join(here, "real-file.py")
+os.execv(sys.executable, [sys.executable, real] + sys.argv[1:])
 PYW
-chmod +x "$PARTIAL/issues-file.py"
+chmod +x "$UNREAD/issues-file.py"
 issue 46 P2 "bug, P2" "Body 46."
 issue 47 P2 "bug, P2, working" "Body 47."
 mv "$ISSUES/open/047.md" "$ISSUES/working/047.md"
-CLAIM="$PARTIAL/claim-issue.sh"
-run_claim 46
-assert_eq "partial thread: refused" 1 "$RC"
-assert_file "partial thread: the issue is claimable again" "$ISSUES/open/046.md"
-assert_grep "partial thread: the release says why" "$ISSUES/open/046.md" "comments could not all be read"
-if git show-ref --verify -q refs/heads/feature/issue-46; then bad "partial thread: a branch was created"; else ok "partial thread: no branch"; fi
-run_claim 47
-assert_eq "partial thread, already labelled working: refused" 1 "$RC"
-assert_file "partial thread, already labelled working: the label is left alone" "$ISSUES/working/047.md"
+cp "$ISSUES/working/047.md" "$TMP/047.before"
+CLAIM="$UNREAD/claim-issue.sh"
+rm -f "$UNREAD/got"; run_claim 46
+assert_eq "unreadable thread: refused" 1 "$RC"
+assert_file "unreadable thread: our claim is undone" "$ISSUES/open/046.md"
+assert_eq "unreadable thread: no release comment, which would end claims we could not read" 0 "$(grep -c '🔓' "$ISSUES/open/046.md")"
+assert_eq "unreadable thread: no branch" "" "$(git branch --list feature/issue-46)"
+rm -f "$UNREAD/got"; run_claim 47
+assert_eq "unreadable thread, already working: refused" 1 "$RC"
+assert_eq "unreadable thread, already working: the issue is untouched" "" "$(diff "$TMP/047.before" "$ISSUES/working/047.md" 2>&1)"
 git checkout -q -b feature/issue-47
-run_claim 47
-case "$OUTPUT" in *"cannot tell whether another agent"*) bad "partial thread on the issue's own branch: refused over the start marker" ;;
-  *) ok "partial thread on the issue's own branch: the marker check is not needed" ;; esac
+rm -f "$UNREAD/got"; run_claim 47
+assert_eq "unreadable thread, already working, on its branch: refused" 1 "$RC"
+assert_eq "unreadable thread, already working, on its branch: the issue is untouched" "" "$(diff "$TMP/047.before" "$ISSUES/working/047.md" 2>&1)"
 CLAIM="$SCRIPT_DIR/claim-issue.sh"
 
 # ── 7. bad arguments

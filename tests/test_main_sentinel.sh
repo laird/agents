@@ -256,6 +256,22 @@ check "#62 (no keep-open label): closed as before" '[ -f "$ISSUES/closed/062.md"
 sentinel >/dev/null
 check "a second green tick leaves #60 and #61 open with one kept-open note each" '[ -f "$ISSUES/open/060.md" ] && [ -f "$ISSUES/open/061.md" ] && [ "$(grep -c "Kept open:" "$ISSUES/open/061.md")" -eq 1 ]'
 
+echo "── 8m. a landed hand-off whose comments cannot be read (#736) ──"
+fixture unread
+sentinel >/dev/null
+make_issue 70 merging
+S70=$(land 70 f70)
+printf '\n> **2026-11-29 10:00** Landed without --own-issue.\n> <!-- autocoder-unowned-landing sha=%s -->\n' "$S70" >> "$ISSUES/open/070.md"
+cp "$ISSUES/open/070.md" "$TMP/070.before"
+# Azure DevOps with a failing comments endpoint: the state and labels can be read, the thread cannot.
+cp -r "$(dirname "$SENTINEL")" "$TMP/unread-scripts"
+printf '\nissue_get_state() { "$_ifns_BACKEND_BIN" get "$1"; }\nissue_get() { return 3; }\n' >> "$TMP/unread-scripts/issue-fns.sh"
+REAL_SENTINEL="$SENTINEL"; SENTINEL="$TMP/unread-scripts/main-sentinel.sh"
+sentinel >/dev/null; RC=$?
+SENTINEL="$REAL_SENTINEL"
+check "setup: the tick is green" '[ "$RC" -eq 0 ]'
+check "#70: left exactly as it was for the next tick, not closed or parked" 'cmp -s "$TMP/070.before" "$ISSUES/open/070.md"'
+
 echo "── 9. hand-offs whose merge job died ──"
 fixture handoff
 sentinel >/dev/null

@@ -232,9 +232,10 @@ candidate_tips() {
 }
 
 # ── issues ────────────────────────────────────────────────────────────────────────────────
-issue_is_open()   { issue_get "$1" 2>/dev/null | grep -q '"state": *"OPEN"'; }
-issue_has_label() { issue_get "$1" 2>/dev/null | grep -q "\"name\": *\"$2\""; }
-issue_mentions()  { issue_get "$1" 2>/dev/null | grep -q "$2"; }
+issue_is_open()   { issue_get_state "$1" 2>/dev/null | grep -q '"state": *"OPEN"'; }
+issue_has_label() { issue_get_state "$1" 2>/dev/null | grep -q "\"name\": *\"$2\""; }
+# rc 1: no comment says it. rc 2: the issue or its comments could not be read (#736).
+issue_mentions()  { local json; json=$(issue_get "$1" 2>/dev/null) || return 2; grep -q "$2" <<< "$json"; }
 issue_ref()       { if [[ "$1" =~ ^[0-9]+$ ]]; then echo "#$1"; else echo "an unrecorded push"; fi; }
 # Label lookups are not the claim queue: a parked, merging or held test-failure issue is
 # never claimable, and one whose dependency is still open is still parked (#466, #473).
@@ -577,7 +578,7 @@ merge_job_base() {
 job_is_live() { local pid; pid=$(cat "$1.pid" 2>/dev/null); [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }
 
 reconcile_handoffs() {
-  local num base sha pid
+  local num base sha pid mentioned
   declare -A seen=()
   while read -r num; do
     [ -n "${seen[$num]+x}" ] && continue
@@ -591,8 +592,10 @@ reconcile_handoffs() {
       # job and leaves the close to the repository's own closer (green CI at the fix tip,
       # not this gate's green). Only a marker naming THIS landed tip counts, so an old
       # marker never shields a later, owned re-landing of the same issue.
-      if [ -z "$base" ] && issue_mentions "$num" "<!-- autocoder-unowned-landing sha=${sha} -->"; then
-        continue
+      # An issue whose comments cannot be read is left for the next tick, not closed.
+      if [ -z "$base" ]; then
+        mentioned=0; issue_mentions "$num" "<!-- autocoder-unowned-landing sha=${sha} -->" || mentioned=$?
+        [ "$mentioned" -eq 1 ] || continue
       fi
       close_or_park "$num" "$sha"
       continue

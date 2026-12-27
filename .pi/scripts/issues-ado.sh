@@ -281,8 +281,11 @@ _ado_comment_page() {
 }
 
 # ── get ──────────────────────────────────────────────────────────────────────
+# --no-comments: for a caller that wants only the state, labels or links. It makes no
+# comments request, so a comments outage cannot hide them (#736).
 cmd_get() {
-  local id="$1"
+  local id="$1" with_comments=1
+  [ "${2:-}" != --no-comments ] || with_comments=0
   if ! _ado_request GET "/_apis/wit/workitems/${id}?\$expand=relations&api-version=${API_VERSION}"; then
     echo "issues-ado.sh: request to Azure DevOps failed (network/curl error)" >&2; exit 3
   fi
@@ -296,13 +299,13 @@ cmd_get() {
   # Comments live behind a separate (preview) endpoint, a page at a time (#736). Callers read
   # them by position, so ask for oldest first: the API does not document its default order.
   # Each page goes on its own line of a file, not in an environment variable (128 KiB cap).
-  # When a page cannot be read, the output still carries the state, the labels and the comments
-  # that were read, marked `commentsIncomplete`; issue_get_thread refuses such a thread.
+  # A page that cannot be read fails the whole get: a missing comment could be another
+  # worker's claim or a newer READY, and every caller treats a failed get as "unreadable".
   local pages token="" next incomplete=""
   pages=$(mktemp "${TMPDIR:-/tmp}/issues-ado-comments.XXXXXX") || exit 3
   # shellcheck disable=SC2064  # expanded now: $pages is local and gone when the EXIT trap runs
   trap "rm -f '$pages'" EXIT
-  while :; do
+  while [ "$with_comments" -eq 1 ]; do
     _ado_comment_page "/_apis/wit/workItems/${id}/comments?order=asc&api-version=${COMMENTS_API_VERSION}${token:+&continuationToken=$token}"
     case "$_ADO_CODE" in
       2??) ;;
@@ -323,8 +326,10 @@ print(urllib.parse.quote(str(page.get("continuationToken") or ""), safe=""))' 2>
     if [ "$next" = "$token" ]; then incomplete="the pages do not advance"; break; fi
     token="$next"
   done
-  [ -z "$incomplete" ] || echo "issues-ado.sh: could not read all comments of work item $id ($incomplete)" >&2
-  DONE="$ADO_DONE_STATES" WI="$wi_body" PAGES="$pages" INCOMPLETE="$incomplete" python3 -I - <<'PY' || exit 3
+  if [ -n "$incomplete" ]; then
+    echo "issues-ado.sh: could not read all comments of work item $id ($incomplete)" >&2; exit 3
+  fi
+  DONE="$ADO_DONE_STATES" WI="$wi_body" PAGES="$pages" python3 -I - <<'PY' || exit 3
 import json, os
 done = set(os.environ["DONE"].split())
 try:
@@ -359,7 +364,7 @@ for c in raw:
     if c.get("createdDate"):
         out["createdAt"] = c["createdDate"]   # the resume check dates a note by it (#735)
     comments.append(out)
-result = {
+print(json.dumps({
     "number": it.get("id"),
     "title": f.get("System.Title") or "",
     "body": f.get("System.Description") or "",
@@ -367,10 +372,7 @@ result = {
     "state": "CLOSED" if (f.get("System.State") in done) else "OPEN",
     "comments": comments,
     "blockedBy": blocked_by(it),
-}
-if os.environ["INCOMPLETE"]:
-    result["commentsIncomplete"] = True
-print(json.dumps(result))
+}))
 PY
 }
 
@@ -571,9 +573,9 @@ cmd_link() {
   case "$n$blocker" in *[!0-9]*) echo "issues-ado.sh: link takes issue numbers, got '$n' and '$blocker'" >&2; exit 2 ;; esac
   [ "$n" != "$blocker" ] || { echo "issues-ado.sh: an issue cannot be blocked by itself" >&2; exit 2; }
   local current
-  current=$(cmd_get "$n") || exit $?
+  current=$(cmd_get "$n" --no-comments) || exit $?
   printf '%s' "$current" | jq -e --argjson b "$blocker" '(.blockedBy // []) | index($b)' >/dev/null 2>&1 && return 0
-  ( cmd_get "$blocker" >/dev/null ) || exit $?
+  ( cmd_get "$blocker" --no-comments >/dev/null ) || exit $?
   local patch
   patch=$(URL="${ADO_ORG_URL%/}/_apis/wit/workItems/${blocker}" python3 -I -c '
 import json, os

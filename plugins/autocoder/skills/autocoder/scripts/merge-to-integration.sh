@@ -493,10 +493,10 @@ _gate_named_failures() {  # <offset>: the run's failure names, one per line, sor
 _join_lines() { awk '{ a = a (NR > 1 ? "`, `" : "") $0 } END { printf "%s", a }'; }  # x`, `y for a `...` list in a message
 
 _issue_is_closed() {
-  issue_get "$ISSUE_NUM" 2>/dev/null | grep -Eq '"state": *"CLOSED"'
+  issue_get_state "$ISSUE_NUM" 2>/dev/null | grep -Eq '"state": *"CLOSED"'
 }
 _issue_has_label() {
-  issue_get "$ISSUE_NUM" 2>/dev/null | grep -Eq "\"name\": *\"$1\""
+  issue_get_state "$ISSUE_NUM" 2>/dev/null | grep -Eq "\"name\": *\"$1\""
 }
 
 # Set once a push to <integration> has succeeded. From then on a failure is bookkeeping,
@@ -824,7 +824,7 @@ _park() {
 _park_unowned_landing() {
   [ -n "${ISSUE_NUM:-}" ] && [ "$PUSHED" -eq 1 ] && [ -z "${AUTOCODER_LANDING_BATCH:-}" ] || return 0
   local state cfg main ready l
-  state="$(issue_get "$ISSUE_NUM" 2>/dev/null | jq -r '(.state // "") | ascii_upcase' 2>/dev/null)"
+  state="$(issue_get_state "$ISSUE_NUM" 2>/dev/null | jq -r '(.state // "") | ascii_upcase' 2>/dev/null)"
   [ "$state" = OPEN ] || return 0
   main="$(git -C "${CALLER_DIR:-.}" worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
   cfg="${main:-${CALLER_DIR:-.}}/.autocoder.json"

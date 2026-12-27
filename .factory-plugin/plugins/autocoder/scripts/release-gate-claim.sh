@@ -96,7 +96,7 @@ fi
 
 # An issue that cannot be read back is left alone, as the gate's own #204
 # release does: removing the label blind could strip a lock that is not ours.
-if ! JSON="$(issue_get_thread "$N" 2>/dev/null)" || ! printf '%s' "$JSON" | jq -e 'type == "object"' >/dev/null 2>&1; then
+if ! JSON="$(issue_get "$N" 2>/dev/null)" || ! printf '%s' "$JSON" | jq -e 'type == "object"' >/dev/null 2>&1; then
   echo "release-gate-claim: cannot read #${N} back; leaving its claim and the record alone" >&2
   exit 1
 fi
