@@ -116,7 +116,7 @@ class H(BaseHTTPRequestHandler):
         if m:
             n = int(m.group(1))
             if n in ITEMS:
-                return self._send(200, {"comments": [{"text": t} for t in ITEMS[n]["comments"]]})
+                return self._send(200, {"comments": [{"text": t, "createdDate": "2026-01-01T00:00:00.12Z"} for t in ITEMS[n]["comments"]]})
             return self._send(200, {"comments": []})
         m = re.search(r"/_apis/wit/workitems/(\d+)$", path)
         if m:

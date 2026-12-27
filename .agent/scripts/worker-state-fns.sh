@@ -108,8 +108,8 @@ _WORKER_CLAIM_JQ='
     env.OWN != ""
     and (([.at | epoch_ms?] | first) as $at | $at != null and $at <= $t + 3600000)
     and (.body
-         | (test("\\A\\W*(claim|releasing)|\\A\\s*(🔓|🚫|🎨)|\\A[^\\n]*\\b(tak(e|es|en|ing) over|takeover)\\b|(?:\\A|\\n)[^\\w\\n]*who[^\\w\\n]*:"; "i") | not)
-           and ([match("(?:\\A|\\n)[^\\w\\n]*branch[^\\w\\n]*:[\\s*_]*`?([^\\s`,;]*)"; "gi") | .captures[0].string]
+         | (test("\\A[\\W_]*(claim|claiming|re-?claim(ing)?|releasing)(?![a-z])|\\A\\s*(🔓|🚫|🎨)|\\A[^\\n]*\\b(tak(e|en|ing) over|took over|takeover)\\b|(?:\\A|\\n)(?:[^\\w\\n]|_)*who(?:[^\\w\\n]|_)*:"; "i") | not)
+           and ([match("(?:\\A|\\n)(?:[^\\w\\n]|_)*branch(?:[^\\w\\n]|_)*:[\\s*_]*`?([^\\s`,;]*)"; "gi") | .captures[0].string]
                 | length > 0 and all(. == env.OWN)));
   def comments: [.comments[]? | {body: (.body // ""), who: ((.author | objects | .login) // (.user | objects | .login) // ""), at: (.createdAt // .created_at // "")}];
   def free_text_after_ours($t; $p):

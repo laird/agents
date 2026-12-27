@@ -309,7 +309,12 @@ def blocked_by(it):
     return out
 f = it.get("fields", {}) or {}
 tags = [t.strip() for t in (f.get("System.Tags") or "").split(";") if t.strip()]
-comments = [{"body": c.get("text") or ""} for c in (cm.get("comments") or [])]
+comments = []
+for c in (cm.get("comments") or []):
+    out = {"body": c.get("text") or ""}
+    if c.get("createdDate"):
+        out["createdAt"] = c["createdDate"]   # the resume check dates a note by it (#735)
+    comments.append(out)
 print(json.dumps({
     "number": it.get("id"),
     "title": f.get("System.Title") or "",

@@ -188,6 +188,13 @@ theirs "a second branch: line naming another branch" $'Branch: feature/issue-90\
 theirs "a bold Claim" $'**Claim**: worker-7\nBranch: feature/issue-90'
 theirs "a Claim heading" $'## Claiming this\nBranch: feature/issue-90'
 theirs "a who: list item" $'- **Who**: worker-7\n**Branch**: feature/issue-90'
+theirs "an underscored Claim" $'__Claim__: worker-7\nBranch: feature/issue-90'
+theirs "an underscored who: field" $'__Who__: worker-7\nBranch: feature/issue-90'
+theirs "an underscored branch: field naming another branch" $'Branch: feature/issue-90\n__Branch__: feature/issue-91'
+theirs "a reclaim" $'Reclaiming a stale issue\nBranch: feature/issue-90'
+theirs "a past-tense takeover" $'Took over from worker-2\nBranch: feature/issue-90'
+_worker_still_ours "$(note_json $'Claimed and started\nBranch: feature/issue-90')" 1000 \
+  && ok "'Claimed and started' is a work-started note" || bad "'Claimed and started' disowned us"
 theirs "a takeover" $'Taking over.\nBranch: `feature/issue-90`'
 theirs "our own release (fix.md's text), which ends our claim," $'🔓 **Releasing claim**\n\n**Reason**: x\n**Branch**: `feature/issue-90` (pushed)'
 # Another clone can be on the same branch name. Once our claim is old enough to be called
