@@ -623,7 +623,7 @@ if [ "$MUX" = "tmux" ]; then
     send_tmux_command "$MANAGER_TARGET" "$(printf 'cd %q' "$PROJECT_ROOT")"
     send_issue_env_tmux "$MANAGER_TARGET"
     send_tmux_command "$MANAGER_TARGET" "$(pane_export AUTOCODER_ROUTE "$ROUTE")"
-    send_tmux_command "$MANAGER_TARGET" "export $MANAGER_MARKER"
+    send_tmux_command "$MANAGER_TARGET" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")"
     if [ "$AGENT" = "claude" ]; then
       send_tmux_command "$MANAGER_TARGET" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
     fi
@@ -759,7 +759,7 @@ if [ "$MUX" = "tmux" ]; then
   send_tmux_command "$MANAGER_TARGET" "$(pane_export AUTOCODER_ROUTE "$ROUTE")"
   # Identity marker: exported before the REPL launches so the manager process
   # carries it in /proc/<pid>/environ (see MANAGER_MARKER above).
-  send_tmux_command "$MANAGER_TARGET" "export $MANAGER_MARKER"
+  send_tmux_command "$MANAGER_TARGET" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")"
 
   if [ "$AGENT" = "claude" ]; then
     send_tmux_command "$MANAGER_TARGET" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
@@ -791,7 +791,7 @@ if [ "$MUX" = "tmux" ]; then
     write_launch_manifest running "$MANAGER_LAUNCH_MODE" true "$MANAGER_TARGET" "" ""
   else
     write_ready_file
-    send_tmux_command "$MANAGER_TARGET" "cat '$READY_FILE'"
+    send_tmux_command "$MANAGER_TARGET" "cat $(pane_single_quote "$READY_FILE")"
     write_launch_manifest paused shell false "$MANAGER_TARGET" "" ""
   fi
 
@@ -950,7 +950,7 @@ elif [ "$MUX" = "cmux" ]; then
     send_cmux_command "$MANAGER_WS_REF" "$(pane_export AUTOCODER_ROUTE "$ROUTE")"
     # Identity marker: exported before the REPL launches so the manager
     # process carries it in its environment (see MANAGER_MARKER above).
-    send_cmux_command "$MANAGER_WS_REF" "export $MANAGER_MARKER"
+    send_cmux_command "$MANAGER_WS_REF" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")"
 
     if [ "$MANAGER_ONLY" = true ]; then
       # CDR #4: nothing is dispatched to the manager pane — the caller
@@ -977,7 +977,7 @@ elif [ "$MUX" = "cmux" ]; then
       write_launch_manifest running "$MANAGER_LAUNCH_MODE" true "" "$MANAGER_WS_REF" ""
     else
       write_ready_file
-      send_cmux_command "$MANAGER_WS_REF" "cat '$READY_FILE'"
+      send_cmux_command "$MANAGER_WS_REF" "cat $(pane_single_quote "$READY_FILE")"
       write_launch_manifest paused shell false "" "$MANAGER_WS_REF" ""
     fi
   else
@@ -1136,7 +1136,7 @@ elif [ "$MUX" = "herdr" ]; then
     send_herdr_command "$MANAGER_PANE_ID" "$(pane_export AUTOCODER_ROUTE "$ROUTE")"
     # Identity marker: exported before the REPL launches so the manager
     # process carries it in its environment (see MANAGER_MARKER above).
-    send_herdr_command "$MANAGER_PANE_ID" "export $MANAGER_MARKER"
+    send_herdr_command "$MANAGER_PANE_ID" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")"
 
     if [ "$MANAGER_ONLY" = true ]; then
       # CDR #4: nothing is dispatched to the manager pane — the caller
@@ -1165,7 +1165,7 @@ elif [ "$MUX" = "herdr" ]; then
       write_launch_manifest running "$MANAGER_LAUNCH_MODE" true "" "" "$MANAGER_PANE_ID"
     else
       write_ready_file
-      send_herdr_command "$MANAGER_PANE_ID" "cat '$READY_FILE'"
+      send_herdr_command "$MANAGER_PANE_ID" "cat $(pane_single_quote "$READY_FILE")"
       write_launch_manifest paused shell false "" "" "$MANAGER_PANE_ID"
     fi
   else

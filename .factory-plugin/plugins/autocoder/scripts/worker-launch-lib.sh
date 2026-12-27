@@ -42,6 +42,11 @@
 # layout — killing the worker but never relaunching it (issue #94).
 WORKER_LAUNCH_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# pane_single_quote (#738): WORKER_CMD/MANAGER_CMD below are sent verbatim to a
+# pane's shell, and a checkout path may hold quotes or spaces.
+# shellcheck source=mux-send-lib.sh
+source "$WORKER_LAUNCH_LIB_DIR/mux-send-lib.sh"
+
 # Resolve a packaged script, preferring the directory this lib ships in.
 #
 # The per-runtime loop drivers (codex-fix-loop.sh, droid-fix-loop.sh, ...) used
@@ -294,7 +299,7 @@ resolve_worker_launch() {
         echo "❌ claude-worker-loop.sh not found next to worker-launch-lib.sh ($worker_loop)" >&2
         return 1
       fi
-      WORKER_CMD="bash '$worker_loop'"
+      WORKER_CMD="bash $(pane_single_quote "$worker_loop")"
       WORKER_LAUNCH_MODE="shell"
       WORKER_COMMAND_MODE="shell"
       MANAGER_LAUNCH_CMD="claude${manager_args:+ $manager_args}"
@@ -357,10 +362,10 @@ resolve_worker_launch() {
         MANAGER_LAUNCH_MODE="interactive"
         MANAGER_COMMAND_MODE="agent-input"
       else
-        WORKER_CMD="bash '$(_wll_script codex-fix-loop.sh "$repo_root")'"
+        WORKER_CMD="bash $(pane_single_quote "$(_wll_script codex-fix-loop.sh "$repo_root")")"
         WORKER_LAUNCH_MODE="shell"
         WORKER_COMMAND_MODE="shell"
-        MANAGER_CMD="bash '$(_wll_script codex-manage-workers-loop.sh "$repo_root")'"
+        MANAGER_CMD="bash $(pane_single_quote "$(_wll_script codex-manage-workers-loop.sh "$repo_root")")"
         MANAGER_LAUNCH_MODE="shell"
       fi
       ;;
@@ -368,20 +373,20 @@ resolve_worker_launch() {
       # Pi has no permission prompts and a first-class non-interactive mode, so
       # both roles run as shell loops: nothing is typed into a TUI, so there is
       # no readiness race and no consent dialog for a stray Enter to answer.
-      WORKER_CMD="bash '$(_wll_script pi-fix-loop.sh "$repo_root")'"
+      WORKER_CMD="bash $(pane_single_quote "$(_wll_script pi-fix-loop.sh "$repo_root")")"
       WORKER_LAUNCH_MODE="shell"
       WORKER_COMMAND_MODE="shell"
-      MANAGER_CMD="bash '$(_wll_script pi-manage-workers-loop.sh "$repo_root")'"
+      MANAGER_CMD="bash $(pane_single_quote "$(_wll_script pi-manage-workers-loop.sh "$repo_root")")"
       MANAGER_LAUNCH_MODE="shell"
       MANAGER_COMMAND_MODE="shell"
       ;;
     droid)
       AGENT_LAUNCH_CMD=""
-      WORKER_CMD="bash '$(_wll_script droid-fix-loop.sh "$repo_root")'"
+      WORKER_CMD="bash $(pane_single_quote "$(_wll_script droid-fix-loop.sh "$repo_root")")"
       WORKER_LAUNCH_MODE="shell"
       WORKER_COMMAND_MODE="shell"
       MANAGER_LAUNCH_CMD=""
-      MANAGER_CMD="bash '$(_wll_script droid-manage-workers-loop.sh "$repo_root")'"
+      MANAGER_CMD="bash $(pane_single_quote "$(_wll_script droid-manage-workers-loop.sh "$repo_root")")"
       MANAGER_LAUNCH_MODE="shell"
       ;;
     grok)

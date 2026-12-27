@@ -520,6 +520,7 @@ if [ "$MUX" = "tmux" ]; then
 
     if [ "$AGENT" = "claude" ]; then
       tmux send-keys -t "$PANE_ID" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")" C-m
+      tmux send-keys -t "$PANE_ID" "$(pane_export ANTIGRAVITY_INTEGRATION_BRANCH "$CURRENT_BRANCH")" C-m
     fi
     if [ "$USE_WORKTREES" = true ]; then WORKER_DIR="${WORKTREE_PATHS[$((i-1))]}"; else WORKER_DIR="$PROJECT_ROOT"; fi
     WORKER_JSONS+=("$(manifest_worker_json "$i" "$WORKER_DIR" "$LAUNCH_MODE" "$LAUNCH_MODE" false "$PANE_ID" "" started)")

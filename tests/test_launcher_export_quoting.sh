@@ -67,36 +67,40 @@ launch() {
     AUTOCODER_AGENT_READY_TIMEOUT=1 AUTOCODER_STRICT_AGENT=1 AUTOCODER_MANAGER_PID_WAIT=0 \
     timeout 60 bash "$script" "$@" 2>&1 </dev/null)
 }
-# delivered <label> <variable>: every export of it that was sent sets the branch and nothing more.
+# delivered <label> <variable> <expected count>: exactly that many exports of it were sent
+# (#738: a loop that exports to worker 1 but not workers 2..N must fail this, not pass on "at
+# least one"), and each one sets the branch and nothing more.
 delivered() {
-  local n=0 line got run="$LOG.run"
+  local n=0 line got run="$LOG.run" expect="$3"
   rm -rf "$run"; mkdir "$run"
   while IFS= read -r line; do
     n=$((n + 1))
     got=$(cd "$run" && env -u "$2" bash -c 'eval "$1"; printf %s "${!2-}"' _ "$line" "$2" 2>&1)
     [ "$got" = "$BRANCH" ] || { bad "$1: '$line' set '$got'"; return; }
   done < <(grep "^export $2=" "$LOG")
-  [ "$n" -gt 0 ] || { bad "$1: no export was sent: $(tail -4 <<< "$OUT")"; return; }
+  [ "$n" -eq "$expect" ] || { bad "$1: expected $expect export(s), got $n: $(tail -4 <<< "$OUT")"; return; }
   [ -z "$(ls -A "$run")" ] || { bad "$1: the branch name ran as shell: $(ls "$run" | tr '\n' ' ')"; return; }
   ok "$1: the branch name arrives intact ($n sent)"
 }
 
-# case_ <name> <label> <variable> <mux> <script> [args...]: one launch and its check.
+# case_ <name> <label> <variable> <expected count> <mux> <script> [args...]: one launch and its check.
 case_() {
-  local name="$1" label="$2" var="$3"; shift 3
+  local name="$1" label="$2" var="$3" expect="$4"; shift 4
   launch "$name" "$@"
-  delivered "$label, $1" "$var"
+  delivered "$label, $1" "$var" "$expect"
 }
 # Each launch has its own repo, log and scratch dir and mostly waits, so all run at once.
+# start-parallel-agents.sh/agy launch 2 workers each, so each export must be sent twice (#738);
+# add-worker/restart-worker each add exactly 1.
 for mux in tmux cmux herdr; do
   pane=(); [ "$mux" != tmux ] || pane=(--pane %7)
-  case_ "start-$mux" start-parallel-agents CLAUDE_CODE_INTEGRATION_BRANCH "$mux" \
+  case_ "start-$mux" start-parallel-agents CLAUDE_CODE_INTEGRATION_BRANCH 2 "$mux" \
     "$SCRIPTS/start-parallel-agents.sh" 2 --mux "$mux" --agent claude --no-worktrees > "$T/out.1-$mux" &
-  case_ "agy-$mux" "Antigravity start-parallel-agents" ANTIGRAVITY_INTEGRATION_BRANCH "$mux" \
+  case_ "agy-$mux" "Antigravity start-parallel-agents" ANTIGRAVITY_INTEGRATION_BRANCH 2 "$mux" \
     "$ROOT/.agent/scripts/start-parallel-agents.sh" 2 --mux "$mux" --no-worktrees > "$T/out.2-$mux" &
-  FAKE_SESSION=1 case_ "add-$mux" add-worker CLAUDE_CODE_INTEGRATION_BRANCH "$mux" \
+  FAKE_SESSION=1 case_ "add-$mux" add-worker CLAUDE_CODE_INTEGRATION_BRANCH 1 "$mux" \
     "$SCRIPTS/add-worker.sh" --mux "$mux" --agent claude --no-worktrees > "$T/out.3-$mux" &
-  FAKE_SESSION=1 case_ "restart-$mux" restart-worker CLAUDE_CODE_INTEGRATION_BRANCH "$mux" \
+  FAKE_SESSION=1 case_ "restart-$mux" restart-worker CLAUDE_CODE_INTEGRATION_BRANCH 1 "$mux" \
     "$SCRIPTS/restart-worker.sh" --worktree "$T/restart-$mux/proj-wt-1" --mux "$mux" --agent claude "${pane[@]}" > "$T/out.4-$mux" &
 done
 wait
@@ -109,6 +113,17 @@ source "$SCRIPTS/mux-send-lib.sh"
 LINE=$(pane_export V "x;" 2>/dev/null)
 [ "$LINE" = "export V='x;'" ] && ok "a trailing ; stays inside the quotes" || bad "pane_export gave: $LINE"
 [ "$(pane_export V "" 2>/dev/null)" = "export V=''" ] && ok "an empty value is exported as empty" || bad "empty value"
+
+# #738: READY_FILE (start-parallel-agents.sh's `cat '$READY_FILE'`) and WORKER_CMD/MANAGER_CMD
+# (worker-launch-lib.sh's `bash '$script'`) single-quote a checkout path the same way; a quote
+# in the path must not end that quoting early, and a space must not split it into two arguments.
+PATH_WITH_QUOTE_SPACE="$T/a dir's name/file.txt"
+mkdir -p "$(dirname "$PATH_WITH_QUOTE_SPACE")"
+printf 'contents' > "$PATH_WITH_QUOTE_SPACE"
+CAT_LINE="cat $(pane_single_quote "$PATH_WITH_QUOTE_SPACE")"
+[ "$(bash -c "$CAT_LINE" 2>/dev/null)" = "contents" ] \
+  && ok "pane_single_quote: a path with a quote and a space survives as one cat argument" \
+  || bad "pane_single_quote gave: $CAT_LINE"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
