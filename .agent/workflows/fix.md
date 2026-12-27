@@ -792,22 +792,44 @@ pass re-syncing (a five-branch train once took 65 minutes in three re-sync passe
    right after the hotfix landings, never before them**: every landing under a running gate is
    a re-sync pass over the whole train, so padding the priority item with more branches, or
    launching while a hotfix is about to land, buys only churn.
-4. **Never `pgrep -f` a pattern your own command line contains when killing a stale run.**
-   `pkill -f merge-to-integration` from a shell whose own command mentions that name kills
-   the shell; name the pid from the pidfile (`/tmp/autocoder-merge-<issue>.pid`) or bracket
-   the pattern (`merge-to-integratio[n]`).
+4. **Stop a run only by a pid you started, with its children (#739).** Never `pkill -f` or
+   `pgrep -f | kill` a script name that other workers or the merge gate also run
+   (`run-shell-suite.sh`, `merge-to-integration.sh`, `test_*.sh`): the match is host-wide, and
+   one worker restarting its suite that way killed the gate landing another worker's issue.
+   Such a pattern can also match your own shell. Stop a run your tool started in the
+   background with that tool's own stop; stop one you started from the shell with the
+   recorded pid (rule 5). A merge job's pid is in the `.pid` file beside the log
+   `merge-launch.sh` prints. **If the pid is lost**, list candidates with a bracketed pattern
+   (`pgrep -f 'run-shell-suit[e]'`), and kill only those whose working directory
+   (`readlink /proc/<pid>/cwd`; `lsof -a -p <pid> -d cwd` on macOS) is your own worktree.
 5. **Never wait on a background-job notification for a verdict you need (#7134).** A
    pre-check (the project's prebank, a scratch typecheck) launched in a background shell
    finishes without you when the shell's completion notification is lost, and four such
    losses in one day cost a fleet about four worker-hours of idle time. Run it in the
    FOREGROUND within your tool's time ceiling (the project may offer a one-command bank step
    that does so, e.g. the plugin's `enqueue.sh`); when the run is longer than the ceiling,
-   background it and then POLL ITS VERDICT LINE on a timer from the foreground, in chunks
-   under the ceiling, until it appears:
+   background it, recording its pid, and then POLL ITS VERDICT LINE on a timer from the
+   foreground, in chunks under the ceiling, until it appears:
+
+   ```bash
+   # start-run (#739): `set -m` gives the run its own process group, so its children can be stopped with it
+   RUN="$(git rev-parse --absolute-git-dir)/autocoder-test-run"; LOG="$RUN.log"   # private to this worktree
+   set -m; nohup bash -c "${TEST_COMMAND:?}" > "$LOG" 2>&1 < /dev/null & PID=$!; set +m
+   echo "$PID" > "$RUN.pid"
+   ```
 
    ```bash
    until grep -qE '^=== (prebank|pre-check)[^:]*: (PASS|FAIL)' "$LOG" || ! kill -0 "$PID" 2>/dev/null; do sleep 30; done
    tail -40 "$LOG"   # the block: act on PASS or FAIL now, never on "it will notify me"
+   ```
+
+   To stop that run, from this shell or a later one (rule 4):
+
+   ```bash
+   # stop-run (#739): only the recorded pid, and only while it still belongs to this worktree (pids are reused)
+   PID=$(cat "$(git rev-parse --absolute-git-dir)/autocoder-test-run.pid")
+   RUN_CWD=$(readlink "/proc/$PID/cwd" 2>/dev/null || lsof -a -p "$PID" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
+   if [ "$RUN_CWD" = "$(git rev-parse --show-toplevel)" ]; then kill -- "-$PID"; else echo "pid $PID is not a run of this worktree; nothing stopped"; fi
    ```
 
    A run with no verdict and no live process is dead: re-run it, do not wait. The manager's

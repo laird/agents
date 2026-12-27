@@ -87,10 +87,13 @@ worker's side is in `fix.md` Step 3):
    **right after the hotfix landings, never before**: each landing under a running gate costs
    the whole train a re-sync pass, so padding a priority train, or racing a hotfix, only adds
    passes. Watch Step 2b's `re-gate churn` warning for the sign it happened anyway.
-4. **Stop-your-own-shell trap:** when killing a stale run, never `pgrep -f`/`pkill -f` a pattern
-   your own command line contains (the shell running `pkill -f merge-to-integration` matches
-   itself). Take the pid from `/tmp/autocoder-merge-<issue>.pid`, or bracket the pattern
-   (`merge-to-integratio[n]`).
+4. **Stop a run only by its own pid (#739).** Never `pkill -f` or `pgrep -f | kill` a script
+   name that workers or the merge gate share (`run-shell-suite.sh`, `merge-to-integration.sh`,
+   `test_*.sh`): it matches every run on the host, live gates included, and can match your own
+   shell. A merge job's pid is in the `.pid` file beside the log `merge-launch.sh` prints; stop it
+   with its children. If the pid is lost, list candidates with a bracketed pattern
+   (`pgrep -f 'merge-to-integratio[n]'`), and kill only those whose working directory
+   (`readlink /proc/<pid>/cwd`; `lsof -a -p <pid> -d cwd` on macOS) is the worktree you mean.
 
 ## Unattended Mode (`AUTOCODER_UNATTENDED=1`)
 

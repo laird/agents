@@ -67,6 +67,14 @@ failure names (else the newest), tells its owner, and re-trains the rest. The ho
 alone. Stacks are gated at their tip. The README's "Landing" section has the full model and the
 evidence behind it.
 
+**Stop a run only by its own pid (#739).** Never `pkill -f` or `pgrep -f | kill` a script
+name that workers or the merge gate share (`run-shell-suite.sh`, `merge-to-integration.sh`,
+`test_*.sh`): it matches every run on the host, live gates included, and can match your own
+shell. A merge job's pid is in the `.pid` file beside the log `merge-launch.sh` prints; stop it
+with its children. If the pid is lost, list candidates with a bracketed pattern
+(`pgrep -f 'merge-to-integratio[n]'`), and kill only those whose working directory
+(`readlink /proc/<pid>/cwd`; `lsof -a -p <pid> -d cwd` on macOS) is the worktree you mean.
+
 ## Unattended Mode (`AUTOCODER_UNATTENDED=1`)
 
 A sentinel-woken manager has no human present: the idle sentinel exports
