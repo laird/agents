@@ -362,28 +362,15 @@ resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$(resolve_main_worktree)" ||
 # launch (#717): issueDir in .autocoder.json and the default .issues. A link planted in a
 # checkout, or a path that cannot be resolved, stops the launch (#716), since every agent,
 # and issues-file.py on its first write, would go through it.
-# A configured (non-default) issueDir is the operator naming the directory, so a sandboxed
-# Codex may write it, in this swarm and in workers restarted later (#652): recorded whatever
-# the agent, because quota failover can move the swarm to Codex. Checked before it is
-# created (#715). (#718: issueDir in .autocoder.json is the only route to a custom
-# directory now, so this is the only case that reaches the allow-list.)
+# .autocoder.json can come from the repository, or be edited by an agent working in the main
+# checkout (#718, #727), so naming a directory there is not the operator's own action the way
+# typing a CLI flag used to be: it only clears this safety check, never the Codex sandbox grant
+# (agent_issue_dir_allow), which still needs AUTOCODER_CODEX_ISSUE_DIR.
 if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  if [ "$ISSUE_DIR_ORIGIN" = "configured" ]; then
-    _issue_dir_rc=0
-    agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" || _issue_dir_rc=$?
-    case $_issue_dir_rc in
-      0) mkdir -p "$ISSUE_DIR_PATH" ;;
-      3) echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2
-         mkdir -p "$ISSUE_DIR_PATH" ;;
-      *) agent_issue_dir_refusal "$_issue_dir_rc" "$ISSUE_DIR_PATH" "issueDir in .autocoder.json"
-         exit 1 ;;
-    esac
-  else
-    agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source" \
-      || exit 1
-  fi
+  agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source" \
+    || exit 1
 fi
 
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PWD" || exit 1

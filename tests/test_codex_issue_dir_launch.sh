@@ -33,6 +33,10 @@ f=\$(mktemp "$T/calls/tmp.XXXXXX"); { pwd; printf '[%s]' "\$@"; } > "\$f"; mv "\
 exec sleep 600
 STUB
 chmod +x "$T/bin/codex"
+# The operator's own consent (#727): naming a directory in .autocoder.json only clears the
+# launch's planted-link safety check now, never the Codex sandbox grant by itself — that
+# still needs AUTOCODER_CODEX_ISSUE_DIR, exactly as it did before --issue-dir existed.
+export AUTOCODER_CODEX_ISSUE_DIR="$T/shared issues"
 export AUTOCODER_QUOTA_AUTH_CODEX='exit 0' XDG_CACHE_HOME="$T/cache"
 # The panes must find the stub, never an installed codex: PATH is set before the server
 # starts, and the pane shell reads no startup file that could change it.
@@ -133,7 +137,7 @@ repo() {  # repo <name>: a checkout in $T/<name> with a planted link, $T/<name>/
   ln -s "$p-elsewhere" "$p/link"
 }
 repo cfg; printf '{"issueSource":"file","issueDir":"link/issues"}' > "$T/cfg/.autocoder.json"
-launch cfg; refused "issueDir in .autocoder.json" cfg
+launch cfg; refused "configured issue source" cfg
 OUT=$(cd "$T/cfg" && bash "$SCRIPTS/add-worker.sh" 1 --mux tmux --agent gemini --no-attach 2>&1 </dev/null) && RC=0 || RC=$?
 [ "$RC" -ne 0 ] && ok "add-worker with no manifest refuses the configured link" || bad "add-worker launched through it: $(tail -5 <<< "$OUT")"
 case "$OUT" in *"Not launching"*"configured issue source"*) ok "and names the route" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac

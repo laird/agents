@@ -57,10 +57,10 @@ agent_git_dir() {
 #
 # Only <main checkout>/.issues itself is granted without asking. .autocoder.json can
 # come from the repository, or be edited by an agent working in the main checkout, so
-# an issueDir of / or $HOME (or a symlinked .issues) must not widen the sandbox. Any
-# other directory needs the operator: AUTOCODER_CODEX_ISSUE_DIR=<that directory>, or
-# an issueDir configured in .autocoder.json, which the launch itself records
-# (agent_issue_dir_allow, #727).
+# an issueDir of / or $HOME (or a symlinked .issues), and a plain issueDir there with no
+# further operator action, must not widen the sandbox. Any other directory needs the
+# operator: AUTOCODER_CODEX_ISSUE_DIR=<that directory>, which records it
+# (agent_issue_dir_allow).
 # python3 -I: this runs outside the sandbox, usually inside the repository, and a
 # json.py there must not be imported.
 agent_issue_dir() {
@@ -91,7 +91,7 @@ elif not source and os.environ.get("ISSUE_SOURCE") == "file":
     [ -z "${AUTOCODER_CODEX_ISSUE_DIR:-}" ] || allowed=$(cd "$AUTOCODER_CODEX_ISSUE_DIR" 2>/dev/null && pwd -P) || allowed=""
     if [ "$dir" != "$allowed" ] \
        && ! grep -qxF -- "$main"$'\t'"$dir" "$(_agent_issue_dir_record)" 2>/dev/null; then
-      echo "⚠️  Not granting Codex the issue directory $dir: it is not $main/.issues. Codex cannot claim issues there unless you set AUTOCODER_CODEX_ISSUE_DIR to it, or configure it as issueDir in .autocoder.json." >&2
+      echo "⚠️  Not granting Codex the issue directory $dir: it is not $main/.issues. Codex cannot claim issues there unless you set AUTOCODER_CODEX_ISSUE_DIR to it." >&2
       return 0
     fi
   fi

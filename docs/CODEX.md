@@ -128,14 +128,14 @@ With the file issue backend, both launch paths add one more grant: the issue
 directory, when it lies outside the worktree. A linked worktree shares the main
 checkout's `.issues/`, and without the grant every claim fails with `could not be
 claimed; another worker may own it` (#652).
-Only the main checkout's own `.issues/` is granted automatically — unless
-`.autocoder.json` names another `issueDir` (the single source of truth for the
-file backend's directory, #718): launching the swarm then grants that
-directory itself, recording it in `~/.local/state/autocoder/codex-issue-dirs`
-so workers you restart or add later get it too; delete the line there to
-withdraw it. Set `AUTOCODER_CODEX_ISSUE_DIR` only to grant a directory other
-than the one `.autocoder.json` configures. The file can come from the
-repository, so it does not get to choose what the sandbox may write.
+Only the main checkout's own `.issues/` is granted automatically. `issueDir` in
+`.autocoder.json` is the single source of truth for the file backend's
+directory (#718), but naming one there does not by itself grant Codex access
+to it: the file can come from the repository, so it does not get to choose
+what the sandbox may write. To let Codex claim issues in a directory other
+than `.issues/`, set `AUTOCODER_CODEX_ISSUE_DIR` to that directory. That
+records it in `~/.local/state/autocoder/codex-issue-dirs`, so workers you
+restart or add later get it too; delete the line there to withdraw it.
 
 To choose your own flags, set `AUTOCODER_CODEX_FLAGS`. It replaces the default
 and is split on whitespace. An approval flag in it (`--ask-for-approval`, `-a`)

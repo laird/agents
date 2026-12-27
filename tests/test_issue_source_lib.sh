@@ -29,7 +29,6 @@ resolve_effective_issue_source "" "$MAIN"
 assert_eq "$ISSUE_SOURCE" "file" "configured issue source"
 assert_eq "$ISSUE_SOURCE_ORIGIN" "configured" "configured origin"
 assert_eq "$ISSUE_DIR_PATH" "$MAIN/configured-issues" "configured issue dir"
-assert_eq "$ISSUE_DIR_ORIGIN" "configured" "configured issue dir origin"
 
 resolve_effective_issue_source github "$MAIN"
 assert_eq "$ISSUE_SOURCE" "github" "CLI source overrides configured source"
@@ -48,7 +47,6 @@ resolve_effective_issue_source "" "$MAIN"
 assert_eq "$ISSUE_SOURCE" "file" "environment source fallback"
 assert_eq "$ISSUE_SOURCE_ORIGIN" "environment" "environment origin"
 assert_eq "$ISSUE_DIR_PATH" "$MAIN/.issues" "ISSUE_DIR_PATH in the environment is no longer read as an override"
-assert_eq "$ISSUE_DIR_ORIGIN" "default" "default issue dir origin"
 unset ISSUE_SOURCE ISSUE_DIR_PATH
 
 # A genuinely custom (non-built-in) configured source still routes through the

@@ -71,7 +71,6 @@ resolve_effective_issue_source() {
 
   ISSUE_SOURCE=""
   ISSUE_DIR_PATH=""
-  ISSUE_DIR_ORIGIN=""
   ISSUE_BACKEND=""
   ISSUE_SOURCE_ORIGIN=""
 
@@ -102,17 +101,12 @@ resolve_effective_issue_source() {
   fi
 
   # issueDir in .autocoder.json is the single source of truth for the file backend's
-  # directory (#718): no --issue-dir CLI flag and no ISSUE_DIR_PATH environment
-  # override. ISSUE_DIR_ORIGIN tells a caller whether the operator named a custom
-  # directory ("configured") or got the default, so it can decide whether to run the
-  # Codex allow-list step (agent_issue_dir_allow) that a non-default directory needs.
+  # directory (#718): no --issue-dir CLI flag and no ISSUE_DIR_PATH environment override.
   if [ "$ISSUE_SOURCE" = "file" ]; then
     if [ -n "$configured_dir" ]; then
       ISSUE_DIR_PATH=$(_issue_source_abs_path "$configured_dir" "$main_worktree")
-      ISSUE_DIR_ORIGIN="configured"
     else
       ISSUE_DIR_PATH="$main_worktree/.issues"
-      ISSUE_DIR_ORIGIN="default"
     fi
   fi
 
@@ -126,7 +120,6 @@ resolve_effective_issue_source() {
 
   export ISSUE_SOURCE ISSUE_SOURCE_ORIGIN
   [ -n "$ISSUE_DIR_PATH" ] && export ISSUE_DIR_PATH
-  [ -n "$ISSUE_DIR_ORIGIN" ] && export ISSUE_DIR_ORIGIN
   [ -n "$ISSUE_BACKEND" ] && export ISSUE_BACKEND
   return 0
 }
