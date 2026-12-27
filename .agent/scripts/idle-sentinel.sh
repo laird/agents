@@ -291,14 +291,14 @@ AGENT_NAME="${AUTOCODER_AGENT:-claude}"
 
 # ── session / manifest resolution ───────────────────────────────────────────
 
-# Session default matches start-parallel-agents.sh (${AGENT}-${PROJECT_NAME}).
+# Session default matches start-parallel-agents.sh (swarm_session_name).
 # If that manifest does not exist but exactly ONE swarm manifest does, adopt
 # it (session name = file name, agent from its "agent" field) — an installed
 # sentinel must see a hand-launched swarm whatever the operator called it.
 resolve_session() {
   SESSION_NAME="${AUTOCODER_SESSION:-}"
   if [ -z "$SESSION_NAME" ]; then
-    SESSION_NAME="${AGENT_NAME}-${PROJECT_NAME}"
+    SESSION_NAME="$(swarm_session_name "$AGENT_NAME" "$PROJECT_NAME")"
     if [ ! -f "$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")" ]; then
       local candidates=()
       local f

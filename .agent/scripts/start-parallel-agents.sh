@@ -279,7 +279,7 @@ fi
 # Get project info
 PROJECT_ROOT=$(pwd)
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
-SESSION_NAME="${AGENT}-${PROJECT_NAME}"
+SESSION_NAME=$(swarm_session_name "$AGENT" "$PROJECT_NAME")
 # Worker identity marker (#216), mirrored by hand from worker-launch-lib.sh's
 # worker_marker_export: each worker pane exports AUTOCODER_WORKER=<session>:<N>
 # before its agent starts, as the manager pane exports AUTOCODER_MANAGER.

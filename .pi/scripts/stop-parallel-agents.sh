@@ -9,6 +9,16 @@
 
 set -e
 
+SOURCE_PATH="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE_PATH" ]; do
+  SOURCE_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
+  SOURCE_PATH="$(readlink "$SOURCE_PATH")"
+  [[ "$SOURCE_PATH" != /* ]] && SOURCE_PATH="$SOURCE_DIR/$SOURCE_PATH"
+done
+SCRIPT_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
+# shellcheck source=swarm-manifest-lib.sh
+source "$SCRIPT_DIR/swarm-manifest-lib.sh"
+
 MUX=""
 
 # Parse arguments
@@ -58,7 +68,7 @@ if [ "$MUX" = "tmux" ]; then
   # Session names are <agent>-<project>. Cover every agent the launchers accept.
   KILLED=false
   for PREFIX in claude gemini codex droid pi grok; do
-    SESSION_NAME="${PREFIX}-${PROJECT_NAME}"
+    SESSION_NAME=$(swarm_session_name "$PREFIX" "$PROJECT_NAME")
     if tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
       echo "🛑 Killing tmux session: $SESSION_NAME"
       tmux kill-session -t "$SESSION_NAME"

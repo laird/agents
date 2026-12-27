@@ -353,7 +353,7 @@ fi
 # Get project info
 PROJECT_ROOT=$(pwd)
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
-SESSION_NAME="${AGENT}-${PROJECT_NAME}"
+SESSION_NAME=$(swarm_session_name "$AGENT" "$PROJECT_NAME")
 # With no commits git prints HEAD and still fails: replace that output, don't add to it (#725).
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 

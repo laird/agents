@@ -3,6 +3,24 @@
 
 SWARM_STATE_DIR=".autocoder/swarm"
 
+# A swarm session name tmux accepts. tmux reads a ; at the end of an argument as
+# its own command separator, so `new-session -s 'claude-proj;'` fails (#750). Each
+# trailing ; becomes _; every other name is unchanged.
+swarm_session_safe() {
+  local name="$1" tail=""
+  while [ "${name%\;}" != "$name" ]; do
+    name="${name%\;}"
+    tail="${tail}_"
+  done
+  printf '%s%s\n' "$name" "$tail"
+}
+
+# The one place the default session name is built: <agent>-<project directory name>.
+# It names the tmux session and keys the swarm manifest, so every script must agree.
+swarm_session_name() {
+  swarm_session_safe "$1-$2"
+}
+
 manifest_path_for_session() {
   local project_root="$1"
   local session="$2"

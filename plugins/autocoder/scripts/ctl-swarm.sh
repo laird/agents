@@ -231,7 +231,7 @@ ctl_verb_start() {
   # writes a new taskListId. A manifest that is merely newer proves nothing: workers
   # and the sentinel rewrite manifests while a swarm runs.
   local swarm_dir="$repo/$SWARM_STATE_DIR" marker expect before_id=""
-  expect=$(manifest_path_for_session "$repo" "${agent}-$(basename "$repo")")
+  expect=$(manifest_path_for_session "$repo" "$(swarm_session_name "$agent" "$(basename "$repo")")")
   [ -f "$expect" ] && before_id=$(jq -r '.taskListId // ""' "$expect" 2>/dev/null)
   mkdir -p "$swarm_dir" 2>/dev/null
   marker=$(mktemp "${TMPDIR:-/tmp}/autocoder-ctl-start.XXXXXX") || { ctl_fail "$repo" "cannot create a temp file"; return; }

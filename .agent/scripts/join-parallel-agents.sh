@@ -20,6 +20,8 @@ SCRIPT_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
 
 # shellcheck source=mux-send-lib.sh
 source "$SCRIPT_DIR/mux-send-lib.sh"
+# shellcheck source=swarm-manifest-lib.sh
+source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 
 # Parse arguments
 MUX=""
@@ -149,22 +151,17 @@ if [ "$MUX" = "tmux" ]; then
     PROJECT_NAME=$(basename "$(pwd)")
 
     # Try known agent-prefixed sessions
-    if tmux has-session -t "claude-${PROJECT_NAME}" 2>/dev/null; then
-      SESSION_NAME="claude-${PROJECT_NAME}"
-    elif tmux has-session -t "gemini-${PROJECT_NAME}" 2>/dev/null; then
-      SESSION_NAME="gemini-${PROJECT_NAME}"
-    elif tmux has-session -t "codex-${PROJECT_NAME}" 2>/dev/null; then
-      SESSION_NAME="codex-${PROJECT_NAME}"
-    elif tmux has-session -t "droid-${PROJECT_NAME}" 2>/dev/null; then
-      SESSION_NAME="droid-${PROJECT_NAME}"
-    elif tmux has-session -t "pi-${PROJECT_NAME}" 2>/dev/null; then
-      SESSION_NAME="pi-${PROJECT_NAME}"
-    elif tmux has-session -t "grok-${PROJECT_NAME}" 2>/dev/null; then
-      SESSION_NAME="grok-${PROJECT_NAME}"
-    else
-      SESSION_NAME="claude-${PROJECT_NAME}"
-    fi
+    for PREFIX in claude gemini codex droid pi grok; do
+      CANDIDATE=$(swarm_session_name "$PREFIX" "$PROJECT_NAME")
+      if tmux has-session -t "$CANDIDATE" 2>/dev/null; then
+        SESSION_NAME="$CANDIDATE"
+        break
+      fi
+    done
+    SESSION_NAME="${SESSION_NAME:-$(swarm_session_name claude "$PROJECT_NAME")}"
   fi
+  # The join aliases pass <agent>-<directory name> as typed (#750).
+  SESSION_NAME=$(swarm_session_safe "$SESSION_NAME")
 
   # Check if the session exists
   if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then

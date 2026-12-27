@@ -4,6 +4,16 @@
 
 set -e
 
+SOURCE_PATH="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE_PATH" ]; do
+  SOURCE_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
+  SOURCE_PATH="$(readlink "$SOURCE_PATH")"
+  [[ "$SOURCE_PATH" != /* ]] && SOURCE_PATH="$SOURCE_DIR/$SOURCE_PATH"
+done
+SCRIPT_DIR="$(cd "$(dirname "$SOURCE_PATH")" && pwd)"
+# shellcheck source=swarm-manifest-lib.sh
+source "$SCRIPT_DIR/swarm-manifest-lib.sh"
+
 # Parse arguments
 SESSION_NAME=""
 KEEP_WORKTREES=false
@@ -32,8 +42,9 @@ fi
 # Get session name from argument or auto-detect from current directory
 if [ -z "$SESSION_NAME" ]; then
   PROJECT_NAME=$(basename "$(pwd)")
-  SESSION_NAME="claude-${PROJECT_NAME}"
+  SESSION_NAME=$(swarm_session_name claude "$PROJECT_NAME")
 fi
+SESSION_NAME=$(swarm_session_safe "$SESSION_NAME")
 
 # Check if the session exists
 if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
