@@ -78,9 +78,18 @@ start goal
 check "the manager" "$T/goal"
 check "the worker" "$T/goal-wt-1"
 case "$OUT" in *"Not granting"*) bad "the launch warned about a directory it then granted" ;; *) ok "no refusal warning at launch" ;; esac
+# AUTOCODER_CODEX_ISSUE_DIR naming the configured directory records it (#727 follow-up):
+# the launch itself, not just agent_issue_dir() at flag-build time, calls agent_issue_dir_allow.
+grep -qxF -- "$(cd "$T/goal" && pwd -P)"$'\t'"$T/shared issues" "$XDG_STATE_HOME/autocoder/codex-issue-dirs" \
+  && ok "the variable naming the configured directory records it" \
+  || bad "nothing recorded for $T/goal: $(cat "$XDG_STATE_HOME/autocoder/codex-issue-dirs" 2>/dev/null)"
 rm -f "$T"/calls/*
 OUT=$(cd "$T/goal" && bash "$SCRIPTS/restart-worker.sh" --worktree "$T/goal-wt-1" --mux tmux --agent codex 2>&1 </dev/null) || true
 check "a restarted worker" "$T/goal-wt-1"
+rm -f "$T"/calls/*
+# A later launch without the variable in its own environment still finds the record (#727 follow-up).
+OUT=$(cd "$T/goal" && env -u AUTOCODER_CODEX_ISSUE_DIR bash "$SCRIPTS/restart-worker.sh" --worktree "$T/goal-wt-1" --mux tmux --agent codex 2>&1 </dev/null) || true
+check "a restarted worker with no AUTOCODER_CODEX_ISSUE_DIR in its own environment" "$T/goal-wt-1"
 
 echo "a swarm that moves to Codex later, as quota failover does"
 printf '#!/bin/bash\nexec sleep 600\n' > "$T/bin/gemini"; chmod +x "$T/bin/gemini"
@@ -96,6 +105,25 @@ ISSUE_DIR_PATH="$T/shared issues" python3 -I "$SCRIPTS/issues-file.py" create --
   || bad "could not create the fixture issue"
 start loop
 check "the worker loop" "$T/loop-wt-1"
+
+echo "a configured issueDir without the variable records nothing (#727 follow-up)"
+mkdir -p "$T/noconsent"; git -C "$T/noconsent" init -q -b main . && git -C "$T/noconsent" commit -q --allow-empty -m init
+git init -q --bare "$T/noconsent.git" && git -C "$T/noconsent" remote add origin "$T/noconsent.git" && git -C "$T/noconsent" push -q origin main
+printf '{"issueSource":"file","issueDir":"%s"}' "$T/noconsent-issues" > "$T/noconsent/.autocoder.json"
+rm -f "$T"/calls/*
+OUT=$(cd "$T/noconsent" && env -u AUTOCODER_CODEX_ISSUE_DIR AUTOCODER_MANAGER_PID_WAIT=1 \
+  bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent codex 2>&1 </dev/null) || true
+got=$(argv_in "$T/noconsent")
+if [ -z "$got" ]; then
+  bad "the manager never started: $(tail -5 <<< "$OUT")"
+elif [[ "$got" == *"[--add-dir][$T/noconsent-issues]"* ]]; then
+  bad "the manager was granted the configured directory with no AUTOCODER_CODEX_ISSUE_DIR: $got"
+else
+  ok "a configured issueDir with no AUTOCODER_CODEX_ISSUE_DIR is not granted"
+fi
+grep -qxF -- "$(cd "$T/noconsent" && pwd -P)"$'\t'"$T/noconsent-issues" "$XDG_STATE_HOME/autocoder/codex-issue-dirs" 2>/dev/null \
+  && bad "the directory was recorded without the operator's consent" \
+  || ok "and nothing is recorded"
 
 echo "a configured issueDir through a link planted in the checkout (#715)"
 # The approval is refused, and it is checked before anything is created: the link's target
