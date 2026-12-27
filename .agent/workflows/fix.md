@@ -797,10 +797,10 @@ pass re-syncing (a five-branch train once took 65 minutes in three re-sync passe
    (`run-shell-suite.sh`, `merge-to-integration.sh`, `test_*.sh`): the match is host-wide, and
    one worker restarting its suite that way killed the gate landing another worker's issue.
    Such a pattern can also match your own shell. Stop a run your tool started in the
-   background with that tool's own stop; stop one you started from the shell with the
-   recorded pid (rule 5). A merge job's pid is in the `.pid` file beside the log
-   `merge-launch.sh` prints. **If the pid is lost**, list candidates with a bracketed pattern
-   (`pgrep -f 'run-shell-suit[e]'`), and kill only those whose working directory
+   background with that tool's own stop, and one started with `bg-run.sh` (rule 5) with
+   `bg-run.sh stop`. A merge job's pid is in the `.pid` file beside the log `merge-launch.sh`
+   prints; `kill -- -<pid>` (note the second dash) stops it with its children. **If the
+   pid is lost**, list candidates with a bracketed pattern (`pgrep -f 'run-shell-suit[e]'`), and kill only those whose working directory
    (`readlink /proc/<pid>/cwd`; `lsof -a -p <pid> -d cwd` on macOS) is your own worktree.
 5. **Never wait on a background-job notification for a verdict you need (#7134).** A
    pre-check (the project's prebank, a scratch typecheck) launched in a background shell
@@ -808,28 +808,22 @@ pass re-syncing (a five-branch train once took 65 minutes in three re-sync passe
    losses in one day cost a fleet about four worker-hours of idle time. Run it in the
    FOREGROUND within your tool's time ceiling (the project may offer a one-command bank step
    that does so, e.g. the plugin's `enqueue.sh`); when the run is longer than the ceiling,
-   background it, recording its pid, and then POLL ITS VERDICT LINE on a timer from the
-   foreground, in chunks under the ceiling, until it appears:
+   start it with `bg-run.sh`, which records its pid in this worktree, and wait for the verdict
+   in chunks under the ceiling:
 
    ```bash
-   # start-run (#739): `set -m` gives the run its own process group, so its children can be stopped with it
-   RUN="$(git rev-parse --absolute-git-dir)/autocoder-test-run"; LOG="$RUN.log"   # private to this worktree
-   set -m; nohup bash -c "${TEST_COMMAND:?}" > "$LOG" 2>&1 < /dev/null & PID=$!; set +m
-   echo "$PID" > "$RUN.pid"
+   : "${SCRIPT_DIR:?re-run the setup block above}"
+   bash "${SCRIPT_DIR}/bg-run.sh" start "${TEST_COMMAND:?}"   # or the project's pre-check
+   bash "${SCRIPT_DIR}/bg-run.sh" wait 540   # seconds, below your tool's timeout; exit 75: still running, run this line again
    ```
+
+   `bash "${SCRIPT_DIR}/bg-run.sh" stop` ends that run and its children, and no one else's.
+   For a run started any other way, background it and then POLL ITS VERDICT LINE on a timer
+   from the foreground until it appears (set `LOG` and `PID` in the same tool call):
 
    ```bash
    until grep -qE '^=== (prebank|pre-check)[^:]*: (PASS|FAIL)' "$LOG" || ! kill -0 "$PID" 2>/dev/null; do sleep 30; done
    tail -40 "$LOG"   # the block: act on PASS or FAIL now, never on "it will notify me"
-   ```
-
-   To stop that run, from this shell or a later one (rule 4):
-
-   ```bash
-   # stop-run (#739): only the recorded pid, and only while it still belongs to this worktree (pids are reused)
-   PID=$(cat "$(git rev-parse --absolute-git-dir)/autocoder-test-run.pid")
-   RUN_CWD=$(readlink "/proc/$PID/cwd" 2>/dev/null || lsof -a -p "$PID" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')
-   if [ "$RUN_CWD" = "$(git rev-parse --show-toplevel)" ]; then kill -- "-$PID"; else echo "pid $PID is not a run of this worktree; nothing stopped"; fi
    ```
 
    A run with no verdict and no live process is dead: re-run it, do not wait. The manager's

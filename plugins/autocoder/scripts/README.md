@@ -676,6 +676,16 @@ edit under a `{slug}` pattern resumes the branch already there. `issue_remote_br
 through them, and `fix-config.sh`, `claim-issue.sh` and `start-issue-work.sh` run
 `branch_policy_check` before any write. Tests: `tests/test_branch_policy_writers.sh`.
 
+## A worker's own long run: `bg-run.sh` (#739)
+
+`bg-run.sh start "<command>"` runs one command in the background at the worktree root, `wait [seconds]`
+waits for its verdict (exit 75 while it still runs, then 0 or 1), and `stop` ends it with every process
+under it. One run per worktree: a second `start` is refused while the first is alive. The pid, log and
+exit status are kept in the worktree's git dir as `autocoder-bg-run.{pid,log,exit}`. A run is never found
+by name, because other workers and the merge gate run the same scripts on the same host: the recorded pid
+is signalled only while that process still carries this worktree's record path in its arguments.
+Tests: `tests/test_stop_run_by_pid.sh`.
+
 ## Merge history: per-attempt logs and `merge-events.jsonl` (#184)
 
 Every merge attempt keeps its own log. `merge-launch.sh` archives the previous attempt's

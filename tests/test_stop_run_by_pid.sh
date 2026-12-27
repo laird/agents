@@ -1,61 +1,82 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
-# tests/test_stop_run_by_pid.sh — a worker stops only its own run (#739). fix.md's start-run and stop-run
-# snippets are taken from the file and run in two repos whose suites have the same script name: stopping
-# one ends its children too and leaves the other alone. Both platform copies; monitor-workers has the rule.
+# tests/test_stop_run_by_pid.sh — a worker stops only its own run (#739). bg-run.sh starts, waits for and stops
+# runs in two repos whose suites have the same script name; fix.md and monitor-workers.md carry the rule.
 
 PASS=0; FAIL=0
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+BG="$ROOT/plugins/autocoder/scripts/bg-run.sh"
 ok()  { echo "PASS: $1"; PASS=$((PASS + 1)); }
 bad() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (want '$2', got '$3')"; fi; }
 T=$(cd "$(mktemp -d)" && pwd -P)
-PIDS=()   # every process this test started; nothing else is ever signalled
+PIDS=()   # every process this test started
 trap 'for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done; rm -rf "$T"' EXIT
 
-# snippet <file> <marker>: the body of the ```bash block whose first line is "# <marker> (#739)"
-snippet() { awk -v m="# $2 (#739)" '
-  /^ *```bash$/ { getline; if (index($0, m)) on = 1 }
-  on && /^ *```$/ { exit }
-  on { sub(/^   /, ""); print }' "$1"; }
-# wait_for <what>...: up to 10 s for the command to succeed
-wait_for() { local i; for i in $(seq 100); do "$@" && return 0; sleep 0.1; done; return 1; }
+# A by-name kill is what this test guards against: were it to come back, it must hit these, not the live host.
+mkdir "$T/bin"
+for c in pkill pgrep killall; do printf '#!/bin/bash\necho "%s $*" >> "%s/by-name"\nexit 1\n' "$c" "$T" > "$T/bin/$c"; chmod +x "$T/bin/$c"; done
+export PATH="$T/bin:$PATH"
+
+wait_for() { local i; for i in $(seq 200); do "$@" && return 0; sleep 0.1; done; return 1; }
 gone() { ! kill -0 "$1" 2>/dev/null; }
+bg() { (cd "$T/$1" && shift && bash "$BG" "$@" 2>&1); }
 
 for r in mine other; do
-  git init -q "$T/$r"
-  printf '#!/bin/bash\nsleep 300 &\necho $! > child.pid\nwait\n' > "$T/$r/run-shell-suite.sh"
+  mkdir -p "$T/$r/sub"; git init -q "$T/$r"
+  # One child in the run's process group and one that leaves it, as anything under `timeout` does.
+  printf '#!/bin/bash\nsleep 300 & a=$!\ntimeout 300 sleep 300 & b=$!\necho "$a $b" > "%s/%s.kids"\nwait\n' "$T" "$r" > "$T/$r/run-shell-suite.sh"
 done
+start_suite() {   # <repo> <command> [dir]: start it and collect LEAD and KIDS
+  rm -f "$T/$1.kids"
+  bg "$1/${3:-}" start "$2" > "$T/out"; check "$1: start ($2)" 0 "$?"
+  wait_for test -s "$T/$1.kids" || bad "$1: the run did not start"
+  LEAD=$(cat "$T/$1/.git/autocoder-bg-run.pid"); KIDS=$(cat "$T/$1.kids"); PIDS+=("$LEAD" $KIDS)
+}
+all_gone() { local p; for p in "$@"; do gone "$p" || return 1; done; }
 
-for f in plugins/autocoder/commands/fix.md .agent/workflows/fix.md; do
-  snippet "$ROOT/$f" start-run > "$T/start.sh"; snippet "$ROOT/$f" stop-run > "$T/stop.sh"
-  if [ ! -s "$T/start.sh" ] || [ ! -s "$T/stop.sh" ]; then bad "$f: start-run or stop-run snippet missing"; continue; fi
-  rm -f "$T"/*/child.pid
-  for r in mine other; do
-    (cd "$T/$r" && TEST_COMMAND="bash run-shell-suite.sh" bash "$T/start.sh")
-    PIDS+=("$(cat "$T/$r/.git/autocoder-test-run.pid")")
-    wait_for test -s "$T/$r/child.pid" || bad "$f: the run in $r did not start"
-    PIDS+=("$(cat "$T/$r/child.pid")")
-  done
-  mine=$(cat "$T/mine/.git/autocoder-test-run.pid"); mine_child=$(cat "$T/mine/child.pid")
-  other=$(cat "$T/other/.git/autocoder-test-run.pid"); other_child=$(cat "$T/other/child.pid")
+start_suite other "bash run-shell-suite.sh"; other="$LEAD $KIDS"
+start_suite mine "bash run-shell-suite.sh"; mine="$LEAD $KIDS"
 
-  # A recorded pid that now belongs to another worktree is left alone.
-  echo "$other" > "$T/mine/.git/autocoder-test-run.pid"
-  out=$(cd "$T/mine" && bash "$T/stop.sh" 2>&1)
-  case "$out" in *"nothing stopped"*) ok "$f: another worktree's pid is refused" ;; *) bad "$f: another worktree's pid is refused (got: $out)" ;; esac
-  echo "$mine" > "$T/mine/.git/autocoder-test-run.pid"
+out=$(bg mine start "true"); check "a second start while one runs is refused" 1 "$?"
+check "the refused start keeps the first run's pid" "${mine%% *}" "$(cat "$T/mine/.git/autocoder-bg-run.pid")"
+bg mine wait 1 >/dev/null; check "wait on a live run says so" 75 "$?"
 
-  (cd "$T/mine" && bash "$T/stop.sh")
-  wait_for gone "$mine" && ok "$f: my run stops" || bad "$f: my run stops"
-  wait_for gone "$mine_child" && ok "$f: its children stop with it" || bad "$f: its children stop with it"
-  if ! gone "$other" && ! gone "$other_child"; then ok "$f: the other worktree's run of the same script lives on"
-  else bad "$f: the other worktree's run of the same script lives on"; fi
-  (cd "$T/other" && bash "$T/stop.sh"); wait_for gone "$other_child"
-done
+cp "$T/mine/.git/autocoder-bg-run.pid" "$T/keep"
+echo "${other%% *}" > "$T/mine/.git/autocoder-bg-run.pid"
+out=$(bg mine stop); case "$out" in *"nothing stopped"*) ok "another worktree's pid is left alone" ;; *) bad "another worktree's pid is left alone ($out)" ;; esac
+sleep 300 & stranger=$!; PIDS+=("$stranger"); echo "$stranger" > "$T/mine/.git/autocoder-bg-run.pid"   # a reused pid
+bg mine stop >/dev/null; gone "$stranger" && bad "a reused pid is left alone" || ok "a reused pid is left alone"
+cp "$T/keep" "$T/mine/.git/autocoder-bg-run.pid"
+
+bg mine stop >/dev/null
+wait_for all_gone $mine && ok "stop ends the run and its children, in its group or out of it" || bad "stop ends the run and its children ($mine)"
+alive=yes; for p in $other; do gone "$p" && alive=no; done
+check "the other worktree's run of the same script lives on" yes "$alive"
+bg mine wait 1 >/dev/null; check "a stopped run has no verdict" 2 "$?"
+bg mine stop >/dev/null; check "stop with nothing running" 0 "$?"
+
+# The run is still recognised when it was started in a subdirectory and its command changes directory.
+start_suite mine "cd sub && bash ../run-shell-suite.sh" sub
+bg mine stop >/dev/null; wait_for all_gone $LEAD $KIDS && ok "a run whose command changes directory is stopped" || bad "a run whose command changes directory is stopped"
+
+bg mine start "echo all good" >/dev/null; out=$(bg mine wait 20); check "a passing run" 0 "$?"
+case "$out" in *"all good"*"PASS (exit 0)"*) ok "its log and verdict are printed" ;; *) bad "its log and verdict are printed ($out)" ;; esac
+bg mine start "echo broken; exit 7" >/dev/null; out=$(bg mine wait 20); check "a failing run" 1 "$?"
+case "$out" in *broken*"FAIL (exit 7)"*) ok "the failure names the command's status" ;; *) bad "the failure names the command's status ($out)" ;; esac
+bg mine start "" >/dev/null; check "an empty command is refused" 2 "$?"
+(cd "$T" && GIT_CEILING_DIRECTORIES="$T" bash "$BG" stop >/dev/null 2>&1); check "outside a worktree" 2 "$?"
+bg other stop >/dev/null; wait_for all_gone $other
+[ ! -e "$T/by-name" ] && ok "nothing is looked up or killed by name" || bad "nothing is looked up or killed by name ($(cat "$T/by-name"))"
 
 for f in plugins/autocoder/commands/{fix,monitor-workers}.md .agent/workflows/{fix,monitor-workers}.md; do
   text=$(tr -s ' \n' '  ' < "$ROOT/$f")
-  case "$text" in *"Stop a run only by "*"(#739)"*"Never \`pkill -f\` or \`pgrep -f | kill\` a script name"*"run-shell-suite.sh"*"If the pid is lost"*"/proc/<pid>/cwd"*) ok "$f: the rule" ;; *) bad "$f: the rule" ;; esac
+  case "$text" in *"Stop a run only by "*"(#739)"*"Never \`pkill -f\` or \`pgrep -f | kill\` a script name"*"run-shell-suite.sh"*"kill -- -<pid>"*"f the pid is lost"*"/proc/<pid>/cwd"*) ok "$f: the rule" ;; *) bad "$f: the rule" ;; esac
+done
+for f in plugins/autocoder/commands/fix.md .agent/workflows/fix.md; do
+  for verb in 'start "${TEST_COMMAND:?}"' 'wait 540' stop; do
+    grep -qF 'bash "${SCRIPT_DIR}/bg-run.sh" '"$verb" "$ROOT/$f" && ok "$f: shows bg-run.sh ${verb%% *}" || bad "$f: shows bg-run.sh ${verb%% *}"
+  done
 done
 
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
