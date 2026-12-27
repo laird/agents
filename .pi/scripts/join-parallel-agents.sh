@@ -81,12 +81,13 @@ if [ -n "$REMOTE" ]; then
       if command -v herdr >/dev/null 2>&1; then
         exec herdr --remote "$REMOTE" ${SESSION_NAME:+--session "$SESSION_NAME"}
       fi
-      exec ssh -t "$REMOTE" herdr ${SESSION_NAME:+--session "$SESSION_NAME"}
+      exec ssh -t "$REMOTE" herdr ${SESSION_NAME:+--session "$(printf '%q' "$SESSION_NAME")"}
       ;;
     tmux)
       echo "🔗 Attaching to tmux on $REMOTE (detach: Ctrl+b, then d)"
       if [ -n "$SESSION_NAME" ]; then
-        exec ssh -t "$REMOTE" tmux attach -t "$SESSION_NAME"
+        # ssh joins its arguments into one line for the remote shell: quote the name.
+        exec ssh -t "$REMOTE" tmux attach -t "$(printf '%q' "$(swarm_session_safe "$SESSION_NAME")")"
       fi
       exec ssh -t "$REMOTE" tmux attach
       ;;

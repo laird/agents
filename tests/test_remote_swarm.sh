@@ -58,6 +58,10 @@ assert_eq "tmux host: ssh -t tmux attach -t" "ssh -t swarm tmux attach -t claude
 out=$(REMOTE_MUX="" run_join --remote swarm --mux tmux)
 assert_eq "--mux tmux forces tmux" "ssh -t swarm tmux attach" "$out"
 
+# 4b. the name reaches the remote shell as one word, with a trailing ; as _ (#750)
+out=$(REMOTE_MUX="" run_join --remote swarm --mux tmux 'claude-a;b c;')
+assert_eq "tmux host: the session name is quoted" 'ssh -t swarm tmux attach -t claude-a\;b\ c_' "$out"
+
 # 5. SWARM_REMOTE is the default; --local overrides it
 out=$(SWARM_REMOTE=swarm REMOTE_MUX=herdr run_join)
 assert_eq "SWARM_REMOTE default" "herdr --remote swarm" "$out"
