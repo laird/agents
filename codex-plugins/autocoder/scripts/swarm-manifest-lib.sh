@@ -62,6 +62,23 @@ swarm_old_manifest() {  # <project root> <agent> <project name>
   printf '%s\n' "$old"
 }
 
+# Move a manifest to a new session name; quota-failover.sh reads the field, not the file name.
+swarm_move_manifest() {  # <old path> <new path> <new session name>
+  python3 -I - "$@" <<'PY'
+import json, os, sys
+old, new, session = sys.argv[1:]
+with open(old, encoding="utf-8") as f:
+    data = json.load(f)
+data["session"] = session
+tmp = new + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+os.replace(tmp, new)
+os.unlink(old)
+PY
+}
+
 # Drop it once a launch has written the new one: two manifests read as two swarms.
 swarm_drop_old_manifest() {  # <project root> <agent> <project name>
   local old

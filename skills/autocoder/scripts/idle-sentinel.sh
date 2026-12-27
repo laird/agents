@@ -319,6 +319,10 @@ resolve_session() {
       fi
     fi
   fi
+  # A new manifest wins over an old name, also one pinned in AUTOCODER_SESSION (#752).
+  local safe
+  safe=$(swarm_session_safe "$SESSION_NAME")
+  [ ! -f "$(manifest_path_for_session "$PROJECT_ROOT" "$safe")" ] || SESSION_NAME="$safe"
   MANIFEST_PATH="$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")"
   MANAGER_MARKER="AUTOCODER_MANAGER=$SESSION_NAME"
 }
@@ -1418,7 +1422,8 @@ use_safe_session_name() {
   SESSION_NAME="$safe"
   MANIFEST_PATH="$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")"
   MANAGER_MARKER="AUTOCODER_MANAGER=$SESSION_NAME"
-  [ "$DRY_RUN" = true ] || [ ! -f "$old" ] || [ -f "$MANIFEST_PATH" ] || mv "$old" "$MANIFEST_PATH"
+  [ "$DRY_RUN" = true ] || [ ! -f "$old" ] || [ -f "$MANIFEST_PATH" ] \
+    || swarm_move_manifest "$old" "$MANIFEST_PATH" "$SESSION_NAME"
 }
 
 # Locate-or-create the manager pane/workspace. Sets WAKE_TARGET,

@@ -160,6 +160,7 @@ SWD="$D/.autocoder/swarm"; rm -f "$SWD"/*.json
 old_session() { tmux new-session -d -s "$1" -n review; }
 old_manifest() { printf '{"session":"gemini-site.js","agent":"gemini","mux":"tmux","workers":[],"manager":null}' > "$SWD/gemini-site.js.json"; }
 sentinel() { in_dir "$D" "$SCRIPTS/idle-sentinel.sh" --dry-run --project "$D"; }
+tick_result() { sed -n "s/.*TICK result=\([^ ]*\).*/\1/p" <<<"$1"; }
 sentinel_session() { sentinel | sed -n "s/.*export AUTOCODER_MANAGER='\([^']*\)'.*/\1/p"; }  # the planned manager's
 # The sentinel plans a wake only for claimable work.
 export AUTOCODER_MUX=tmux AUTOCODER_AGENT=gemini
@@ -187,8 +188,7 @@ grep -q 'wake plan (mux=tmux' <<<"$OUT" && ok "the old manifest still decides th
 echo '{}' > "$SWD/codex-other.json"
 manifest_set_state "$SWD/gemini-site.js.json" stopped
 OUT=$(sentinel)
-grep -q 'result=stopped' <<<"$OUT" && ! grep -q 'wake plan' <<<"$OUT" \
-  && ok "a swarm stopped under the old name stays stopped" || bad "stopped old swarm: $OUT"
+is "a swarm stopped under the old name stays stopped" "$(tick_result "$OUT")" "stopped"
 rm -f "$SWD/codex-other.json"
 # A live manager recorded there is seen even with no session listed.
 ( cd "$D" && AUTOCODER_MANAGER=gemini-site.js exec sleep 300 ) & MGR=$!
@@ -196,8 +196,7 @@ sleep 0.3
 old_manifest
 manifest_set_manager "$SWD/gemini-site.js.json" "{\"pid\":$MGR,\"pid_start_time\":\"$(process_start_time "$MGR")\"}"
 OUT=$(sentinel); kill "$MGR"; wait "$MGR" 2>/dev/null
-grep -q 'result=observe' <<<"$OUT" && ! grep -q 'wake plan' <<<"$OUT" \
-  && ok "a live manager under the old name is not replaced" || bad "live old manager: $OUT"
+is "a live manager under the old name is not replaced" "$(tick_result "$OUT")" "observe"
 # A hung tmux server costs a timeout, not the tick.
 mkdir -p "$T/hung"; printf '#!/bin/bash\nexec sleep 30\n' > "$T/hung/tmux"; chmod +x "$T/hung/tmux"
 START=$SECONDS
@@ -205,6 +204,11 @@ START=$SECONDS
 [ $((SECONDS - START)) -lt 15 ] && ok "a hung tmux does not hang the lookup" || bad "lookup took $((SECONDS - START))s"
 old_manifest
 in_dir "$D" "$SCRIPTS/start-parallel-agents.sh" --manager-only --mux tmux --agent gemini > "$T/dotmgr.out"
+manifest_set_state "$SWD/gemini-site_js.json" stopped
+OUT=$(AUTOCODER_SESSION=gemini-site.js sentinel)
+is "a pinned old name reads the new manifest" "$(tick_result "$OUT")" "stopped"
+M="$T/moved.json"; old_manifest; swarm_move_manifest "$SWD/gemini-site.js.json" "$M" gemini-site_js
+is "a moved manifest carries the new session name" "$(manifest_get "$M" 'm.get("session")') $(ls "$SWD" | grep -c 'site\.js\.json')" "gemini-site_js 0"
 is "a new launch replaces the old manifest" "$(ls "$SWD" | grep json | paste -sd' ' -)" "gemini-site_js.json"
 in_dir "$D" "$SCRIPTS/stop-parallel-agents.sh" --mux tmux >/dev/null
 unset AUTOCODER_MUX AUTOCODER_AGENT
