@@ -226,11 +226,11 @@ git -C "$REPO" push -q origin main:main-green
 BASE=$(origin_sha main)
 hist_stub 'echo "looking up the log"; sleep 20'
 SECONDS=0
-AUTOCODER_HISTORY_TIMEOUT=1 stubbed --auto >/dev/null 2>"$TMP/err"; RC=$?; TOOK=$SECONDS
+AUTOCODER_HISTORY_TIMEOUT=3 stubbed --auto >/dev/null 2>"$TMP/err"; RC=$?; TOOK=$SECONDS
 check "both auto environments promoted: exit 0" '[ "$RC" -eq 0 ] && [ "$(origin_sha env/staging)" = "$BASE" ] && [ "$(origin_sha env/uat)" = "$BASE" ]'
 check "without waiting for the hung writes (took ${TOOK}s)" '[ "$TOOK" -lt 15 ]'
 check "one warning line each, saying it timed out and what the script had said" \
-  '[ "$(wc -l < "$TMP/err")" -eq 2 ] && grep -q "staging .*timed out after 1s: looking up the log" "$TMP/err" && grep -q "uat .*timed out after 1s" "$TMP/err"'
+  '[ "$(wc -l < "$TMP/err")" -eq 2 ] && grep -q "staging .*timed out after 3s: looking up the log" "$TMP/err" && grep -q "uat .*timed out after 3s" "$TMP/err"'
 # Stock macOS has no timeout: the entry is written with no limit.
 mkdir "$TMP/no-timeout"
 IFS=: read -r -a DIRS <<< "$PATH"
