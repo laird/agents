@@ -5,13 +5,17 @@ SWARM_STATE_DIR=".autocoder/swarm"
 
 # A swarm session name tmux accepts. tmux reads a ; at the end of an argument as
 # its own command separator, so `new-session -s 'claude-proj;'` fails (#750). Each
-# trailing ; becomes _; every other name is unchanged.
+# trailing ; becomes _. tmux also expands #{...} and #(...) format sequences in a
+# `new-session -s` name — a directory name containing #(...) runs that command as
+# a shell command, and the name is truncated at the first # either way (#754).
+# Every # becomes _, wherever it appears, so no format sequence can start.
 swarm_session_safe() {
   local name="$1" tail=""
   while [ "${name%\;}" != "$name" ]; do
     name="${name%\;}"
     tail="${tail}_"
   done
+  name="${name//\#/_}"
   printf '%s%s\n' "$name" "$tail"
 }
 
