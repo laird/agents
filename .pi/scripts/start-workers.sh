@@ -111,17 +111,27 @@ exec 9>"$LOCK_PATH"
 flock -x 9
 SWARM_MANIFEST_LOCK_HELD="$LOCK_PATH"   # the manifest helpers must not lock again (#238)
 
-ISSUE_SOURCE=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
-ISSUE_DIR_PATH=$(manifest_get "$MANIFEST_PATH" 'm.get("issueDir")')
-ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
-export ISSUE_SOURCE ISSUE_DIR_PATH ISSUE_BACKEND
-# The manifest is in the main checkout, where an agent can edit it: check its issueDir
-# for a planted link on every read, and stop rather than launch through one (#717),
-# before any worker is marked starting.
-if [ "$ISSUE_SOURCE" = "file" ] && [ -n "$ISSUE_DIR_PATH" ]; then
+# Each restarted worker resolves its issue directory fresh, from .autocoder.json or the
+# default .issues, not from the manifest (#718, #728): every worker already re-derives
+# this fresh from the main checkout at runtime, so the manifest's issueDir field (still
+# written by start-parallel-agents.sh; dropping it from the schema is a later sub-task)
+# would only be a stale copy. A link planted in the resolved directory stops this before
+# any worker is marked starting (#717).
+# issueSource/issueBackend are different: a swarm started with --issue-source or an
+# exported ISSUE_SOURCE has no OTHER record of that choice once .autocoder.json names
+# none, so the manifest is still the fallback behind it (#728 follow-up) — set it as the
+# resolver's own environment fallback before calling it, so .autocoder.json still wins
+# when it sets one, and the manifest still wins over anything in the caller's shell.
+_manifest_issue_source=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
+if [ -n "$_manifest_issue_source" ]; then
+  ISSUE_SOURCE="$_manifest_issue_source"
+  ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
+fi
+if resolve_effective_issue_source "" "$MAIN_WORKTREE" 2>/dev/null \
+   && [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  agent_issue_dir_launch_check "$MAIN_WORKTREE" "$ISSUE_DIR_PATH" "issueDir in $MANIFEST_PATH" || exit 1
+  agent_issue_dir_launch_check "$MAIN_WORKTREE" "$ISSUE_DIR_PATH" "the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source" || exit 1
 fi
 
 SELECTED_FILE=$(mktemp)

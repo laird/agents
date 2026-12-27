@@ -113,28 +113,30 @@ HAS_MANIFEST=false
 if [ -f "$MANIFEST_PATH" ]; then
   HAS_MANIFEST=true
   SWARM_STATE=$(manifest_get "$MANIFEST_PATH" 'm.get("state")')
-  ISSUE_SOURCE=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
-  ISSUE_DIR_PATH=$(manifest_get "$MANIFEST_PATH" 'm.get("issueDir")')
-  ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
-  export ISSUE_SOURCE ISSUE_DIR_PATH ISSUE_BACKEND
-  # The manifest is in the main checkout, where an agent can edit it: check its issueDir
-  # for a planted link on every read, and stop rather than launch through one (#717).
-  if [ "$ISSUE_SOURCE" = "file" ] && [ -n "$ISSUE_DIR_PATH" ]; then
-    # shellcheck source=agent-git-dir-fns.sh
-    source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-    agent_issue_dir_launch_check "$PROJECT_ROOT" "$ISSUE_DIR_PATH" "issueDir in $MANIFEST_PATH" || exit 1
+fi
+# The new worker resolves its issue directory fresh, from .autocoder.json or the
+# default .issues, the same way whether or not a swarm manifest exists (#718, #728):
+# every worker already re-derives this fresh from the main checkout at runtime, so the
+# manifest's issueDir field (still written by start-parallel-agents.sh; dropping it
+# from the schema is a later sub-task) would only be a stale copy. A link planted in
+# the resolved directory stops this worker before it starts (#717).
+# issueSource/issueBackend are different: a swarm started with --issue-source or an
+# exported ISSUE_SOURCE has no OTHER record of that choice once .autocoder.json names
+# none, so the manifest is still the fallback behind it (#728 follow-up) — set it as the
+# resolver's own environment fallback before calling it, so .autocoder.json still wins
+# when it sets one, and the manifest still wins over anything in the caller's shell.
+if [ "$HAS_MANIFEST" = true ]; then
+  _manifest_issue_source=$(manifest_get "$MANIFEST_PATH" 'm.get("issueSource")')
+  if [ -n "$_manifest_issue_source" ]; then
+    ISSUE_SOURCE="$_manifest_issue_source"
+    ISSUE_BACKEND=$(manifest_get "$MANIFEST_PATH" 'm.get("issueBackend")')
   fi
-else
-  # No manifest: the new worker resolves its issue directory itself, from
-  # .autocoder.json or the default .issues. Check that directory too (#717), in a subshell,
-  # so nothing else here changes. No issue source configured means nothing to check.
-  _issue_dir_route=$(resolve_effective_issue_source "" "$PROJECT_ROOT" >/dev/null 2>&1 \
-    && [ "$ISSUE_SOURCE" = "file" ] && printf '%s\t%s' "$ISSUE_DIR_PATH" "$ISSUE_SOURCE_ORIGIN") || _issue_dir_route=""
-  if [ -n "$_issue_dir_route" ]; then
-    # shellcheck source=agent-git-dir-fns.sh
-    source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-    agent_issue_dir_launch_check "$PROJECT_ROOT" "${_issue_dir_route%%$'\t'*}" "${_issue_dir_route#*$'\t'} issue source" || exit 1
-  fi
+fi
+if resolve_effective_issue_source "" "$PROJECT_ROOT" 2>/dev/null \
+   && [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
+  # shellcheck source=agent-git-dir-fns.sh
+  source "$SCRIPT_DIR/agent-git-dir-fns.sh"
+  agent_issue_dir_launch_check "$PROJECT_ROOT" "$ISSUE_DIR_PATH" "the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source" || exit 1
 fi
 
 # There must be a fleet to add to. Refuse here, before a paused worker is started, a

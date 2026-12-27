@@ -180,28 +180,38 @@ launch loopy
 [ "$RC" -ne 0 ] && ok "a link walk that cannot finish stops the launch (fail closed)" || bad "a looping issue dir was launched: $(tail -5 <<< "$OUT")"
 case "$OUT" in *"cannot resolve"*) ok "and says it could not check it" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
 
-echo "the swarm manifest's issueDir is checked on every read (#717)"
-# The manifest is in the main checkout, where an agent can edit it after the launch checked it.
+echo "the swarm manifest's issueDir no longer matters; .autocoder.json is checked on every read (#717, #728)"
 MAN=$(ls "$T/goal/.autocoder/swarm/"*.json | head -1)
 mkdir -p "$T/goal-elsewhere"; ln -s "$T/goal-elsewhere" "$T/goal/link"
+# Editing the manifest's issueDir alone has no effect now: restart-worker, start-workers
+# and add-worker all resolve the issue directory fresh from .autocoder.json, not from the
+# manifest (#728) — a manifest an agent in the main checkout could edit is no longer a
+# route to anything these three scripts act on.
 python3 -I - "$MAN" "$T/goal/link/issues" <<'PY2'
 import json, sys
 m = json.load(open(sys.argv[1])); m["issueDir"] = sys.argv[2]; json.dump(m, open(sys.argv[1], "w"))
 PY2
 OUT=$(cd "$T/goal" && bash "$SCRIPTS/restart-worker.sh" --worktree "$T/goal-wt-1" --mux tmux --agent codex 2>&1 </dev/null) && RC=0 || RC=$?
-[ "$RC" -ne 0 ] && ok "restart-worker refuses an edited manifest issueDir" || bad "restart-worker launched through it: $(tail -5 <<< "$OUT")"
-case "$OUT" in *"Not launching"*"issueDir in"*) ok "and says it came from the manifest" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
+[ "$RC" -eq 0 ] && ok "restart-worker ignores the manifest's issueDir" || bad "restart-worker refused a safe launch: $(tail -5 <<< "$OUT")"
+[ -z "$(ls -A "$T/goal-elsewhere")" ] && ok "and writes nothing through the manifest's planted link" || bad "something was written in $T/goal-elsewhere"
+
+# .autocoder.json is the real route (#718): point it at the same planted link and confirm
+# each of the three scripts refuses it, the same way start-parallel-agents.sh already does.
+printf '{"issueSource":"file","issueDir":"%s"}' "$T/goal/link/issues" > "$T/goal/.autocoder.json"
+OUT=$(cd "$T/goal" && bash "$SCRIPTS/restart-worker.sh" --worktree "$T/goal-wt-1" --mux tmux --agent codex 2>&1 </dev/null) && RC=0 || RC=$?
+[ "$RC" -ne 0 ] && ok "restart-worker refuses a configured issueDir through the link" || bad "restart-worker launched through it: $(tail -5 <<< "$OUT")"
+case "$OUT" in *"Not launching"*"configured issue source"*) ok "and names the route" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
 STATE_BEFORE=$(python3 -I -c 'import json,sys; print([w.get("state") for w in json.load(open(sys.argv[1]))["workers"]])' "$MAN")
 OUT=$(cd "$T/goal" && bash "$SCRIPTS/start-workers.sh" 1 --mux tmux --agent codex 2>&1 </dev/null) && RC=0 || RC=$?
 [ "$RC" -ne 0 ] && ok "start-workers refuses it" || bad "start-workers launched through it: $(tail -5 <<< "$OUT")"
-case "$OUT" in *"Not launching"*"issueDir in"*) ok "and says why" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
+case "$OUT" in *"Not launching"*"configured issue source"*) ok "and says why" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
 STATE_AFTER=$(python3 -I -c 'import json,sys; print([w.get("state") for w in json.load(open(sys.argv[1]))["workers"]])' "$MAN")
 [ "$STATE_BEFORE" = "$STATE_AFTER" ] && ok "and marks no worker starting" || bad "worker states changed: $STATE_BEFORE -> $STATE_AFTER"
 OUT=$(cd "$T/goal" && bash "$SCRIPTS/add-worker.sh" 1 --mux tmux --agent codex --no-attach 2>&1 </dev/null) && RC=0 || RC=$?
 [ "$RC" -ne 0 ] && ok "add-worker refuses it" || bad "add-worker launched through it: $(tail -5 <<< "$OUT")"
-case "$OUT" in *"Not launching"*"issueDir in"*) ok "and says why" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
+case "$OUT" in *"Not launching"*"configured issue source"*) ok "and says why" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
 [ ! -e "$T/goal-wt-2" ] && ok "and makes no worktree" || bad "add-worker made $T/goal-wt-2"
-[ -z "$(ls -A "$T/goal-elsewhere")" ] && ok "nothing is written through the edited manifest's link" || bad "something was written in $T/goal-elsewhere"
+[ -z "$(ls -A "$T/goal-elsewhere")" ] && ok "nothing is written through the configured link" || bad "something was written in $T/goal-elsewhere"
 
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]
