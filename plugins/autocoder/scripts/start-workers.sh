@@ -66,7 +66,12 @@ done
 MAIN_WORKTREE=$(resolve_main_worktree)
 PROJECT_NAME=$(basename "$MAIN_WORKTREE")
 
-if [ -z "$SESSION" ] && [ -z "$AGENT" ]; then
+# Adopt the sole manifest even when --agent (but not --session) was given:
+# without this, an old cmux/herdr swarm recorded under a raw # name is found
+# only through swarm_session_name's own-mux preference below, which needs a
+# $MUX this script does not have yet — it only learns the manifest's mux by
+# reading the manifest it is trying to find (review of #754).
+if [ -z "$SESSION" ]; then
   shopt -s nullglob
   manifests=("$MAIN_WORKTREE/$SWARM_STATE_DIR"/*.json)
   shopt -u nullglob
@@ -82,7 +87,7 @@ if [ -z "$AGENT" ] && [ -z "$SESSION" ]; then
   AGENT="${AGENT:-claude}"
 fi
 
-SESSION="${SESSION:-$(swarm_session_name "$AGENT" "$PROJECT_NAME")}"
+SESSION="${SESSION:-$(swarm_session_name "$AGENT" "$PROJECT_NAME" "$MAIN_WORKTREE" "$MUX")}"
 MANIFEST_PATH=$(manifest_path_for_session "$MAIN_WORKTREE" "$SESSION")
 LOCK_PATH=$(manifest_lock_path_for_session "$MAIN_WORKTREE" "$SESSION")
 

@@ -77,11 +77,14 @@ _ctls_pick() {  # <session-or-empty>
   fi
   jq -e 'type == "object"' "$m" >/dev/null 2>&1 || { ctl_fail "$_S_ROOT" "the manifest $m is unreadable"; return 1; }
   _S_MANIFEST="$m"
-  # swarm_session_safe is idempotent on an already-safe name, so this also
-  # covers a manifest written before #754's fix: its file name may still
-  # carry a raw # that would otherwise run as a tmux format command on
-  # `tmux new-session -s` every time the swarm is resumed (#754 follow-up).
-  _S_SESSION=$(swarm_session_safe "$(basename "$m" .json)")
+  # The manifest's own key, exactly as recorded: restart-worker.sh and
+  # remove-worker.sh look a swarm up by this same name (--session), so it must
+  # stay the name their lookup, and this manifest's file, actually use —
+  # never pass this through swarm_session_safe (#754 follow-up: that broke
+  # exactly those lookups for a manifest whose file name predates the fix).
+  # A literal tmux call still needs the safe form; ctl-resume.sh computes that
+  # itself, right where it calls tmux, from this same _S_SESSION.
+  _S_SESSION=$(basename "$m" .json)
   _S_AGENT=$(jq -r '.agent // ""' "$m")
   _S_MUX=$(jq -r '.mux // ""' "$m")
 }
@@ -235,7 +238,7 @@ ctl_verb_start() {
   # writes a new taskListId. A manifest that is merely newer proves nothing: workers
   # and the sentinel rewrite manifests while a swarm runs.
   local swarm_dir="$repo/$SWARM_STATE_DIR" marker expect before_id=""
-  expect=$(manifest_path_for_session "$repo" "$(swarm_session_name "$agent" "$(basename "$repo")")")
+  expect=$(manifest_path_for_session "$repo" "$(swarm_session_name "$agent" "$(basename "$repo")" "$repo" "$mux")")
   [ -f "$expect" ] && before_id=$(jq -r '.taskListId // ""' "$expect" 2>/dev/null)
   mkdir -p "$swarm_dir" 2>/dev/null
   marker=$(mktemp "${TMPDIR:-/tmp}/autocoder-ctl-start.XXXXXX") || { ctl_fail "$repo" "cannot create a temp file"; return; }
@@ -438,8 +441,12 @@ ctl_verb_stop_swarm() {
     for f in "$_S_ROOT/$SWARM_STATE_DIR"/*.json; do
       [ "$(jq -r '.mux // ""' "$f" 2>/dev/null)" = tmux ] || continue
       sess=$(basename "$f" .json)
-      run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux has-session -t "=$sess" 2>/dev/null || continue
-      if run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux kill-session -t "=$sess" 2>/dev/null; then
+      # The manifest's own name may still carry a raw # from before #754's
+      # fix; tmux itself only ever answers to the safe form.
+      local tmux_sess
+      tmux_sess=$(swarm_session_safe "$sess")
+      run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux has-session -t "=$tmux_sess" 2>/dev/null || continue
+      if run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux kill-session -t "=$tmux_sess" 2>/dev/null; then
         killed+=("$sess"); stopped=true
       else
         left+=("$sess")

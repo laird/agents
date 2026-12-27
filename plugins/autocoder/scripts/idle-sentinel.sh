@@ -298,7 +298,7 @@ AGENT_NAME="${AUTOCODER_AGENT:-claude}"
 resolve_session() {
   SESSION_NAME="${AUTOCODER_SESSION:-}"
   if [ -z "$SESSION_NAME" ]; then
-    SESSION_NAME="$(swarm_session_name "$AGENT_NAME" "$PROJECT_NAME")"
+    SESSION_NAME="$(swarm_session_name "$AGENT_NAME" "$PROJECT_NAME" "$PROJECT_ROOT")"
     if [ ! -f "$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")" ]; then
       local candidates=()
       local f
@@ -1417,16 +1417,21 @@ prepare_manager_target() {
 
   case "$MUX" in
     tmux)
-      if run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
+      # SESSION_NAME is the manifest's own key (possibly adopted from a
+      # pre-#754 manifest with a raw # in it, above); tmux itself only ever
+      # answers to the safe form.
+      local tmux_sess
+      tmux_sess=$(swarm_session_safe "$SESSION_NAME")
+      if run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux has-session -t "$tmux_sess" 2>/dev/null; then
         # Session alive but manager pane gone: add a manager window ourselves
         # (going through --manager-only would no-op on an existing session).
         if [ "$DRY_RUN" = true ]; then
-          echo "  tmux new-window -t '$SESSION_NAME' -n manager -P -F '#{window_id}'"
+          echo "  tmux new-window -t '$tmux_sess' -n manager -P -F '#{window_id}'"
           WAKE_TARGET="<new-tmux-pane>"
           return 0
         fi
         local win
-        win=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux new-window -t "$SESSION_NAME" -n manager -P -F '#{window_id}') || return 1
+        win=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux new-window -t "$tmux_sess" -n manager -P -F '#{window_id}') || return 1
         WAKE_TARGET_CREATED=true
         WAKE_TARGET=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux display-message -p -t "$win" '#{pane_id}') || return 1
         send_tmux_command "$WAKE_TARGET" "cd $(pane_single_quote "$PROJECT_ROOT")"

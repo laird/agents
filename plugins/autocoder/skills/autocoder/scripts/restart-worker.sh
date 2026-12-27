@@ -120,7 +120,7 @@ source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 # ones that can list it.
 PROJECT_ROOT=$(cd "$WORKTREE" && resolve_main_worktree)
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
-SESSION_NAME="${SESSION_OVERRIDE:-$(swarm_session_name "$AGENT" "$PROJECT_NAME")}"
+SESSION_NAME="${SESSION_OVERRIDE:-$(swarm_session_name "$AGENT" "$PROJECT_NAME" "$PROJECT_ROOT" "$MUX")}"
 # With no commits git prints HEAD and still fails: replace that output, don't add to it (#731).
 CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 MANIFEST_PATH=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")
@@ -196,6 +196,9 @@ echo "♻️  Restarting worker in worktree: $WORKTREE"
 
 # ── tmux: respawn the pane whose cwd is the worktree ─────────────────────────
 if [ "$MUX" = "tmux" ]; then
+  # SESSION_NAME is the manifest's own key, which may still carry a raw # from
+  # before #754's fix; tmux itself only ever answers to the safe form.
+  TMUX_SESSION=$(swarm_session_safe "$SESSION_NAME")
 
   # Find the pane whose current path matches the worktree, in any session.
   # A quota failover changes the agent, so the live pane may still sit in the
@@ -206,7 +209,7 @@ if [ "$MUX" = "tmux" ]; then
     | awk -F'|' -v w="$WORKTREE" '$1==w {print $2; exit}')
 
   if [ -z "$PANE" ]; then
-    if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
+    if ! tmux has-session -t "$TMUX_SESSION" 2>/dev/null; then
       echo "❌ No tmux session '$SESSION_NAME' and no pane with cwd '$WORKTREE'." >&2
     else
       echo "❌ No tmux pane found with cwd '$WORKTREE'. Is the worker still in this worktree?" >&2
@@ -231,7 +234,7 @@ if [ "$MUX" = "tmux" ]; then
   fi
 
   if [ "$AGENT" = "claude" ]; then
-    TASK_LIST_ID=$(tmux show-environment -t "$SESSION_NAME" CLAUDE_CODE_TASK_LIST_ID 2>/dev/null | cut -d= -f2 || true)
+    TASK_LIST_ID=$(tmux show-environment -t "$TMUX_SESSION" CLAUDE_CODE_TASK_LIST_ID 2>/dev/null | cut -d= -f2 || true)
     [ -n "$TASK_LIST_ID" ] && tmux send-keys -t "$PANE" \
       "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")" C-m
     tmux send-keys -t "$PANE" \

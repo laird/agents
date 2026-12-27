@@ -206,10 +206,16 @@ _ctlr_worker() {  # <number> <worktree> <state> <commandMode>
     # A pane of the swarm's own session in the worktree, else a new window there.
     # Never another session's pane: after a stop, that is likely a person's own
     # shell or editor in the worktree, and restart-worker.sh kills what a pane runs.
-    local tp
-    tp=$(_ctlr_tmux list-panes -s -t "=$_S_SESSION" -F '#{pane_current_path}|#{pane_id}' 2>/dev/null \
+    # The actual tmux session is always named by swarm_session_safe, never by
+    # _S_SESSION as the manifest recorded it: a manifest from before #754's fix
+    # may still carry a raw # there, which --session above must keep (it is the
+    # lookup key restart-worker.sh and remove-worker.sh use), but tmux itself
+    # only ever answers to the safe form.
+    local tp tmux_sess
+    tmux_sess=$(swarm_session_safe "$_S_SESSION")
+    tp=$(_ctlr_tmux list-panes -s -t "=$tmux_sess" -F '#{pane_current_path}|#{pane_id}' 2>/dev/null \
       | awk -F'|' -v w="$wt" '$1 == w {print $2; exit}')
-    [ -n "$tp" ] || tp=$(_ctlr_tmux new-window -d -P -F '#{pane_id}' -t "=$_S_SESSION:" -n "wt$n" -c "$(tmux_dir_arg "$wt")" 2>/dev/null)
+    [ -n "$tp" ] || tp=$(_ctlr_tmux new-window -d -P -F '#{pane_id}' -t "=$tmux_sess:" -n "wt$n" -c "$(tmux_dir_arg "$wt")" 2>/dev/null)
     [ -n "$tp" ] || { _ctlr_add failed "could not open a tmux window for worker $n"; return; }
     args+=(--pane "$tp")
   fi
@@ -247,6 +253,12 @@ ctl_verb_resume() {
   _ctls_root "$repo" || return
   _ctls_pick "$session" || return
 
+  # _S_SESSION is the manifest's own key; a manifest from before #754's fix may
+  # still carry a raw # there. tmux itself only ever answers to the safe form
+  # (swarm_session_safe is idempotent on an already-safe name).
+  local tmux_sess
+  tmux_sess=$(swarm_session_safe "$_S_SESSION")
+
   local problems
   problems=$(_ctlr_invalid)
   if [ -n "$problems" ]; then
@@ -273,9 +285,9 @@ ctl_verb_resume() {
     || { exec 8>&-; ctl_fail "$_S_ROOT" "could not mark the manifest resuming"; return; }
 
   local made_session=false
-  if [ "$_S_MUX" = tmux ] && ! _ctlr_tmux has-session -t "=$_S_SESSION" 2>/dev/null; then
+  if [ "$_S_MUX" = tmux ] && ! _ctlr_tmux has-session -t "=$tmux_sess" 2>/dev/null; then
     # A placeholder window, closed once real windows exist.
-    if _ctlr_tmux new-session -d -s "$_S_SESSION" -n resume -c "$(tmux_dir_arg "$_S_ROOT")" >/dev/null 2>&1; then
+    if _ctlr_tmux new-session -d -s "$tmux_sess" -n resume -c "$(tmux_dir_arg "$_S_ROOT")" >/dev/null 2>&1; then
       made_session=true
     fi
   fi
@@ -313,8 +325,8 @@ ctl_verb_resume() {
     fi
   fi
 
-  if $made_session && [ "$(_ctlr_tmux list-windows -t "=$_S_SESSION" 2>/dev/null | grep -c .)" -gt 1 ]; then
-    _ctlr_tmux kill-window -t "=$_S_SESSION:resume" >/dev/null 2>&1 || true
+  if $made_session && [ "$(_ctlr_tmux list-windows -t "=$tmux_sess" 2>/dev/null | grep -c .)" -gt 1 ]; then
+    _ctlr_tmux kill-window -t "=$tmux_sess:resume" >/dev/null 2>&1 || true
   fi
 
   local workers failed

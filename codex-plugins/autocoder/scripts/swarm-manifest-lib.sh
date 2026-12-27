@@ -21,8 +21,30 @@ swarm_session_safe() {
 
 # The one place the default session name is built: <agent>-<project directory name>.
 # It names the tmux session and keys the swarm manifest, so every script must agree.
-swarm_session_name() {
-  swarm_session_safe "$1-$2"
+#
+# With a project root AND the mux this call is for, a cmux or herdr swarm
+# recorded under the unchanged (raw) name keeps it: those multiplexers never
+# had tmux's parsing limits, so an existing swarm there is not stranded under
+# a name no caller computes anymore (review of #754, same approach #752 took
+# for . and :). The raw name is kept ONLY when the caller's own mux matches
+# the old manifest's: a fresh *tmux* launch must never create a literal tmux
+# session under a raw name (format-injection) or write its manifest at the
+# path an unrelated cmux/herdr swarm already owns, even when one happens to
+# exist under that raw name (#754 follow-up). Pass "" when the caller's mux
+# is not yet known; that is treated the same as a mismatch — safe, never raw.
+swarm_session_name() {  # <agent> <project name> [project root] [mux]
+  local raw="$1-$2" root="${3:-}" mux="${4:-}" safe old
+  safe=$(swarm_session_safe "$raw")
+  if [ -n "$root" ] && [ -n "$mux" ] && [ "$raw" != "$safe" ] \
+     && [ ! -f "$(manifest_path_for_session "$root" "$safe")" ]; then
+    old=$(manifest_path_for_session "$root" "$raw")
+    if [ -f "$old" ] && [ "$(manifest_get "$old" 'm.get("mux")' 2>/dev/null)" = "$mux" ]; then
+      case "$mux" in
+        cmux|herdr) printf '%s\n' "$raw"; return 0 ;;
+      esac
+    fi
+  fi
+  printf '%s\n' "$safe"
 }
 
 manifest_path_for_session() {
