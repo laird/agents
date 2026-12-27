@@ -313,6 +313,20 @@ resolve_session() {
       fi
     fi
   fi
+  # A tmux swarm an earlier version recorded as claude-site.js: once its session is
+  # gone, use the name start-parallel-agents.sh now gives it (#752). While it runs,
+  # its manager still carries the old marker, so keep the old name.
+  local safe
+  safe=$(swarm_session_safe "$SESSION_NAME")
+  if [ "$safe" != "$SESSION_NAME" ]; then
+    local old
+    old=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")
+    if [ -f "$old" ]; then
+      [ "$(manifest_get "$old" 'm.get("mux")' 2>/dev/null)" = tmux ]
+    else
+      [ -f "$(manifest_path_for_session "$PROJECT_ROOT" "$safe")" ]
+    fi && ! swarm_old_session_id "$SESSION_NAME" >/dev/null && SESSION_NAME="$safe"
+  fi
   MANIFEST_PATH="$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")"
   MANAGER_MARKER="AUTOCODER_MANAGER=$SESSION_NAME"
 }

@@ -155,6 +155,34 @@ in_dir "$D" "$SCRIPTS/stop-parallel-agents.sh" --mux tmux > "$T/dotstop.out"
 grep -q 'Killing tmux session: gemini-site_js' "$T/dotstop.out" && ! session 'gemini-site_js' \
   && ok "stop-parallel-agents stops the site.js swarm" || bad "stop from site.js: $(cat "$T/dotstop.out")"
 
+# Upgrades: a session and manifest an earlier version left under the dotted name.
+SWD="$D/.autocoder/swarm"; rm -f "$SWD"/*.json
+old_session() { tmux new-session -d -s "$1" -n review; }
+old_manifest() { printf '{"session":"gemini-site.js","agent":"gemini","mux":"tmux","workers":[],"manager":null}' > "$SWD/gemini-site.js.json"; }
+sentinel_session() { in_dir "$D" "$SCRIPTS/idle-sentinel.sh" --dry-run --project "$D" | sed -n 's/.*wake plan (mux=tmux, session=\([^,]*\),.*/\1/p'; }
+# The sentinel plans a wake only for claimable work.
+export AUTOCODER_MUX=tmux AUTOCODER_AGENT=gemini
+mkdir -p "$T/issues"
+( cd "$D" && source "$SCRIPTS/issue-fns.sh" && issue_create --title t --body b --label P2 ) >/dev/null 2>&1
+
+old_session 'gemini-site.js'; old_manifest
+is "the sentinel keeps the old name while that session runs" "$(sentinel_session)" "gemini-site.js"
+for s in "$SCRIPTS" "$AGENT_SCRIPTS"; do
+  a=(--agent gemini); [ "$s" = "$AGENT_SCRIPTS" ] && { a=(); old_session 'claude-site.js'; }
+  OUT=$(in_dir "$D" "$s/start-parallel-agents.sh" 1 --mux tmux ${a[@]+"${a[@]}"} --no-worktrees); RC=$?
+  [ "$RC" -eq 1 ] && grep -q 'earlier version is still running' <<<"$OUT" && ! session 'gemini-site_js' && ! session 'claude-site_js' \
+    && ok "start refuses beside the old session (${s#"$ROOT"/})" || bad "start beside an old session: rc=$RC $OUT"
+done
+in_dir "$D" "$SCRIPTS/end-parallel-agents.sh" 'claude-site.js' --keep-worktrees > "$T/dotend.out"
+session 'claude-site.js' && bad "end left the old session: $(cat "$T/dotend.out")" || ok "end-parallel-agents ends the old session"
+in_dir "$D" "$SCRIPTS/stop-parallel-agents.sh" --mux tmux > "$T/dotstop2.out"
+session 'gemini-site.js' && bad "stop left the old session: $(cat "$T/dotstop2.out")" || ok "stop-parallel-agents stops the old session"
+is "with it gone, the sentinel uses the new name" "$(sentinel_session)" "gemini-site_js"
+in_dir "$D" "$SCRIPTS/start-parallel-agents.sh" --manager-only --mux tmux --agent gemini > "$T/dotmgr.out"
+is "a new launch replaces the old manifest" "$(ls "$SWD" | grep json | paste -sd' ' -)" "gemini-site_js.json"
+in_dir "$D" "$SCRIPTS/stop-parallel-agents.sh" --mux tmux >/dev/null
+unset AUTOCODER_MUX AUTOCODER_AGENT
+
 in_dir "$P" "$SCRIPTS/stop-parallel-agents.sh" --mux tmux > "$T/stop.out"
 session 'gemini-proj_' && bad "stop-parallel-agents left the session: $(cat "$T/stop.out")" \
   || { grep -q 'Killing tmux session: gemini-proj_' "$T/stop.out" && ok "stop-parallel-agents stops it" \

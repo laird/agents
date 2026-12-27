@@ -42,9 +42,14 @@ fi
 # Get session name from argument or auto-detect from current directory
 if [ -z "$SESSION_NAME" ]; then
   PROJECT_NAME=$(basename "$(pwd)")
+  OLD_SESSION=$(swarm_old_session_id claude "$PROJECT_NAME") || OLD_SESSION=""
   SESSION_NAME=$(swarm_session_name claude "$PROJECT_NAME")
+else
+  OLD_SESSION=$(swarm_old_session_id "$SESSION_NAME") || OLD_SESSION=""
 fi
 SESSION_NAME=$(swarm_session_safe "$SESSION_NAME")
+# An earlier version's session is reachable only by its id (#752).
+[ -z "$OLD_SESSION" ] || SESSION_NAME="$OLD_SESSION"
 
 # Check if the session exists
 if ! tmux has-session -t "$SESSION_NAME" 2>/dev/null; then

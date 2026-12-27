@@ -572,6 +572,7 @@ write_launch_manifest() {
   write_swarm_manifest "$MANIFEST_PATH" "$SESSION_NAME" "$PROJECT_ROOT" "$PROJECT_NAME" "$AGENT" "$MUX" \
     "$ISSUE_SOURCE" "$ISSUE_SOURCE_ORIGIN" "${ISSUE_BACKEND:-}" "$TASK_LIST_ID" \
     "$CURRENT_BRANCH" "$workers_json" "$manager_json" "$state"
+  if [ "$MUX" = "tmux" ]; then swarm_drop_old_manifest "$PROJECT_ROOT" "$AGENT" "$PROJECT_NAME"; fi
 }
 
 send_issue_env_tmux() {
@@ -599,6 +600,14 @@ send_issue_env_herdr() {
 # TMUX MODE
 # ============================================================================
 if [ "$MUX" = "tmux" ]; then
+
+  # A swarm an earlier version started under the unchanged name (claude-site.js) would
+  # share its worktrees with this one (#752).
+  if OLD_SESSION=$(swarm_old_session_id "$AGENT" "$PROJECT_NAME"); then
+    echo "❌ Error: a swarm started by an earlier version is still running here (tmux session $OLD_SESSION)" >&2
+    echo "   Stop it first: stop-parallel-agents.sh --mux tmux" >&2
+    exit 1
+  fi
 
   # Check if session already exists
   if tmux has-session -t "$SESSION_NAME" 2>/dev/null; then

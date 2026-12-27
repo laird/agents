@@ -68,6 +68,11 @@ if [ "$MUX" = "tmux" ]; then
   # Session names are <agent>-<project>. Cover every agent the launchers accept.
   KILLED=false
   for PREFIX in claude gemini codex droid pi grok; do
+    if OLD_SESSION=$(swarm_old_session_id "$PREFIX" "$PROJECT_NAME"); then
+      echo "🛑 Killing an earlier version's $PREFIX tmux session: $OLD_SESSION"
+      tmux kill-session -t "$OLD_SESSION"
+      KILLED=true
+    fi
     SESSION_NAME=$(swarm_session_name "$PREFIX" "$PROJECT_NAME")
     if tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
       echo "🛑 Killing tmux session: $SESSION_NAME"

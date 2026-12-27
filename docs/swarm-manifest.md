@@ -10,7 +10,8 @@ one JSON file in the **main checkout**:
 ```
 
 `<session>` defaults to `<agent>-<project-name>` (e.g. `claude-agents`), the
-name `start-parallel-agents.sh` gives the mux session. A swarm launched by hand
+name `start-parallel-agents.sh` gives the mux session, with each `.`, `:` and
+trailing `;` turned into `_` (`site.js` gives `claude-site_js`). A swarm launched by hand
 may use any name; `swarm-register.sh`, the idle sentinel, `start-workers.sh` and
 `remove-worker.sh`, when not told the session, adopt the manifest when it is
 the only one in the directory.

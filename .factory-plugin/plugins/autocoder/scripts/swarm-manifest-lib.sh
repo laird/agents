@@ -38,6 +38,28 @@ swarm_session_name() {  # <agent> <project name> [project root]
   printf '%s\n' "$safe"
 }
 
+# The tmux id ($3) of a session an earlier version created under a name tmux 3.8
+# cannot look up, such as claude-site.js; returns 1 when there is none. Target the
+# id: the name itself is read as window.pane (#752).
+swarm_old_session_id() {  # <session name> | <agent> <project name>
+  local raw="$1${2:+-$2}" id name
+  [ "$raw" != "$(swarm_session_safe "$raw")" ] || return 1
+  while IFS=' ' read -r id name; do
+    [ "$name" = "$raw" ] && { printf '%s\n' "$id"; return 0; }
+  done < <(tmux list-sessions -F '#{session_id} #{session_name}' 2>/dev/null)
+  return 1
+}
+
+# Drop the manifest an earlier version's tmux swarm left under the unchanged name,
+# once a launch has written the new one: two manifests read as two swarms (#752).
+swarm_drop_old_manifest() {  # <project root> <agent> <project name>
+  local raw="$2-$3" old
+  [ "$raw" != "$(swarm_session_safe "$raw")" ] || return 0
+  old=$(manifest_path_for_session "$1" "$raw")
+  [ -f "$old" ] || return 0
+  [ "$(manifest_get "$old" 'm.get("mux")' 2>/dev/null)" != tmux ] || rm -f "$old"
+}
+
 manifest_path_for_session() {
   local project_root="$1"
   local session="$2"

@@ -879,7 +879,8 @@ For each worker agent:
 
 ### Session Management
 
-**tmux session naming**: `<agent>-<project-name>` (e.g. `claude-myproject`)
+**tmux session naming**: `<agent>-<project-name>` (e.g. `claude-myproject`). Each `.`, `:` and
+trailing `;` in the name becomes `_` (`site.js` gives `claude-site_js`).
 
 **tmux workflow:**
 - Stop session: `stop-parallel --mux tmux` (kills tmux session)
