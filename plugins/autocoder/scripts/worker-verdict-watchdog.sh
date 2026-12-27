@@ -197,8 +197,13 @@ try:
 except Exception:
     print("tracker unreadable"); sys.exit(1)
 def ts(s):
+    # As parse_ts() in train_lib.py: the offset counts, and before Python 3.11 fromisoformat refuses one
+    # without a colon (Jira: +0000) and a fraction that is not 3 or 6 digits (#743).
+    s = re.sub(r"(:\d\d)[.,]\d+", r"\1", s.strip().replace("Z", "+00:00"))
+    s = re.sub(r"(:\d\d[+-]\d\d)(\d\d)$", r"\1:\2", s)
     try:
-        return int(datetime.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=datetime.timezone.utc).timestamp())
+        t = datetime.datetime.fromisoformat(s)
+        return int((t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp())
     except Exception:
         return 0
 later = [c for c in d.get("comments") or [] if ts(str(c.get("createdAt") or c.get("created_at") or "")) > at]

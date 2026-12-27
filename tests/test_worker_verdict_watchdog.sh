@@ -254,6 +254,31 @@ OUT=$(run --json --dry-run)
 assert_eq "a thread over 128 KiB with a later comment reads seen=yes" "yes" "$(field_of "$OUT" 808 seen)"
 assert_eq "and says why" "comment after the verdict" "$(field_of "$OUT" 808 detail)"
 
+# ── A comment's time counts its offset, in Jira's form too (#743) ─────────────────────────
+# The verdict is at 2026-01-01T12:00:00Z. The stand-in parser refuses what Python 3.10 and older refuse.
+eval "$(sed -n "/^read -r -d '' SEEN_PY/,/^PY\$/p" "$SCRIPT")"
+OLD_PY='
+import datetime as _dt, re as _re
+class _Old(_dt.datetime):
+    @classmethod
+    def fromisoformat(cls, text):
+        if not _re.fullmatch(r"\d{4}-\d\d-\d\d(.\d\d:\d\d(:\d\d(\.\d{3}(\d{3})?)?)?([+-]\d\d:\d\d)?)?", text):
+            raise ValueError("Invalid isoformat string: %r" % text)
+        return super().fromisoformat(text)
+_dt.datetime = _Old
+'
+seen_at() { # seen_at <created-at> → what seen_since says of one comment with that time
+  printf '{"comments": [{"body": "on it", "createdAt": "%s"}]}' "$1" | python3 -I -c "$OLD_PY$SEEN_PY" 1767268800 READY
+}
+LATER="comment after the verdict"; NONE="no READY, comment or commit since the verdict"
+assert_eq "an offset west of UTC: 09:30-0530 is after 12:00Z" "$LATER" "$(seen_at 2026-01-01T09:30:00.000-0530)"
+assert_eq "an offset east of UTC: 14:00+0530 is before 12:00Z" "$NONE" "$(seen_at 2026-01-01T14:00:00.000+0530)"
+assert_eq "Jira's +0000, after the verdict" "$LATER" "$(seen_at 2026-01-01T12:00:01.000+0000)"
+assert_eq "Jira's +0000, before the verdict" "$NONE" "$(seen_at 2026-01-01T11:59:59.000+0000)"
+assert_eq "a fraction of any length" "$LATER" "$(seen_at 2026-01-01T12:00:01.88Z)"
+assert_eq "a GitHub time" "$LATER" "$(seen_at 2026-01-01T12:00:01Z)"
+assert_eq "an unreadable time is not after the verdict" "$NONE" "$(seen_at yesterday)"
+
 # ── Refusals ─────────────────────────────────────────────────────────────────────────────
 OUT=$(PATH="$T/bin:$PATH" HOME="$T/home" bash "$SCRIPT" --repo "$T/nowhere" 2>&1); RC=$?
 [ "$RC" = "2" ] && pass "a missing repository is a usage refusal (exit 2)" || fail "missing repo: exit $RC: $OUT"

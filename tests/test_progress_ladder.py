@@ -4,8 +4,10 @@ Pure functions over hand-built records: every verdict, the ladder as a state mac
 idempotency of a repeated tick, and the state file's round trip.
 """
 
+import datetime
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -267,6 +269,30 @@ def test_restaffed_worker_gets_a_window_before_escalation():
 def test_non_finite_times_are_ignored(bad):
     assert pl.to_epoch(bad) is None
     assert pl.classify(record(last_commit_at=bad, cost=bad, median_cost=1), CFG, NOW)[0] == "LONG_BUT_HONEST"
+
+
+class OldDatetime(datetime.datetime):
+    """datetime as Python 3.10 and older parse it: an offset needs its colon and a fraction has 3 or 6 digits."""
+
+    @classmethod
+    def fromisoformat(cls, text):
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d(.\d\d:\d\d(:\d\d(\.\d{3}(\d{3})?)?)?([+-]\d\d:\d\d)?)?", text):
+            raise ValueError(f"Invalid isoformat string: {text!r}")
+        return super().fromisoformat(text)
+
+
+@pytest.mark.parametrize("raw, want", [
+    ("2026-01-01T00:00:00.000+0000", 1767225600),
+    ("2026-01-01T09:30:00.000-0530", 1767279600),
+    ("2026-01-01T00:00:00.88Z", 1767225600.88),
+    ("2026-01-01T00:00:00.1234567Z", 1767225600.123456),
+])
+def test_a_jira_or_ado_time_reads_the_same_on_an_old_python(monkeypatch, raw, want):
+    """#743: Jira writes an offset without a colon and Azure DevOps a fraction of any length."""
+    monkeypatch.setattr(pl._dt, "datetime", OldDatetime)
+    with pytest.raises(ValueError):
+        pl._dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))   # the stand-in refuses what an old Python refuses
+    assert pl.to_epoch(raw) == pytest.approx(want, abs=1e-6)
 
 
 def test_corrupt_state_entry_does_not_crash():

@@ -72,6 +72,7 @@ import datetime as _dt
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 
@@ -134,6 +135,10 @@ def to_epoch(value):
             pass
         if text.endswith("Z"):
             text = text[:-1] + "+00:00"
+        # Before Python 3.11 fromisoformat refuses an offset without a colon (Jira: +0000) and a fraction
+        # that is not 3 or 6 digits (Azure DevOps: .88), so both are rewritten first (#743).
+        text = re.sub(r"(:\d\d)[.,](\d+)", lambda m: f"{m.group(1)}.{m.group(2)[:6]:0<6}", text)
+        text = re.sub(r"([:.]\d+[+-]\d\d)(\d\d)$", r"\1:\2", text)
         try:
             parsed = _dt.datetime.fromisoformat(text)
         except ValueError:
