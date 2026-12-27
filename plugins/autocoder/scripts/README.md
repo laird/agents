@@ -979,9 +979,10 @@ until a READY names it (two legitimate rebases read so too and are told the same
 branch renamed a file the branch edits, or landed the very hunk the branch carried, so the branch's diff
 changed). A READY naming no sha, a sha this clone cannot resolve (noted; a clone that never fetched the
 named tip cannot tell new work from a rebase) or a sha in the integration branch's history (a base, not a
-tip) takes the current tip; `readyTip: current` ignores the named sha altogether. Comment timestamps are used when
-the backend reports them (GitHub) and are `None` otherwise (ADO and Jira report only a body; the file
-backend keeps comments as blockquotes in the issue body, which are read back with their time). The queue
+tip) takes the current tip; `readyTip: current` ignores the named sha altogether. Comment timestamps are read
+in each backend's own format (GitHub, ADO, Jira) and compared in UTC; a missing or unreadable one is `None`
+and never stops the queue (the file backend keeps comments as blockquotes in the issue body, which are read
+back with their time). The queue
 orders by `first` overrides, then lane labels (`laneLabels`), then priority (`priorityLabels`), then age
 (the tracker's `createdAt` when `list` reports it, else the issue number), then number.
 

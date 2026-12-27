@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -1809,6 +1810,69 @@ def test_ledger_ts_normalises_a_trackers_comment_time_to_the_ledgers_shape():
     assert T.ledger_ts("2026-11-22T01:02:03.123+02:00") == "2026-11-21T23:02:03Z"   # an offset and a fraction (ADO, Jira)
     assert T.ledger_ts("2026-11-22T01:02:00Z") == "2026-11-22T01:02:00Z"
     assert T.ledger_ts("") is None and T.ledger_ts(None) is None and T.ledger_ts("yesterday") is None
+
+
+class OldDatetime(datetime):
+    """datetime as Python 3.10 and older parse it: an offset needs its colon and a fraction has 3 or 6 digits."""
+
+    @classmethod
+    def fromisoformat(cls, text):
+        if not re.fullmatch(r"\d{4}-\d\d-\d\d(?:.\d\d(?::\d\d(?::\d\d(?:\.\d{3}(?:\d{3})?)?)?)?(?:[+-]\d\d:\d\d(?::\d\d)?)?)?", text):
+            raise ValueError(f"Invalid isoformat string: {text!r}")
+        return super().fromisoformat(text)
+
+
+JIRA_TIME, ADO_TIME = "2026-01-01T00:00:00.000+0000", "2026-01-01T02:03:12.88Z"
+
+
+@pytest.mark.parametrize("raw, want", [
+    (JIRA_TIME, "2026-01-01T00:00:00Z"),
+    ("2026-01-01T09:30:00.000-0530", "2026-01-01T15:00:00Z"),
+    (ADO_TIME, "2026-01-01T02:03:12Z"),
+    ("2026-01-01T02:03:12.1234567Z", "2026-01-01T02:03:12Z"),
+])
+def test_a_jira_or_ado_comment_time_reads_the_same_on_an_old_python(monkeypatch, raw, want):
+    """#737: Jira writes an offset without a colon and Azure DevOps a fraction of any length."""
+    monkeypatch.setattr(T, "datetime", OldDatetime)
+    with pytest.raises(ValueError):
+        T.datetime.fromisoformat(raw.replace("Z", "+00:00"))   # the stand-in refuses what an old Python refuses
+    assert T.ledger_ts(raw) == want
+    assert T.ready_comments({"comments": [{"body": "x", "createdAt": raw}]})[0]["createdAt"] == want
+
+
+def restamp(fx, n, ts):
+    """Give issue <n>'s one comment the time <ts>, as another tracker would write it."""
+    hits = [p for p in fx.issues.rglob("*") if p.is_file() and re.search(rf"(^|/)0*{n}\b", p.name) and "READY on" in p.read_text()]
+    assert len(hits) == 1, hits
+    text, count = re.subn(r"> \*\*[^*]+\*\* READY", f"> **{ts}** READY", hits[0].read_text())
+    assert count == 1
+    hits[0].write_text(text)
+
+
+def test_stale_days_reads_every_trackers_time_and_an_unreadable_one_stops_nothing(tmp_path, monkeypatch):
+    """#737: with `staleDays` set, one comment time the parser refused raised out of the whole queue listing."""
+    fx = Fixture(tmp_path, {"staleDays": 30})
+    ns = {}
+    for name, ts in (("jira", JIRA_TIME), ("ado", ADO_TIME), ("bad", "2026-13-45T99:99:99Z"), ("fresh", None)):
+        fx.branch(f"feature/{name}", {f"{name}.txt": "1\n"})
+        ns[name] = fx.ready(name, f"feature/{name}")
+        if ts:
+            restamp(fx, ns[name], ts)
+    monkeypatch.setattr(T, "datetime", OldDatetime)
+    q = fx.queue(now=datetime(2026, 2, 10, tzinfo=T.timezone.utc))
+    assert {name: q[n]["state"] for name, n in ns.items()} == {"jira": "stale", "ado": "stale", "bad": "queue", "fresh": "queue"}
+    assert "40 days old" in q[ns["jira"]]["note"] and "39 days old" in q[ns["ado"]]["note"]
+    assert q[ns["bad"]]["readyAt"] == ""
+
+
+def test_a_ready_is_newer_than_the_launch_by_the_clock_not_by_its_text(fx):
+    """#737: a Jira time carries the site's offset, so its text does not sort against the launch's UTC stamp."""
+    fx.branch("feature/a", {"a.txt": "1\n"})
+    n = fx.ready("a", "feature/a")
+    landed = T.git(fx.work, "rev-parse", "origin/master").stdout.strip()
+    restamp(fx, n, "2026-01-01T10:00:00.000+1000")   # midnight UTC
+    assert T.newer_ready(fx.cfg(), n, "feature/a", landed, launched="2026-01-01T05:00:00Z") is None
+    assert T.newer_ready(fx.cfg(), n, "feature/a", landed, launched="2025-12-31T23:00:00Z")["branch"] == "feature/a"
 
 
 def test_a_ready_is_noted_once_per_issue_and_comment_time_with_the_comments_time(fx):

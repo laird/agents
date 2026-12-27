@@ -11,9 +11,9 @@ object of its `.autocoder.json` (see `Config`) or from the overrides file.
 
 Tracker access goes through issue-fns.sh (`issue_list`, `issue_get`, `issue_update`,
 `issue_comment`), so every backend (github, ado, jira, file) works. The backends differ in what
-a comment carries: GitHub gives `createdAt`, ADO and Jira only a body, the file backend appends
-comments to the issue body as `> **<time>** text` blockquotes. `ready_comments()` normalises all
-three into one oldest-first list; a missing timestamp is None, never a guess.
+a comment carries: GitHub, ADO and Jira give `createdAt`, each in its own format, and the file backend
+appends comments to the issue body as `> **<time>** text` blockquotes. `ready_comments()` normalises them
+all into one oldest-first list with UTC times; a missing or unreadable timestamp is None, never a guess.
 """
 
 from __future__ import annotations
@@ -1139,12 +1139,13 @@ def _iso(ts: str) -> str:
 
 
 def ready_comments(issue: dict) -> list:
-    """Every comment of an `issue_get` result, oldest first, as {body, createdAt|None, id|None}. `id` is the
+    """Every comment of an `issue_get` result, oldest first, as {body, createdAt|None, id|None}. `createdAt` is
+    ledger_ts()'s UTC form, so two of them compare as text whatever offset the tracker writes. `id` is the
     tracker's comment id (GitHub's node id, else the comment's url), or None where the backend gives none."""
     out = []
     for c in issue.get("comments") or []:
         if isinstance(c, dict):
-            out.append({"body": c.get("body") or "", "createdAt": c.get("createdAt") or c.get("created_at") or None,
+            out.append({"body": c.get("body") or "", "createdAt": ledger_ts(c.get("createdAt") or c.get("created_at")),
                         "id": c.get("id") or c.get("url") or None})
     if out:
         return out
@@ -1156,7 +1157,7 @@ def ready_comments(issue: dict) -> list:
     for line in (issue.get("body") or "").splitlines():
         m = BLOCKQUOTE_COMMENT_RE.match(line)
         if m:
-            cur = {"body": m.group(2), "createdAt": _iso(m.group(1)), "id": None}
+            cur = {"body": m.group(2), "createdAt": ledger_ts(_iso(m.group(1))), "id": None}
             out.append(cur)
         elif cur is not None:
             cur["body"] += "\n" + (line[2:] if line.startswith("> ") else line)
@@ -2649,8 +2650,9 @@ def classify(cfg: Config, ov: Overrides, issue, picked, in_flight, skip_merge_ch
         # #450: a `retry` row re-offers a dropped tip without a re-bank; #516: so does later evidence that the
         # failure was the integration branch's (a re-offer row).
         retried = reoffer_note(cfg, issue, tip) or RETRY_DROPPED_NOTE
-    if cfg.stale_days and picked.get("createdAt"):
-        age = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(picked["createdAt"].replace("Z", "+00:00"))).days
+    posted = parse_ts(picked.get("createdAt")) if cfg.stale_days else None
+    if posted:
+        age = ((now or datetime.now(timezone.utc)) - posted).days
         if age >= cfg.stale_days:
             return ("stale", tip, f"READY is {age} days old (limit {cfg.stale_days}); re-bank to offer it again", ("", ""))
     if skip_merge_check:
@@ -2940,18 +2942,24 @@ def plan_queue(cfg: Config, in_flight=(), now=None, expected=None, log=None, lis
     return rows
 
 
+def parse_ts(ts):
+    """A tracker's time as an aware datetime in whole seconds, or None when there is none or it is unreadable.
+    Before Python 3.11 `fromisoformat` refuses an offset without a colon (Jira: `+0000`) and a fraction that is
+    not 3 or 6 digits (ADO: `.88`), so both are rewritten first (#737)."""
+    text = re.sub(r"(:\d\d)[.,]\d+", r"\1", str(ts or "").strip().replace("Z", "+00:00"))
+    text = re.sub(r"(:\d\d[+-]\d\d)(\d\d)$", r"\1:\2", text)
+    try:
+        d = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
 def ledger_ts(ts):
     """A tracker's comment time as the landing ledger writes it (`YYYY-MM-DDTHH:MM:SSZ`, UTC), or None
     when the backend gave none or something unreadable (ADO and Jira give offsets and fractions)."""
-    if not ts:
-        return None
-    try:
-        d = datetime.fromisoformat(str(ts).strip().replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if d.tzinfo is None:
-        d = d.replace(tzinfo=timezone.utc)
-    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    d = parse_ts(ts)
+    return d.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if d else None
 
 
 def note_readys(cfg: Config, rows, write):
