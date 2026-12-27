@@ -1,8 +1,8 @@
 #!/bin/bash
 source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never write the real event logs
-# tests/test_codex_issue_dir_launch.sh — `start-parallel --agent codex --issue-dir DIR` lets the
-# manager and the workers write DIR (#652). The manager's launch line used to be built before the
-# issue source was known, so its sandbox refused every comment and label.
+# tests/test_codex_issue_dir_launch.sh — a configured `issueDir` in `.autocoder.json` lets the
+# manager and the workers write that directory (#652). The manager's launch line used to be built
+# before the issue source was known, so its sandbox refused every comment and label.
 #
 # Not --paused: that never starts the manager. Runs the real launcher against a private tmux server with a stub codex that records its argv.
 set -u
@@ -45,8 +45,11 @@ start() {  # start <name> [agent] [issue dir]: a one-worker swarm in $T/<name>; 
   mkdir -p "$p"; git -C "$p" init -q -b main . && git -C "$p" commit -q --allow-empty -m init
   # A local origin: the shell loop's claim fetches it before it starts codex (#654).
   git init -q --bare "$p.git" && git -C "$p" remote add origin "$p.git" && git -C "$p" push -q origin main
+  # issueDir in .autocoder.json is the only route to a custom file-backend directory (#718/#727):
+  # no --issue-source/--issue-dir CLI flags.
+  printf '{"issueSource":"file","issueDir":"%s"}' "${3:-$T/shared issues}" > "$p/.autocoder.json"
   OUT=$(cd "$p" && AUTOCODER_MANAGER_PID_WAIT=1 bash "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent "${2:-codex}" \
-    --issue-source file --issue-dir "${3:-$T/shared issues}" 2>&1 </dev/null) && RC=0 || RC=$?
+    2>&1 </dev/null) && RC=0 || RC=$?
 }
 
 argv_in() {  # argv_in <dir>: the argv of the codex started there, once there is one
@@ -61,7 +64,7 @@ argv_in() {  # argv_in <dir>: the argv of the codex started there, once there is
 check() {  # check <who> <dir>
   local got; got=$(argv_in "$2")
   case "$got" in
-    *"[--add-dir][$T/shared issues]"*) ok "$1 may write the --issue-dir directory" ;;
+    *"[--add-dir][$T/shared issues]"*) ok "$1 may write the configured issueDir directory" ;;
     *) bad "$1 was started with '${got:-nothing}': $(tail -5 <<< "$OUT")" ;;
   esac
 }
@@ -90,7 +93,7 @@ ISSUE_DIR_PATH="$T/shared issues" python3 -I "$SCRIPTS/issues-file.py" create --
 start loop
 check "the worker loop" "$T/loop-wt-1"
 
-echo "an --issue-dir through a link planted in the checkout (#715)"
+echo "a configured issueDir through a link planted in the checkout (#715)"
 # The approval is refused, and it is checked before anything is created: the link's target
 # must not get the directory made in it on the way to the refusal.
 mkdir -p "$T/planted" "$T/elsewhere"; ln -s "$T/elsewhere" "$T/planted/link"
@@ -106,8 +109,8 @@ for a in codex gemini; do
   start "planted-$a" "$a" "$T/planted-$a/link/issues"
   [ "$RC" -ne 0 ] && ok "$a: the launch exits non-zero" || bad "$a: the launch went ahead: $(tail -5 <<< "$OUT")"
   case "$OUT" in *"Not launching"*) ok "$a: and says why" ;; *) bad "$a: no reason given: $(tail -5 <<< "$OUT")" ;; esac
-  [ ! -e "$T/planted-$a-wt-1" ] && ok "$a: and makes no worktree" || bad "$a: a worktree was made for a refused --issue-dir"
-  [ ! -e "$T/planted-$a/.autocoder/swarm" ] && ok "$a: and records no swarm" || bad "$a: a swarm manifest was written for a refused --issue-dir"
+  [ ! -e "$T/planted-$a-wt-1" ] && ok "$a: and makes no worktree" || bad "$a: a worktree was made for a refused issueDir"
+  [ ! -e "$T/planted-$a/.autocoder/swarm" ] && ok "$a: and records no swarm" || bad "$a: a swarm manifest was written for a refused issueDir"
   [ ! -e "$T/elsewhere-$a/issues" ] && ok "$a: and creates nothing at its target" || bad "$a: the launch created $T/elsewhere-$a/issues through the planted link"
 done
 
@@ -130,18 +133,18 @@ repo() {  # repo <name>: a checkout in $T/<name> with a planted link, $T/<name>/
   ln -s "$p-elsewhere" "$p/link"
 }
 repo cfg; printf '{"issueSource":"file","issueDir":"link/issues"}' > "$T/cfg/.autocoder.json"
-launch cfg; refused "configured issue source" cfg
+launch cfg; refused "issueDir in .autocoder.json" cfg
 OUT=$(cd "$T/cfg" && bash "$SCRIPTS/add-worker.sh" 1 --mux tmux --agent gemini --no-attach 2>&1 </dev/null) && RC=0 || RC=$?
 [ "$RC" -ne 0 ] && ok "add-worker with no manifest refuses the configured link" || bad "add-worker launched through it: $(tail -5 <<< "$OUT")"
 case "$OUT" in *"Not launching"*"configured issue source"*) ok "and names the route" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
 [ ! -e "$T/cfg-wt-1" ] && ok "and makes no worktree" || bad "add-worker made $T/cfg-wt-1"
-repo env; ISSUE_SOURCE=file ISSUE_DIR_PATH="$T/env/link/issues" launch env; refused "environment issue source" env
 repo dflt; mv "$T/dflt/link" "$T/dflt/.issues"   # the default issue dir is itself a planted link
 printf '{"issueSource":"file"}' > "$T/dflt/.autocoder.json"
 launch dflt; refused "configured issue source" dflt
 [ -z "$(ls -A "$T/dflt-elsewhere")" ] && ok "a symlinked default .issues gets nothing written through it" || bad "the launch wrote through $T/dflt/.issues"
 repo loopy; ln -s "$T/loop-b" "$T/loop-a"; ln -s "$T/loop-a" "$T/loop-b"
-ISSUE_SOURCE=file ISSUE_DIR_PATH="$T/loop-a/issues" launch loopy
+printf '{"issueSource":"file","issueDir":"%s"}' "$T/loop-a/issues" > "$T/loopy/.autocoder.json"
+launch loopy
 [ "$RC" -ne 0 ] && ok "a link walk that cannot finish stops the launch (fail closed)" || bad "a looping issue dir was launched: $(tail -5 <<< "$OUT")"
 case "$OUT" in *"cannot resolve"*) ok "and says it could not check it" ;; *) bad "no reason given: $(tail -5 <<< "$OUT")" ;; esac
 

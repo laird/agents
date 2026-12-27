@@ -82,10 +82,11 @@ else
 
   git -C "$TMPROOT/proj" init -q -b main .
   git -C "$TMPROOT/proj" commit -q --allow-empty -m init
+  printf '{"issueSource":"file","issueDir":"%s"}' "$TMPROOT/issues" > "$TMPROOT/proj/.autocoder.json"
 
   OUT=$(cd "$TMPROOT/proj" && PATH="$TMPROOT/bin:$PATH" \
     bash "$SP" 2 --mux tmux --agent claude --no-worktrees --paused \
-      --issue-source file --issue-dir "$TMPROOT/issues" 2>&1) || true
+      2>&1) || true
   SESSION="claude-proj"
 
   tmux has-session -t "$SESSION" 2>/dev/null \

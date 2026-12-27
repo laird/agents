@@ -72,6 +72,7 @@ tmux new-session -d -s keepalive
 
 git -C "$TMPROOT/proj" init -q -b main .
 git -C "$TMPROOT/proj" commit -q --allow-empty -m init
+printf '{"issueSource":"file","issueDir":"%s"}' "$TMPROOT/issues" > "$TMPROOT/proj/.autocoder.json"
 
 SESSION="gemini-proj"
 marker_for() {  # marker_for <cwd> -> marker recorded by the agent started there
@@ -93,7 +94,7 @@ wait_for_agent() {  # wait_for_agent <cwd>
 # ── 2. start-parallel: each worker carries its own session and number ──────
 OUT=$(cd "$TMPROOT/proj" && PATH="$TMPROOT/bin:$PATH" AUTOCODER_MANAGER_PID_WAIT=1 \
   bash "$SCRIPTS/start-parallel-agents.sh" 2 --mux tmux --agent gemini --paused \
-    --issue-source file --issue-dir "$TMPROOT/issues" 2>&1 </dev/null) || true
+    2>&1 </dev/null) || true
 tmux has-session -t "$SESSION" 2>/dev/null && ok "start-parallel created the swarm session" \
   || bad "no swarm session: $(tail -5 <<<"$OUT")"
 

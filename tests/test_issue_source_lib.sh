@@ -25,34 +25,38 @@ cat > "$MAIN/.autocoder.json" <<JSON
 {"issueSource":"file","issueDir":"configured-issues"}
 JSON
 
-resolve_effective_issue_source "" "" "$MAIN"
+resolve_effective_issue_source "" "$MAIN"
 assert_eq "$ISSUE_SOURCE" "file" "configured issue source"
 assert_eq "$ISSUE_SOURCE_ORIGIN" "configured" "configured origin"
 assert_eq "$ISSUE_DIR_PATH" "$MAIN/configured-issues" "configured issue dir"
+assert_eq "$ISSUE_DIR_ORIGIN" "configured" "configured issue dir origin"
 
-resolve_effective_issue_source github "" "$MAIN"
+resolve_effective_issue_source github "$MAIN"
 assert_eq "$ISSUE_SOURCE" "github" "CLI source overrides configured source"
 assert_eq "$ISSUE_SOURCE_ORIGIN" "cli" "CLI origin"
 
-resolve_effective_issue_source file "$MAIN/local-issues" "$MAIN"
-assert_eq "$ISSUE_SOURCE" "file" "CLI file source"
-assert_eq "$ISSUE_DIR_PATH" "$MAIN/local-issues" "CLI issue dir"
-
 rm "$MAIN/.autocoder.json"
+# issueDir in .autocoder.json is the only route to a custom file-backend directory
+# (#718): no --issue-dir CLI argument and no ISSUE_DIR_PATH environment override.
+# With neither .autocoder.json nor a configured dir, the default .issues is used
+# even when ISSUE_SOURCE and ISSUE_DIR_PATH are already exported in the environment
+# (a stale value from an earlier call or a parent process must not leak through).
 # VAR=val function syntax in bash reverts exported vars after the call; export explicitly.
 export ISSUE_SOURCE=file
 export ISSUE_DIR_PATH="$MAIN/env-issues"
-resolve_effective_issue_source "" "" "$MAIN"
+resolve_effective_issue_source "" "$MAIN"
 assert_eq "$ISSUE_SOURCE" "file" "environment source fallback"
 assert_eq "$ISSUE_SOURCE_ORIGIN" "environment" "environment origin"
-assert_eq "$ISSUE_DIR_PATH" "$MAIN/env-issues" "environment issue dir"
+assert_eq "$ISSUE_DIR_PATH" "$MAIN/.issues" "ISSUE_DIR_PATH in the environment is no longer read as an override"
+assert_eq "$ISSUE_DIR_ORIGIN" "default" "default issue dir origin"
+unset ISSUE_SOURCE ISSUE_DIR_PATH
 
 # A genuinely custom (non-built-in) configured source still routes through the
 # ISSUE_BACKEND escape hatch.
 cat > "$MAIN/.autocoder.json" <<JSON
 {"issueSource":"linear","issueBackend":"linear-script"}
 JSON
-resolve_effective_issue_source "" "" "$MAIN"
+resolve_effective_issue_source "" "$MAIN"
 assert_eq "$ISSUE_SOURCE" "linear" "custom configured source preserved"
 assert_eq "$ISSUE_BACKEND" "linear-script" "custom backend preserved"
 
@@ -61,26 +65,15 @@ assert_eq "$ISSUE_BACKEND" "linear-script" "custom backend preserved"
 cat > "$MAIN/.autocoder.json" <<JSON
 {"issueSource":"jira"}
 JSON
-resolve_effective_issue_source "" "" "$MAIN"
+resolve_effective_issue_source "" "$MAIN"
 assert_eq "$ISSUE_SOURCE" "jira" "jira configured source preserved"
 assert_eq "$ISSUE_BACKEND" "" "jira needs no custom backend override"
 
 # jira is also accepted as a --issue-source CLI value.
-resolve_effective_issue_source jira "" "$MAIN"
+resolve_effective_issue_source jira "$MAIN"
 assert_eq "$ISSUE_SOURCE" "jira" "jira accepted as CLI source"
 
-# #714: a relative --issue-dir is relative to the operator's logical $PWD, so a link the
-# operator stands in is still in the path for agent_issue_dir_allow to see.
-mkdir -p "$TMP/victim"; ln -s "$TMP/victim" "$MAIN/planted"
-got=$(cd "$MAIN/planted" && resolve_effective_issue_source file "x" "$MAIN" && printf '%s' "$ISSUE_DIR_PATH")
-assert_eq "$got" "$MAIN/planted/x" "relative CLI issue dir keeps the logical path through a link"
-got=$(cd "$MAIN/planted" && resolve_effective_issue_source file "../x" "$MAIN" && printf '%s' "$ISSUE_DIR_PATH")
-assert_eq "$got" "$MAIN/x" "relative CLI issue dir with .. is logical, as cd is"
-got=$(cd "$MAIN/planted" && PWD=/nowhere resolve_effective_issue_source file "x" "$MAIN" && printf '%s' "$ISSUE_DIR_PATH")
-assert_eq "$got" "$(cd "$TMP/victim" && pwd -P)/x" "a PWD that is not the current directory is not used"
-rm "$MAIN/planted"
-
-if resolve_effective_issue_source notreal "" "$MAIN" 2>/dev/null; then
+if resolve_effective_issue_source notreal "$MAIN" 2>/dev/null; then
   echo "FAIL: unsupported CLI issue source should fail" >&2
   exit 1
 fi

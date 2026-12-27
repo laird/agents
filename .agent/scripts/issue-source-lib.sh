@@ -63,16 +63,15 @@ PY
 
 resolve_effective_issue_source() {
   local cli_source="${1:-}"
-  local cli_dir="${2:-}"
-  local main_worktree="${3:-$(resolve_main_worktree)}"
+  local main_worktree="${2:-$(resolve_main_worktree)}"
   local config_file="$main_worktree/.autocoder.json"
   local configured_source configured_dir configured_backend
   local env_source="${ISSUE_SOURCE:-}"
-  local env_dir="${ISSUE_DIR_PATH:-}"
   local env_backend="${ISSUE_BACKEND:-}"
 
   ISSUE_SOURCE=""
   ISSUE_DIR_PATH=""
+  ISSUE_DIR_ORIGIN=""
   ISSUE_BACKEND=""
   ISSUE_SOURCE_ORIGIN=""
 
@@ -102,20 +101,18 @@ resolve_effective_issue_source() {
     return 1
   fi
 
-  if [ -n "$cli_dir" ] && [ "$ISSUE_SOURCE" != "file" ]; then
-    echo "❌ --issue-dir is only valid with --issue-source file." >&2
-    return 2
-  fi
-
+  # issueDir in .autocoder.json is the single source of truth for the file backend's
+  # directory (#718): no --issue-dir CLI flag and no ISSUE_DIR_PATH environment
+  # override. ISSUE_DIR_ORIGIN tells a caller whether the operator named a custom
+  # directory ("configured") or got the default, so it can decide whether to run the
+  # Codex allow-list step (agent_issue_dir_allow) that a non-default directory needs.
   if [ "$ISSUE_SOURCE" = "file" ]; then
-    if [ -n "$cli_dir" ]; then
-      ISSUE_DIR_PATH=$(_issue_source_abs_path "$cli_dir")
-    elif [ "$ISSUE_SOURCE_ORIGIN" = "environment" ] && [ -n "$env_dir" ]; then
-      ISSUE_DIR_PATH=$(_issue_source_abs_path "$env_dir")
-    elif [ -n "$configured_dir" ]; then
+    if [ -n "$configured_dir" ]; then
       ISSUE_DIR_PATH=$(_issue_source_abs_path "$configured_dir" "$main_worktree")
+      ISSUE_DIR_ORIGIN="configured"
     else
       ISSUE_DIR_PATH="$main_worktree/.issues"
+      ISSUE_DIR_ORIGIN="default"
     fi
   fi
 
@@ -129,6 +126,7 @@ resolve_effective_issue_source() {
 
   export ISSUE_SOURCE ISSUE_SOURCE_ORIGIN
   [ -n "$ISSUE_DIR_PATH" ] && export ISSUE_DIR_PATH
+  [ -n "$ISSUE_DIR_ORIGIN" ] && export ISSUE_DIR_ORIGIN
   [ -n "$ISSUE_BACKEND" ] && export ISSUE_BACKEND
   return 0
 }

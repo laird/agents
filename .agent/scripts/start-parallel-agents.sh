@@ -12,7 +12,6 @@
 #                          (the caller — e.g. the idle sentinel — owns the
 #                          dispatch). Implies --no-worktrees.
 #   --issue-source file|github|jira|ado  Issue backend for this swarm run
-#   --issue-dir PATH       File issue directory when --issue-source file
 #   --no-worktrees         Run all agents in the same directory
 #
 # Examples:
@@ -52,7 +51,6 @@ MUX=""
 AGENT=""
 MANAGER_ONLY=false
 CLI_ISSUE_SOURCE=""
-CLI_ISSUE_DIR=""
 
 # Parse arguments
 while [[ $# -gt 0 ]]; do
@@ -77,10 +75,6 @@ while [[ $# -gt 0 ]]; do
       CLI_ISSUE_SOURCE="$2"
       shift 2
       ;;
-    --issue-dir)
-      CLI_ISSUE_DIR="$2"
-      shift 2
-      ;;
     [0-9]*)
       NUM_AGENTS="$1"
       shift
@@ -96,7 +90,6 @@ while [[ $# -gt 0 ]]; do
       echo "                         (the caller — e.g. the idle sentinel — owns the"
       echo "                         dispatch). Implies --no-worktrees."
       echo "  --issue-source file|github|jira|ado  Issue backend for this swarm run"
-      echo "  --issue-dir PATH       File issue directory when --issue-source file"
       echo "  --no-worktrees         Run all agents in the same directory"
       echo ""
       echo "Examples:"
@@ -297,20 +290,17 @@ CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH=
 # Resolve the backend once, in the dispatcher, and propagate it to every worker
 # below via issue_env_exports. Workers also source issue-config.sh, which reads
 # .autocoder.json per worktree — but that only agrees with the dispatcher by
-# coincidence. With `--issue-dir` the dispatcher's directory exists nowhere in
-# config, so without this propagation workers resolve a different issue store
-# than the one the swarm was pointed at.
-resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_main_worktree)" || exit 1
-# Whatever route set it (--issue-dir, ISSUE_DIR_PATH, issueDir in .autocoder.json, the
-# default .issues), a file-backend issue directory reached through a link planted inside a
-# checkout, or one that cannot be resolved, stops the launch (#717): every worker would
+# coincidence: without this propagation workers could resolve a different issue
+# store than the one the swarm was pointed at.
+resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$(resolve_main_worktree)" || exit 1
+# Whatever route set it (issueDir in .autocoder.json, or the default .issues), a
+# file-backend issue directory reached through a link planted inside a checkout,
+# or one that cannot be resolved, stops the launch (#717): every worker would
 # read and write through that link.
 if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  _issue_dir_from="the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source"
-  [ -z "$CLI_ISSUE_DIR" ] || _issue_dir_from="--issue-dir $CLI_ISSUE_DIR"
-  agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "$_issue_dir_from" || exit 1
+  agent_issue_dir_launch_check "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" "the ${ISSUE_SOURCE_ORIGIN/cli/command-line} issue source" || exit 1
 fi
 
 # Remember this swarm root for reboot recovery (#275): on a tmux host nothing

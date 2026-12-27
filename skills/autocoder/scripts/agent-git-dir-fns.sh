@@ -59,7 +59,8 @@ agent_git_dir() {
 # come from the repository, or be edited by an agent working in the main checkout, so
 # an issueDir of / or $HOME (or a symlinked .issues) must not widen the sandbox. Any
 # other directory needs the operator: AUTOCODER_CODEX_ISSUE_DIR=<that directory>, or
-# `start-parallel --issue-dir`, which records it (agent_issue_dir_allow).
+# an issueDir configured in .autocoder.json, which the launch itself records
+# (agent_issue_dir_allow, #727).
 # python3 -I: this runs outside the sandbox, usually inside the repository, and a
 # json.py there must not be imported.
 agent_issue_dir() {
@@ -90,7 +91,7 @@ elif not source and os.environ.get("ISSUE_SOURCE") == "file":
     [ -z "${AUTOCODER_CODEX_ISSUE_DIR:-}" ] || allowed=$(cd "$AUTOCODER_CODEX_ISSUE_DIR" 2>/dev/null && pwd -P) || allowed=""
     if [ "$dir" != "$allowed" ] \
        && ! grep -qxF -- "$main"$'\t'"$dir" "$(_agent_issue_dir_record)" 2>/dev/null; then
-      echo "⚠️  Not granting Codex the issue directory $dir: it is not $main/.issues. Codex cannot claim issues there unless you set AUTOCODER_CODEX_ISSUE_DIR to it, or start the swarm with --issue-dir." >&2
+      echo "⚠️  Not granting Codex the issue directory $dir: it is not $main/.issues. Codex cannot claim issues there unless you set AUTOCODER_CODEX_ISSUE_DIR to it, or configure it as issueDir in .autocoder.json." >&2
       return 0
     fi
   fi
@@ -180,10 +181,10 @@ agent_issue_dir_allow() {
 }
 
 # agent_issue_dir_launch_check <main checkout> <dir> <where it came from>: the check every
-# launch runs on the issue directory, whatever set it (#717): --issue-dir, ISSUE_DIR_PATH,
-# issueDir in .autocoder.json, the default .issues, or issueDir in the swarm manifest, which
-# a worker can edit and so is checked again on each read. Prints why and returns 1 when the
-# launch must stop: a planted link, or a path that cannot be resolved (fail closed).
+# launch runs on the issue directory, whatever set it (#717): issueDir in .autocoder.json,
+# the default .issues, or issueDir in the swarm manifest, which a worker can edit and so is
+# checked again on each read. Prints why and returns 1 when the launch must stop: a planted
+# link, or a path that cannot be resolved (fail closed).
 agent_issue_dir_launch_check() {
   local rc=0
   agent_issue_dir_check "$1" "$2" >/dev/null || rc=$?

@@ -63,6 +63,7 @@ tmux new-session -d -s keepalive
 
 git -C "$PROJ" init -q -b main .
 git -C "$PROJ" commit -q --allow-empty -m init
+printf '{"issueSource":"file","issueDir":"%s"}' "$TMPROOT/issues" > "$PROJ/.autocoder.json"
 
 started_in() {  # started_in <dir> -> 0 once an agent has recorded <dir>
   local n=0 f
@@ -78,7 +79,7 @@ started_in() {  # started_in <dir> -> 0 once an agent has recorded <dir>
 # ── start-parallel ─────────────────────────────────────────────────────────
 OUT=$(cd "$PROJ" && PATH="$TMPROOT/bin:$PATH" AUTOCODER_MANAGER_PID_WAIT=1 \
   bash "$SCRIPTS/start-parallel-agents.sh" 2 --mux tmux --agent gemini --paused \
-    --issue-source file --issue-dir "$TMPROOT/issues" 2>&1 </dev/null) || true
+    2>&1 </dev/null) || true
 for n in 1 2; do
   started_in "$PROJ-wt-$n" && ok "start-parallel worker $n started in its quoted worktree" \
     || bad "start-parallel worker $n never started in '$PROJ-wt-$n': $(tail -5 <<<"$OUT")"

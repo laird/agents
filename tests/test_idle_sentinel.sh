@@ -987,10 +987,10 @@ DIALOG
   # Strict: the launcher would otherwise probe other agents' logins, and on a
   # host with mise those probes run real CLIs (and let mise install them) under
   # the fake HOME; a later section's pane would then start a real claude.
+  # new_project already wrote .autocoder.json with issueSource file and issueDir "$P/.issues" (#727).
   ( cd "$P" && env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
       AUTOCODER_STRICT_AGENT=1 \
-      bash "$SCRIPTS/start-parallel-agents.sh" --manager-only --mux tmux --agent claude \
-      --issue-source file --issue-dir "$P/.issues" </dev/null ) >/dev/null 2>&1
+      bash "$SCRIPTS/start-parallel-agents.sh" --manager-only --mux tmux --agent claude </dev/null ) >/dev/null 2>&1
   MF=$(manifest_path_for_session "$P" "$SESSION")
   if [ -f "$MF" ]; then
     ok "--manager-only wrote the swarm manifest"

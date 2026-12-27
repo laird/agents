@@ -8,7 +8,6 @@
 #   --mux tmux|cmux|herdr  Terminal multiplexer to use (default: auto-detect)
 #   --agent claude|gemini|codex|droid|pi|grok  Agent framework (default: the first one that can run, in agentPreference order; an --agent that is out of quota or logged out falls back the same way)
 #   --issue-source file|github|jira|ado  Issue backend for this swarm run
-#   --issue-dir PATH       File issue directory when --issue-source file
 #   --route self|manager   Issue-routing mode (default: self). In manager mode
 #                          workers do NOT self-claim: they idle at a ready prompt
 #                          and only act on a manager-dispatched /autocoder:fix <N>.
@@ -64,7 +63,6 @@ PAUSED=false
 MANAGER_ONLY=false
 NO_ATTACH=false
 CLI_ISSUE_SOURCE=""
-CLI_ISSUE_DIR=""
 ROUTE="self"
 
 # Parse arguments
@@ -98,10 +96,6 @@ while [[ $# -gt 0 ]]; do
       CLI_ISSUE_SOURCE="$2"
       shift 2
       ;;
-    --issue-dir)
-      CLI_ISSUE_DIR="$2"
-      shift 2
-      ;;
     --route)
       ROUTE="$2"
       shift 2
@@ -121,7 +115,6 @@ while [[ $# -gt 0 ]]; do
       echo "  --mux tmux|cmux|herdr  Terminal multiplexer (default: auto-detect)"
       echo "  --agent claude|gemini|codex|droid|pi|grok  Agent framework (default: the first one that can run, in agentPreference order; an --agent that is out of quota or logged out falls back the same way)"
       echo "  --issue-source file|github|jira|ado  Issue backend for this swarm run"
-      echo "  --issue-dir PATH       File issue directory when --issue-source file"
       echo "  --route self|manager   Issue-routing mode (default: self). In manager mode"
       echo "                         workers do NOT self-claim — they idle at a ready prompt"
       echo "                         and only act on a manager-dispatched /autocoder:fix <N>."
@@ -364,25 +357,27 @@ SESSION_NAME="${AGENT}-${PROJECT_NAME}"
 # With no commits git prints HEAD and still fails: replace that output, don't add to it (#725).
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 
-resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR" "$(resolve_main_worktree)" || exit 1
+resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$(resolve_main_worktree)" || exit 1
 # Every route to a file-backend issue directory is checked for a planted link before the
-# launch (#717): --issue-dir, ISSUE_DIR_PATH, issueDir in .autocoder.json and the default
-# .issues. A link planted in a checkout, or a path that cannot be resolved, stops the launch
-# (#716), since every agent, and issues-file.py on its first write, would go through it.
-# --issue-dir is also the operator naming the directory, so a sandboxed Codex may write it,
-# in this swarm and in workers restarted later (#652): recorded whatever the agent, because
-# quota failover can move the swarm to Codex. Checked before it is created (#715).
+# launch (#717): issueDir in .autocoder.json and the default .issues. A link planted in a
+# checkout, or a path that cannot be resolved, stops the launch (#716), since every agent,
+# and issues-file.py on its first write, would go through it.
+# A configured (non-default) issueDir is the operator naming the directory, so a sandboxed
+# Codex may write it, in this swarm and in workers restarted later (#652): recorded whatever
+# the agent, because quota failover can move the swarm to Codex. Checked before it is
+# created (#715). (#718: issueDir in .autocoder.json is the only route to a custom
+# directory now, so this is the only case that reaches the allow-list.)
 if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
   # shellcheck source=agent-git-dir-fns.sh
   source "$SCRIPT_DIR/agent-git-dir-fns.sh"
-  if [ -n "$CLI_ISSUE_DIR" ]; then
+  if [ "$ISSUE_DIR_ORIGIN" = "configured" ]; then
     _issue_dir_rc=0
     agent_issue_dir_allow "$(resolve_main_worktree)" "$ISSUE_DIR_PATH" || _issue_dir_rc=$?
     case $_issue_dir_rc in
       0) mkdir -p "$ISSUE_DIR_PATH" ;;
       3) echo "⚠️  Could not record $ISSUE_DIR_PATH as writable by Codex; its workers may be unable to claim issues" >&2
          mkdir -p "$ISSUE_DIR_PATH" ;;
-      *) agent_issue_dir_refusal "$_issue_dir_rc" "$ISSUE_DIR_PATH" "--issue-dir $CLI_ISSUE_DIR"
+      *) agent_issue_dir_refusal "$_issue_dir_rc" "$ISSUE_DIR_PATH" "issueDir in .autocoder.json"
          exit 1 ;;
     esac
   else

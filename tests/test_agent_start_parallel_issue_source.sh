@@ -7,7 +7,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"
 # The two copies legitimately differ (Antigravity launch mechanics, ANTIGRAVITY_*
 # env names), so the packager keeps the .agent copy hand-maintained (`local`,
 # #153) and a byte comparison would fail forever. What must match is behaviour:
-# the same --issue-source/--issue-dir CLI surface, the dispatcher resolving the
+# the same --issue-source CLI surface (and no --issue-dir, #727), the dispatcher resolving the
 # backend once, and the result reaching EVERY pane it launches, on every
 # multiplexer. Each is a separate way to be half-wired, so each is asserted.
 
@@ -22,19 +22,22 @@ bad() { echo "FAIL: $1"; FAIL=$((FAIL + 1)); }
 # --help exits during argument parsing, before any multiplexer or worktree is
 # touched, so running it is hermetic. Real output beats grepping the source: a
 # flag can be documented in a comment and still not be parsed.
+# issueDir in .autocoder.json is the only route to a custom file-backend
+# directory now (#718/#727): neither copy takes --issue-dir any more.
 for side in "plugin:$PLUGIN" "agent:$AGENT"; do
   label="${side%%:*}"; f="${side#*:}"
   help_out=$(bash "$f" --help 2>&1) || true
-  for flag in --issue-source --issue-dir; do
-    echo "$help_out" | grep -qF -- "$flag" && ok "$label --help documents $flag" || bad "$label --help lacks $flag"
-  done
+  echo "$help_out" | grep -qF -- --issue-source && ok "$label --help documents --issue-source" || bad "$label --help lacks --issue-source"
+  echo "$help_out" | grep -qF -- --issue-dir && bad "$label --help still documents --issue-dir" || ok "$label --help no longer documents --issue-dir"  # magic-ok: checking free-form --help text for the absence of a removed flag
 done
 
 # Parsed, resolved, exported.
-for needle in 'source "$SCRIPT_DIR/issue-source-lib.sh"' '--issue-source)' '--issue-dir)' \
-              'resolve_effective_issue_source "$CLI_ISSUE_SOURCE" "$CLI_ISSUE_DIR"' 'issue_env_exports'; do
+for needle in 'source "$SCRIPT_DIR/issue-source-lib.sh"' '--issue-source)' \
+              'resolve_effective_issue_source "$CLI_ISSUE_SOURCE"' 'issue_env_exports'; do
   grep -qF -- "$needle" "$AGENT" && ok "agent copy has: $needle" || bad "agent copy is missing: $needle"
 done
+# magic-ok: checking the source for the absence of the removed flag's parse arm, not a delimited marker
+grep -qF -- '--issue-dir)' "$AGENT" && bad "agent copy still parses --issue-dir" || ok "agent copy no longer parses --issue-dir"
 [ -f "$ROOT/.agent/scripts/issue-source-lib.sh" ] && ok ".agent/scripts ships issue-source-lib.sh" || bad ".agent/scripts/issue-source-lib.sh missing"
 
 # Every multiplexer branch propagates the env. Split the script at its MUX

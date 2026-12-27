@@ -793,8 +793,7 @@ start-parallel [num_workers] [options]
 | `num_workers` | number | Worker count. Defaults to `3`. |
 | `--mux` | `tmux`, `cmux`, `herdr` | Terminal multiplexer. Auto-detects when omitted. |
 | `--agent` | `claude`, `gemini`, `codex`, `droid`, `pi`, `grok` | Agent framework. Auto-detects when omitted. Quota failover walks `claude`, `codex`, `grok`, then the others. |
-| `--issue-source` | `file`, `github` | Issue backend for this swarm run. |
-| `--issue-dir` | path | File issue directory when using `--issue-source file`. |
+| `--issue-source` | `file`, `github` | Issue backend for this swarm run. The file backend's directory comes from `issueDir` in `.autocoder.json`, never a flag. |
 | `--paused`, `--no-start` | flag | Create the swarm but do not start workers pulling issues. |
 | `--no-worktrees` | flag | Run workers in the current directory instead of separate git worktrees. |
 
@@ -832,7 +831,7 @@ These are the key commands for managing the parallel agent lifecycle:
 
 | Command | Purpose | Usage |
 |---------|---------|-------|
-| `start-parallel` | **Start** parallel agent system | `[num_workers] [--mux tmux\|cmux\|herdr] [--agent claude\|gemini\|codex\|droid\|pi\|grok] [--issue-source file\|github] [--issue-dir PATH] [--paused] [--no-worktrees]` |
+| `start-parallel` | **Start** parallel agent system | `[num_workers] [--mux tmux\|cmux\|herdr] [--agent claude\|gemini\|codex\|droid\|pi\|grok] [--issue-source file\|github] [--paused] [--no-worktrees]` |
 | `add-worker` | **Add and start** one or more workers | `[count] [--mux tmux\|cmux\|herdr] [--agent claude\|gemini\|codex\|droid\|grok] [--no-worktrees]` |
 | `remove-worker` | **Stop** one or more workers | `WORKER_NUMBER [WORKER_NUMBER ...] [--mux tmux\|cmux\|herdr] [--agent claude\|gemini\|codex\|droid\|grok] [--remove-worktree]` |
 | `join-parallel` | **Join** (rejoin) existing session | `[--mux tmux\|cmux\|herdr] [session_name]` |
@@ -933,7 +932,7 @@ The plugin includes utility scripts in `scripts/` directory for automating commo
 
 | Script | Purpose | Usage |
 |--------|---------|-------|
-| `start-parallel` | Launch multi-agent session (tmux/cmux/herdr) | `start-parallel [num_workers] [--mux tmux\|cmux\|herdr] [--agent claude\|gemini\|codex\|droid\|pi\|grok] [--issue-source file\|github] [--issue-dir PATH] [--paused]` |
+| `start-parallel` | Launch multi-agent session (tmux/cmux/herdr) | `start-parallel [num_workers] [--mux tmux\|cmux\|herdr] [--agent claude\|gemini\|codex\|droid\|pi\|grok] [--issue-source file\|github] [--paused]` |
 | `add-worker` | Add and start one or more workers | `add-worker [count] [--mux tmux\|cmux\|herdr] [--agent claude\|gemini\|codex\|droid\|grok]` |
 | `remove-worker` | Stop one or more workers | `remove-worker WORKER_NUMBER [WORKER_NUMBER ...] [--mux tmux\|cmux\|herdr] [--agent claude\|gemini\|codex\|droid\|grok] [--remove-worktree]` |
 | `join-parallel` | Rejoin existing session (tmux/cmux) | `join-parallel [--mux tmux\|cmux] [session_name]` |

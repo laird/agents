@@ -53,12 +53,13 @@ tmux new-session -d -s keepalive
 
 git -C "$TMPROOT/proj" init -q -b main .
 git -C "$TMPROOT/proj" commit -q --allow-empty -m init
+printf '{"issueSource":"file","issueDir":"%s"}' "$TMPROOT/issues" > "$TMPROOT/proj/.autocoder.json"
 
 # ── 1. A live (non-paused) launch writes the manifest ──────────────────────
 # The stub agent never shows the manager marker; do not wait 15s for it.
 OUT=$(cd "$TMPROOT/proj" && PATH="$TMPROOT/bin:$PATH" AUTOCODER_MANAGER_PID_WAIT=1 \
   bash "$SP" 3 --mux tmux --agent claude --no-worktrees \
-    --issue-source file --issue-dir "$TMPROOT/issues" 2>&1 </dev/null) || true
+    2>&1 </dev/null) || true
 SESSION="claude-proj"
 tmux has-session -t "$SESSION" 2>/dev/null && ok "live swarm session created" \
   || bad "no swarm session: $(tail -5 <<<"$OUT")"

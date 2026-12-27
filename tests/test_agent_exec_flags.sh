@@ -119,15 +119,6 @@ mkdir -p "$SHARED/y"; (cd "$TMP" && CDPATH="$MAIN" allow "$MAIN" "planted/y") 2>
 is "a relative dir is not looked up on CDPATH, past the walk" "$(cut -f2 "$XDG_STATE_HOME/autocoder/codex-issue-dirs" 2>/dev/null)" "$TMP/planted/y"
 rmdir "$SHARED/y"; rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
 rmdir "$TMP/x"
-# The operator stands in a planted link and names a relative --issue-dir (#714).
-rm -f "$XDG_STATE_HOME/autocoder/codex-issue-dirs"
-mkdir -p "$SHARED/x"
-printf '{"issueSource":"file"}' > "$MAIN/.autocoder.json"
-(cd "$MAIN/planted" && source "$REPO_ROOT/plugins/autocoder/scripts/issue-source-lib.sh" \
-  && resolve_effective_issue_source file x "$MAIN" && allow "$MAIN" "$ISSUE_DIR_PATH") 2>/dev/null
-is "a relative --issue-dir from inside a planted link is refused" "$?" 2
-is "and nothing is recorded" "$(cat "$XDG_STATE_HOME/autocoder/codex-issue-dirs" 2>/dev/null)" ""
-rmdir "$SHARED/x"
 printf '{"issueSource":"file","issueDir":"%s"}' "$SHARED" > "$MAIN/.autocoder.json"
 # #715: the approval is the resolution, in one pass, and creates nothing. A directory that
 # does not exist yet is approved where the walk ends; one through a planted link is not made.
