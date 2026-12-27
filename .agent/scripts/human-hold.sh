@@ -256,8 +256,12 @@ def epoch(ts):
     if not isinstance(ts, str) or not ts:
         return None
     from datetime import datetime, timezone
+    # As parse_ts() in train_lib.py: before Python 3.11 fromisoformat refuses an offset without a colon
+    # (Jira: +0000) and a fraction that is not 3 or 6 digits (#740).
+    text = re.sub(r"(:\d\d)[.,]\d+", r"\1", ts.strip().replace("Z", "+00:00"))
+    text = re.sub(r"(:\d\d[+-]\d\d)(\d\d)$", r"\1:\2", text)
     try:
-        d = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+        d = datetime.fromisoformat(text)
     except ValueError:
         return None
     if d.tzinfo is None:

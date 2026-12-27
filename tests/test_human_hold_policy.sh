@@ -191,6 +191,29 @@ assert_eq "lib: the holder's comment counts, a bot's and another person's do not
 assert_eq "lib: with no recorded holder, any person's touch counts" "$(epoch "$NEW")" "$(lt - "$J")"
 J=$(jq -n --arg n "$NEW" '{events: [{event: "assigned", actor: {login: "manager"}, assignee: {login: "alice"}, createdAt: $n}]}')
 assert_eq "lib: an assignment to the holder counts" "$(epoch "$NEW")" "$(lt alice "$J")"
+
+# #740: Jira writes `.000+0000`, which `fromisoformat` refuses before Python 3.11. The stand-in refuses it too.
+OLD_PY='
+import datetime as _dt, re as _re
+class _Old(_dt.datetime):
+    @classmethod
+    def fromisoformat(cls, text):
+        if not _re.fullmatch(r"\d{4}-\d\d-\d\d(.\d\d:\d\d(:\d\d(\.\d{3}(\d{3})?)?)?([+-]\d\d:\d\d)?)?", text):
+            raise ValueError("Invalid isoformat string: %r" % text)
+        return super().fromisoformat(text)
+_dt.datetime = _Old
+'
+lt_old() {  # lt_old <created-at> → last-touch epoch of a comment with that time, as an old Python reads it
+  ( export AUTOCODER_CONFIG="$MAIN/.autocoder.json"; source "$SCRIPT_DIR/human-hold.sh"
+    _HH_PY="$OLD_PY$_HH_PY"
+    jq -n --arg t "$1" '{comments: [{author: {login: "alice"}, createdAt: $t, body: "on it"}]}' \
+      | HH_HOLDER=alice _hh_run last-touch - || echo none )
+}
+assert_eq "old Python: a Jira comment time" 1767225600 "$(lt_old 2026-01-01T00:00:00.000+0000)"
+assert_eq "old Python: a Jira comment time with an offset" 1767279600 "$(lt_old 2026-01-01T09:30:00.000-0530)"
+assert_eq "old Python: a fraction of any length" 1767225600 "$(lt_old 2026-01-01T00:00:00.88Z)"
+assert_eq "old Python: a GitHub time" 1767225600 "$(lt_old 2026-01-01T00:00:00Z)"
+assert_eq "old Python: an unreadable time is no touch" none "$(lt_old yesterday)"
 assert_eq "lib: nothing dated → none" none "$(lt alice '{"comments": []}')"
 
 echo ""
