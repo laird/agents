@@ -39,9 +39,12 @@ cmux_is_running() {
 # pane_single_quote <value>: single-quote a value for a pane's shell (#734, #738), so it is
 # only ever data: a git branch name or checkout path may hold quotes, `;` or `$(...)`. Single
 # quotes, not printf %q: %q ends a value such as `x;` in `\;`, and tmux send-keys drops that
-# backslash.
+# backslash. A value with a control character is the exception (#744): the pane's line editor would
+# act on it inside the quotes (Ctrl-U clears the line, and the rest runs), so %q spells it out, as
+# $'a\025b', which cannot end in `\;`.
 pane_single_quote() {
   local q="'\\''"
+  case "$1" in *[[:cntrl:]]*) printf '%q' "$1"; return ;; esac
   printf "'%s'" "${1//\'/$q}"
 }
 

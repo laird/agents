@@ -114,6 +114,16 @@ LINE=$(pane_export V "x;" 2>/dev/null)
 [ "$LINE" = "export V='x;'" ] && ok "a trailing ; stays inside the quotes" || bad "pane_export gave: $LINE"
 [ "$(pane_export V "" 2>/dev/null)" = "export V=''" ] && ok "an empty value is exported as empty" || bad "empty value"
 
+# #744: a pane's line editor acts on a control character even inside single quotes, so none may be sent.
+CTRL=$'a\025touch PWNED #\t\033\003\n;'
+LINE=$(pane_export V "$CTRL")
+case "$LINE" in
+  *[[:cntrl:]]*) bad "a control character is sent to the pane: $(printf '%q' "$LINE")" ;;
+  *"\\;") bad "a value with a control character ends in \\;: $LINE" ;;
+  *) ok "no control character is sent to the pane" ;;
+esac
+[ "$(bash -c "$LINE"'; printf %s "$V"')" = "$CTRL" ] && ok "a value with control characters arrives intact" || bad "control characters: $LINE"
+
 # #738: READY_FILE (start-parallel-agents.sh's `cat '$READY_FILE'`) and WORKER_CMD/MANAGER_CMD
 # (worker-launch-lib.sh's `bash '$script'`) single-quote a checkout path the same way; a quote
 # in the path must not end that quoting early, and a space must not split it into two arguments.
