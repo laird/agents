@@ -218,15 +218,26 @@ run_env_test() {
 }
 
 # The branch has already moved, so a failed entry is only a warning: one line on stderr with
-# what append-to-history.sh said, because the audit trail now has a gap (#726).
+# what append-to-history.sh said, because the audit trail now has a gap (#726). On the GitHub
+# backend the entry takes several gh calls, so it gets AUTOCODER_HISTORY_TIMEOUT seconds
+# (default 60): a hung one must not hold up the next environment or the sentinel (#732).
 log_history() {
-  local name="$1" ref="$2" from="$3" to="$4" h="${_PR_DIR}/append-to-history.sh" said
+  local name="$1" ref="$2" from="$3" to="$4" h="${_PR_DIR}/append-to-history.sh" said rc bin
+  local -a cap=()
+  local limit="${AUTOCODER_HISTORY_TIMEOUT:-60}"
   [ -f "$h" ] || return 0
-  said=$(bash "$h" "Promoted $name to ${to:0:7}" \
+  [[ "$limit" =~ ^[1-9][0-9]*$ ]] || limit=60
+  # timeout is GNU coreutils; stock macOS has none, and there the write has no limit.
+  bin=$(command -v timeout || command -v gtimeout) && cap=("$bin" -k 5 "$limit")
+  said=$(${cap[@]+"${cap[@]}"} bash "$h" "Promoted $name to ${to:0:7}" \
     "origin/$ref moved ${from:+from ${from:0:7} }to ${to:0:7}" \
     "$PROOF" \
     "deploys that read origin/$ref now get ${to:0:7}" 2>&1) && return 0
+  rc=$?
   said=$(printf '%s' "$said" | tr -s '[:space:]' ' ')
+  if [ -n "$bin" ] && { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; }; then
+    said="timed out after ${limit}s${said:+: $said}"
+  fi
   echo "⚠️  $name moved to ${to:0:7}, but its history entry was not written: ${said:-append-to-history.sh failed and printed nothing}" >&2
 }
 

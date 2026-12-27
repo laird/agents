@@ -144,7 +144,9 @@ environment the sentinel's behavior is unchanged.
 
 Each move appends a line to `docs/HISTORY.md` through `append-to-history.sh`
 when that script is present. If the entry cannot be written, the promotion still
-succeeds and prints one warning naming the environment and the error. The branch itself is the authoritative record:
+succeeds and prints one warning naming the environment and the error. An entry
+that takes longer than `AUTOCODER_HISTORY_TIMEOUT` seconds (default 60) counts as
+not written; without `timeout` or `gtimeout` (stock macOS) there is no limit. The branch itself is the authoritative record:
 `git log origin/env/prod` is the release history.
 
 ## Deploy and release

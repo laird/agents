@@ -219,6 +219,31 @@ promote --to staging >/dev/null 2>"$TMP/err"; RC=$?
 check "an unwritable docs/HISTORY.md: promoted, one warning naming the file" \
   '[ "$RC" -eq 0 ] && [ "$(origin_sha env/staging)" = "$(origin_sha main)" ] && [ "$(wc -l < "$TMP/err")" -eq 1 ] && grep -q "staging .*Could not write the history entry to docs/HISTORY.md" "$TMP/err"'
 
+echo "── 12. a history write that hangs is cut off, and the next environment still moves (#732) ──"
+fixture hung true
+sed -i.bak 's|"requires": "staging"|"requires": "staging", "auto": true|' "$REPO/.autocoder.json"
+git -C "$REPO" push -q origin main:main-green
+BASE=$(origin_sha main)
+hist_stub 'echo "looking up the log"; sleep 20'
+SECONDS=0
+AUTOCODER_HISTORY_TIMEOUT=1 stubbed --auto >/dev/null 2>"$TMP/err"; RC=$?; TOOK=$SECONDS
+check "both auto environments promoted: exit 0" '[ "$RC" -eq 0 ] && [ "$(origin_sha env/staging)" = "$BASE" ] && [ "$(origin_sha env/uat)" = "$BASE" ]'
+check "without waiting for the hung writes (took ${TOOK}s)" '[ "$TOOK" -lt 15 ]'
+check "one warning line each, saying it timed out and what the script had said" \
+  '[ "$(wc -l < "$TMP/err")" -eq 2 ] && grep -q "staging .*timed out after 1s: looking up the log" "$TMP/err" && grep -q "uat .*timed out after 1s" "$TMP/err"'
+# Stock macOS has no timeout: the entry is written with no limit.
+mkdir "$TMP/no-timeout"
+IFS=: read -r -a DIRS <<< "$PATH"
+for d in "${DIRS[@]}"; do
+  for f in "$d"/*; do
+    case "${f##*/}" in timeout|gtimeout) ;; *) [ -x "$f" ] && [ ! -e "$TMP/no-timeout/${f##*/}" ] && printf '%s\0' "$f" ;; esac
+  done
+done | xargs -0 sh -c 'd=$1; shift; ln -s "$@" "$d" 2>/dev/null' _ "$TMP/no-timeout"
+hist_stub "echo written >> '$TMP/entries'"
+PATH="$TMP/no-timeout" stubbed --to prod >/dev/null 2>"$TMP/err"; RC=$?
+check "no timeout command: promoted, entry written, no warning" \
+  '[ ! -e "$TMP/no-timeout/timeout" ] && [ "$RC" -eq 0 ] && [ "$(origin_sha env/prod)" = "$BASE" ] && [ "$(cat "$TMP/entries")" = written ] && [ ! -s "$TMP/err" ]'
+
 echo "── 9. config errors ──"
 OUT=$(promote --to qa 2>&1); RC=$?
 check "unknown environment: exit 2" '[ "$RC" -eq 2 ] && grep -q "unknown environment" <<< "$OUT"'
