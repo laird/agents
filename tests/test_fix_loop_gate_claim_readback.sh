@@ -162,6 +162,17 @@ assert_eq "lost race: #3 untouched" "no" "$(has_working 3)"
 assert_eq "lost race: the shared label is never released" "0" \
   "$(grep -c '^release' "$FAKE_GH_LOG")"
 
+# ── 2a. Part of the comment thread could not be read (#736): not handed off ──
+# A rival's claim may be in the missing part, so the gate neither works the issue nor
+# strips a label that may be the rival's.
+reset_issues
+add_issue 1 bug P1; add_issue 2 bug P1
+jq -c '.commentsIncomplete = true' "$FAKE_GH_DIR/1.json" > "$TMP/partial" && mv "$TMP/partial" "$FAKE_GH_DIR/1.json"
+RC=$(run_gate)
+assert_eq "partial thread: gate moves on to #2" \
+  '0 {"phase":"fix","issue":2,"priority":"P1"}' "$RC $(work_plan)"
+assert_eq "partial thread: the label is left alone" "yes 0" "$(has_working 1) $(grep -c '^release 1' "$FAKE_GH_LOG")"
+
 # ── 2b. A competitor's later claim loses to ours ──────────────────────────
 reset_issues
 add_issue 1 bug P1

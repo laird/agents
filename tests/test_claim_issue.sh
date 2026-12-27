@@ -148,6 +148,39 @@ if grep -q "autocoder-claim\|Automated Fix Started" "$ISSUES/closed/045.md"; the
 if git show-ref --verify -q refs/heads/feature/issue-45; then bad "closed: feature/issue-45 was created"; else ok "closed: no feature branch"; fi
 assert_eq "closed: worktree branch unchanged" "$BRANCH_BEFORE" "$(git branch --show-current)"
 
+# ── 6c. the comments could not all be read (#736): give the issue back, start no work
+PARTIAL="$TMP/partial-scripts"; cp -r "$SCRIPT_DIR" "$PARTIAL"
+mv "$PARTIAL/issues-file.py" "$PARTIAL/real-file.py"
+cat > "$PARTIAL/issues-file.py" <<'PYW'
+#!/usr/bin/env python3
+import json, os, subprocess, sys
+real = os.path.join(os.path.dirname(os.path.abspath(__file__)), "real-file.py")
+r = subprocess.run([sys.executable, real] + sys.argv[1:], stdout=subprocess.PIPE, text=True)
+out = r.stdout
+if r.returncode == 0 and sys.argv[1] == "get":
+    out = json.dumps(dict(json.loads(out), commentsIncomplete=True))
+sys.stdout.write(out)
+sys.exit(r.returncode)
+PYW
+chmod +x "$PARTIAL/issues-file.py"
+issue 46 P2 "bug, P2" "Body 46."
+issue 47 P2 "bug, P2, working" "Body 47."
+mv "$ISSUES/open/047.md" "$ISSUES/working/047.md"
+CLAIM="$PARTIAL/claim-issue.sh"
+run_claim 46
+assert_eq "partial thread: refused" 1 "$RC"
+assert_file "partial thread: the issue is claimable again" "$ISSUES/open/046.md"
+assert_grep "partial thread: the release says why" "$ISSUES/open/046.md" "comments could not all be read"
+if git show-ref --verify -q refs/heads/feature/issue-46; then bad "partial thread: a branch was created"; else ok "partial thread: no branch"; fi
+run_claim 47
+assert_eq "partial thread, already labelled working: refused" 1 "$RC"
+assert_file "partial thread, already labelled working: the label is left alone" "$ISSUES/working/047.md"
+git checkout -q -b feature/issue-47
+run_claim 47
+case "$OUTPUT" in *"cannot tell whether another agent"*) bad "partial thread on the issue's own branch: refused over the start marker" ;;
+  *) ok "partial thread on the issue's own branch: the marker check is not needed" ;; esac
+CLAIM="$SCRIPT_DIR/claim-issue.sh"
+
 # ── 7. bad arguments
 OUTPUT=$(bash "$CLAIM" 2>&1); RC=$?
 assert_eq "no --out: exit 1" 1 "$RC"

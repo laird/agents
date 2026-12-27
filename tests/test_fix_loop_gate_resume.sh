@@ -212,7 +212,7 @@ _worker_still_ours "$(note_json "$NOTE" | jq -c '.number=8')" 1000 && bad "a bra
   || ok "the checked-out branch must be this issue's"
 # The gate's own path: the record survives and the plan is #90, so nothing new is claimed.
 printf '90 1000 sess-A\n' > "$STATE"
-PLAN=$(issue_get() { note_json "$NOTE"; }; CLAUDE_CODE_SESSION_ID=sess-A worker_resume_plan)
+PLAN=$(issue_get_thread() { note_json "$NOTE"; }; CLAUDE_CODE_SESSION_ID=sess-A worker_resume_plan)
 assert_eq "the #728 case: the gate's plan is the held issue, in flight" "90 true" "$(jq -r '"\(.issue) \(.in_flight)"' <<< "$PLAN" 2>/dev/null)"
 assert_eq "...and the record is kept" "90" "$(cut -d' ' -f1 "$STATE" 2>/dev/null)"
 # A tick that lands mid-rebase finds a detached HEAD; the branch being rebased still counts.

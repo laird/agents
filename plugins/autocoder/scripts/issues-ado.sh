@@ -269,6 +269,17 @@ print(json.dumps(out))
 PY
 }
 
+# GET one page of comments, trying again when the server is busy or unreachable (#736).
+# Leaves _ADO_CODE and _ADO_BODY. AUTOCODER_ADO_RETRY_DELAY: seconds before the first retry.
+_ado_comment_page() {
+  local try delay="${AUTOCODER_ADO_RETRY_DELAY:-1}"
+  for try in 1 2 3; do
+    _ado_request GET "$1"
+    case "$_ADO_CODE" in 000|408|429|5??) ;; *) return 0 ;; esac
+    [ "$try" -eq 3 ] || sleep "$((delay * try))"
+  done
+}
+
 # ── get ──────────────────────────────────────────────────────────────────────
 cmd_get() {
   local id="$1"
@@ -285,32 +296,35 @@ cmd_get() {
   # Comments live behind a separate (preview) endpoint, a page at a time (#736). Callers read
   # them by position, so ask for oldest first: the API does not document its default order.
   # Each page goes on its own line of a file, not in an environment variable (128 KiB cap).
-  # A server without the endpoint gives no comments; a thread cut off part way is an error,
-  # because a missing comment could be another worker's claim.
-  local pages token="" next path
+  # When a page cannot be read, the output still carries the state, the labels and the comments
+  # that were read, marked `commentsIncomplete`; issue_get_thread refuses such a thread.
+  local pages token="" next incomplete=""
   pages=$(mktemp "${TMPDIR:-/tmp}/issues-ado-comments.XXXXXX") || exit 3
   # shellcheck disable=SC2064  # expanded now: $pages is local and gone when the EXIT trap runs
   trap "rm -f '$pages'" EXIT
   while :; do
-    path="/_apis/wit/workItems/${id}/comments?order=asc&api-version=${COMMENTS_API_VERSION}"
-    if ! _ado_request GET "${path}${token:+&continuationToken=$token}" || ! [ "$_ADO_CODE" -lt 400 ] 2>/dev/null; then
-      [ -n "$token" ] || break
-      echo "issues-ado.sh: could not read all comments of work item $id (HTTP $_ADO_CODE)" >&2; exit 3
-    fi
+    _ado_comment_page "/_apis/wit/workItems/${id}/comments?order=asc&api-version=${COMMENTS_API_VERSION}${token:+&continuationToken=$token}"
+    case "$_ADO_CODE" in
+      2??) ;;
+      4*) # No comments endpoint here, or no right to read it: a thread with no comments.
+          # A 4xx after the first page, or a throttled one, is a thread cut short.
+          if [ -n "$token" ] || [ "$_ADO_CODE" = 429 ] || [ "$_ADO_CODE" = 408 ]; then incomplete="HTTP $_ADO_CODE"; fi
+          break ;;
+      *) incomplete="HTTP $_ADO_CODE"; break ;;
+    esac
     next=$(printf '%s' "$_ADO_BODY" | PAGES="$pages" python3 -I -c '
 import json, os, sys, urllib.parse
 page = json.load(sys.stdin)
 with open(os.environ["PAGES"], "a") as fh:
     fh.write(json.dumps(page) + "\n")
 print(urllib.parse.quote(str(page.get("continuationToken") or ""), safe=""))' 2>/dev/null) \
-      || { echo "issues-ado.sh: could not parse the comments of work item $id" >&2; exit 3; }
+      || { incomplete="unreadable response"; break; }
     [ -n "$next" ] || break
-    if [ "$next" = "$token" ]; then
-      echo "issues-ado.sh: the comment pages of work item $id do not advance" >&2; exit 3
-    fi
+    if [ "$next" = "$token" ]; then incomplete="the pages do not advance"; break; fi
     token="$next"
   done
-  DONE="$ADO_DONE_STATES" WI="$wi_body" PAGES="$pages" python3 -I - <<'PY' || exit 3
+  [ -z "$incomplete" ] || echo "issues-ado.sh: could not read all comments of work item $id ($incomplete)" >&2
+  DONE="$ADO_DONE_STATES" WI="$wi_body" PAGES="$pages" INCOMPLETE="$incomplete" python3 -I - <<'PY' || exit 3
 import json, os
 done = set(os.environ["DONE"].split())
 try:
@@ -345,7 +359,7 @@ for c in raw:
     if c.get("createdDate"):
         out["createdAt"] = c["createdDate"]   # the resume check dates a note by it (#735)
     comments.append(out)
-print(json.dumps({
+result = {
     "number": it.get("id"),
     "title": f.get("System.Title") or "",
     "body": f.get("System.Description") or "",
@@ -353,7 +367,10 @@ print(json.dumps({
     "state": "CLOSED" if (f.get("System.State") in done) else "OPEN",
     "comments": comments,
     "blockedBy": blocked_by(it),
-}))
+}
+if os.environ["INCOMPLETE"]:
+    result["commentsIncomplete"] = True
+print(json.dumps(result))
 PY
 }
 

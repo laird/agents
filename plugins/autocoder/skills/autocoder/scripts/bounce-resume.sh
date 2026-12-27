@@ -102,7 +102,7 @@ PY
 }
 
 if [ "$MODE" = check ]; then
-  json=$(issue_get "$ISSUE" 2>/dev/null) || exit 1
+  json=$(issue_get_thread "$ISSUE" 2>/dev/null) || exit 1
   owns "$json"
   exit $?
 fi
@@ -136,7 +136,7 @@ except ValueError:
     sys.exit(0)
 print(" ".join(str(n) for n in sorted(i["number"] for i in issues if str(i["number"]) in mine)))') || exit 1
 for n in $nums; do
-  json=$(issue_get "$n" 2>/dev/null) || continue
+  json=$(issue_get_thread "$n" 2>/dev/null) || continue
   if kind=$(owns "$json"); then
     echo "$n $kind"
     exit 0

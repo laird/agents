@@ -123,6 +123,16 @@ release_stale_start() {
 **Worker**: \`${CLAIM_ID}\`
 **State left behind**: nothing; no work was started by this run." 2>/dev/null || true
 }
+# The same ending for a thread that could not be read in full (#736): a start comment may be
+# in the part that is missing, so the issue is given back rather than worked blind.
+release_unread_thread() {
+  issue_release "$1" 2>/dev/null || issue_update "$1" --remove-label "working" 2>/dev/null || true
+  issue_comment "$1" --body "🔓 **Releasing claim**
+
+**Reason**: the comments could not all be read, so this run cannot tell whether other work on this issue is under way.
+**Worker**: \`${CLAIM_ID}\`
+**State left behind**: nothing; no work was started by this run." 2>/dev/null || true
+}
 count_claim_window() {
   local counts
   counts=$(issue_get "$1" 2>/dev/null | "${SCRIPT_DIR}/claim-window.sh" --own "$CLAIM_ID")
@@ -211,7 +221,15 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
     CURRENT_BRANCH=$(git branch --show-current 2>/dev/null || echo "")
     # Only start markers since the last release or block count (#309): an abandoned
     # run's start comment, ended by a 🔓 or a 🚫/🎨 block, is not a live lock.
-    START_MARKERS=$(issue_get "$ISSUE_NUM" 2>/dev/null | "${SCRIPT_DIR}/claim-window.sh" --branch "$TARGET_BRANCH" | cut -d' ' -f2)
+    # Only a claim that is not visibly ours needs the thread.
+    THREAD='{}'
+    if [ "$RESUMING" != "true" ] && [ "$CURRENT_BRANCH" != "$TARGET_BRANCH" ] \
+       && ! THREAD=$(issue_get_thread "$ISSUE_NUM" 2>/dev/null); then
+      # The label may be another agent's, so it is left alone.
+      echo "⚠️  Could not read all comments of issue #$SPECIFIED_ISSUE - cannot tell whether another agent is working on it"
+      exit 1
+    fi
+    START_MARKERS=$(printf '%s' "$THREAD" | "${SCRIPT_DIR}/claim-window.sh" --branch "$TARGET_BRANCH" | cut -d' ' -f2)
     START_MARKERS="${START_MARKERS:-0}"
     if [ "$RESUMING" != "true" ] && [ "$START_MARKERS" -gt 0 ] && [ "$CURRENT_BRANCH" != "$TARGET_BRANCH" ]; then
       echo "⚠️  Issue #$SPECIFIED_ISSUE already has a start marker on $TARGET_BRANCH - another agent is working on it"
@@ -257,7 +275,12 @@ if [ -n "$SPECIFIED_ISSUE" ]; then
   else
     # File backend: check for orphaned start comments from prior abandoned runs.
     sleep 1
-    PRIOR_STARTED=$(issue_get "$ISSUE_NUM" 2>/dev/null | jq \
+    if ! THREAD=$(issue_get_thread "$ISSUE_NUM" 2>/dev/null); then
+      echo "⚠️  Could not read all comments of issue #$ISSUE_NUM. Releasing it."
+      release_unread_thread "$ISSUE_NUM"
+      exit 1
+    fi
+    PRIOR_STARTED=$(printf '%s' "$THREAD" | jq \
       '[.comments[] | select(.body | test("Automated Fix Started|Implementation Started|Enhancement Implementation Started"))] | length' \
       2>/dev/null || echo "0")
     if [ "$PRIOR_STARTED" -gt 0 ]; then
@@ -395,7 +418,12 @@ else
     else
       # File backend: brief pause to detect orphaned start comments from prior abandoned runs.
       sleep 1
-      PRIOR_STARTED=$(issue_get "$ISSUE_NUM" 2>/dev/null | jq \
+      if ! THREAD=$(issue_get_thread "$ISSUE_NUM" 2>/dev/null); then
+        echo "⚠️  Could not read all comments of issue #$ISSUE_NUM. Releasing it."
+        release_unread_thread "$ISSUE_NUM"
+        continue
+      fi
+      PRIOR_STARTED=$(printf '%s' "$THREAD" | jq \
         '[.comments[] | select(.body | test("Automated Fix Started|Implementation Started|Enhancement Implementation Started"))] | length' \
         2>/dev/null || echo "0")
       if [ "$PRIOR_STARTED" -gt 0 ]; then

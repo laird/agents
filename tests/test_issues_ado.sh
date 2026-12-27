@@ -50,7 +50,8 @@ case "$url" in
       {"id":8,"fields":{"System.Title":"second","System.Description":"","System.Tags":"","System.State":"Closed"}}
     ]}' 200 ;;
   # 21: a server that ignores order=asc. 22: the second page fails. 23: the token never advances.
-  # 24: no comments endpoint.
+  # 24: no comments endpoint. 25: throttled.
+  */_apis/wit/workItems/25/comments*)  emit '{"message":"slow down"}' 429 ;;
   */_apis/wit/workItems/21/comments*)  emit '{"comments":[{"id":4,"text":"d","createdDate":"2026-01-01T00:00:02Z"},{"id":3,"text":"c","createdDate":"2026-01-01T00:00:01.683Z"},{"id":2,"text":"b","createdDate":"2026-01-01T00:00:01.68Z"},{"id":1,"text":"a","createdDate":"2026-01-01T00:00:01.68Z"}]}' 200 ;;
   */_apis/wit/workItems/22/comments*continuationToken=*) emit '{"message":"busy"}' 503 ;;
   */_apis/wit/workItems/2[23]/comments*) emit '{"comments":[{"text":"one"}],"continuationToken":"t"}' 200 ;;
@@ -73,7 +74,7 @@ chmod +x "$TMP/bin/curl"
 run() {
   export CURL_CAPTURE="$TMP/capture.txt"; : > "$CURL_CAPTURE"
   OUT=$(PATH="$TMP/bin:$PATH" \
-    ADO_ORG_URL="https://dev.azure.com/acme" ADO_PROJECT="Web" ADO_PAT="secret" \
+    ADO_ORG_URL="https://dev.azure.com/acme" ADO_PROJECT="Web" ADO_PAT="secret" AUTOCODER_ADO_RETRY_DELAY=0 \
     "$BACKEND" "$@" 2>/dev/null)
   RC=$?
 }
@@ -129,12 +130,18 @@ run get 21
 assert_eq "get sorts comments by time, then id, when the server ignores order=asc" "a b c d" \
   "$(printf '%s' "$OUT" | jq -r '[.comments[].body] | join(" ")')"
 run get 22
-assert_eq "get fails (3) when a later page of comments cannot be read, never a cut-off thread" "3:" "$RC:$OUT"
+assert_eq "get keeps the state and the comments it read when a later page fails, and marks them incomplete" "0 OPEN one true" "$RC $(printf '%s' "$OUT" | jq -r '"\(.state) \(.comments[0].body) \(.commentsIncomplete)"')"
+assert_eq "...after three tries at that page" "3" "$(grep -c 'continuationToken=' "$CURL_CAPTURE")"
+PATH="$TMP/bin:$PATH" ADO_ORG_URL=https://dev.azure.com/acme ADO_PROJECT=Web ADO_PAT=x ISSUE_SOURCE=ado AUTOCODER_ADO_RETRY_DELAY=0 \
+  bash -c 'cd "$1" && source "$2/issue-fns.sh"; issue_get_thread 22' _ "$TMP" "$PWD/$(dirname "$BACKEND")" >"$TMP/thread" 2>/dev/null
+assert_eq "issue_get_thread refuses a thread that is incomplete" "3 0" "$? $(wc -c < "$TMP/thread" | tr -d ' ')"
 run get 23
-assert_eq "get fails (3) on a continuation token that does not advance" "3:" "$RC:$OUT"
+assert_eq "get marks the thread incomplete when the continuation token does not advance" "0 true" "$RC $(printf '%s' "$OUT" | jq .commentsIncomplete)"
 assert_eq "...after two comment requests, not an endless loop" "2" "$(grep -c '/comments' "$CURL_CAPTURE")"
 run get 24
-assert_eq "get still works without the comments endpoint" "0 0" "$RC $(printf '%s' "$OUT" | jq '.comments | length')"
+assert_eq "get treats a missing comments endpoint as no comments, not as incomplete" "0 0 null" "$RC $(printf '%s' "$OUT" | jq -r '"\(.comments | length) \(.commentsIncomplete)"')"
+run get 25
+assert_eq "get marks the thread incomplete when the first page is throttled" "0 true" "$RC $(printf '%s' "$OUT" | jq .commentsIncomplete)"
 
 run get 404
 assert_eq "get on a missing work item exits 1" "1" "$RC"

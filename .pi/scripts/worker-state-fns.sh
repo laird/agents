@@ -35,7 +35,7 @@
 # When the claim has ended (closed, `merging`, parked, blocked, released, re-claimed)
 # the record is cleared and the next tick claims fresh work.
 #
-# Requires issue-fns.sh to be sourced (issue_get). Sources branch-policy-fns.sh
+# Requires issue-fns.sh to be sourced (issue_get_thread). Sources branch-policy-fns.sh
 # itself, for the issue's branch name (#621).
 # shellcheck source=branch-policy-fns.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/branch-policy-fns.sh"
@@ -199,7 +199,7 @@ worker_resume_plan() {
   [ "$sess" = "-" ] && sess=""
   [ -n "$n" ] || { worker_state_clear; return 1; }
 
-  json=$(issue_get "$n" 2>/dev/null) || return 1   # backend hiccup: keep the record for the next tick
+  json=$(issue_get_thread "$n" 2>/dev/null) || return 1   # backend hiccup: keep the record for the next tick
   if ! _worker_still_ours "$json" "$ms"; then
     worker_state_clear
     return 1
