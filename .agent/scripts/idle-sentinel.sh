@@ -298,7 +298,7 @@ AGENT_NAME="${AUTOCODER_AGENT:-claude}"
 resolve_session() {
   SESSION_NAME="${AUTOCODER_SESSION:-}"
   if [ -z "$SESSION_NAME" ]; then
-    SESSION_NAME="$(swarm_session_name "$AGENT_NAME" "$PROJECT_NAME")"
+    SESSION_NAME="$(swarm_session_name "$AGENT_NAME" "$PROJECT_NAME" "$PROJECT_ROOT")"
     if [ ! -f "$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")" ]; then
       local candidates=()
       local f
