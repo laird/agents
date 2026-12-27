@@ -705,8 +705,13 @@ in this checkout (NEVER kill by command-line pattern on a shared host):
 
 ```bash
 # 1. find + kill the wedged agent (cwd-verified PID; kill and relaunch in SEPARATE calls)
+#    macOS has no /proc, so pid_cwd falls back to lsof there (#745)
+pid_cwd() {
+  if [ -d /proc/self ]; then readlink "/proc/$1/cwd" 2>/dev/null
+  else lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1; fi
+}
 for p in $(pgrep -x claude); do
-  [ "$(readlink /proc/$p/cwd)" = "<worktree>" ] && kill "$p"
+  [ "$(pid_cwd "$p")" = "<worktree>" ] && kill "$p"
 done
 # 2. the pane drops to its shell; relaunch a FRESH agent — never `claude --resume`
 #    (herdr helpfully prints a --resume hint on exit; resuming restores the very
