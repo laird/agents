@@ -299,7 +299,13 @@ resolve_session() {
   SESSION_NAME="${AUTOCODER_SESSION:-}"
   if [ -z "$SESSION_NAME" ]; then
     SESSION_NAME="$(swarm_session_name "$AGENT_NAME" "$PROJECT_NAME" "$PROJECT_ROOT")"
-    if [ ! -f "$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")" ]; then
+    local old
+    if [ -f "$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")" ]; then
+      :
+    elif old=$(swarm_old_manifest "$PROJECT_ROOT" "$AGENT_NAME" "$PROJECT_NAME"); then
+      # Read an earlier version's manifest until use_safe_session_name replaces it (#752).
+      SESSION_NAME="$(basename "$old" .json)"
+    else
       local candidates=()
       local f
       for f in "$PROJECT_ROOT/$SWARM_STATE_DIR"/*.json; do
@@ -312,20 +318,6 @@ resolve_session() {
         [ -n "$mf_agent" ] && [ -z "${AUTOCODER_AGENT:-}" ] && AGENT_NAME="$mf_agent"
       fi
     fi
-  fi
-  # A tmux swarm an earlier version recorded as claude-site.js: once its session is
-  # gone, use the name start-parallel-agents.sh now gives it (#752). While it runs,
-  # its manager still carries the old marker, so keep the old name.
-  local safe
-  safe=$(swarm_session_safe "$SESSION_NAME")
-  if [ "$safe" != "$SESSION_NAME" ]; then
-    local old
-    old=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")
-    if [ -f "$old" ]; then
-      [ "$(manifest_get "$old" 'm.get("mux")' 2>/dev/null)" = tmux ]
-    else
-      [ -f "$(manifest_path_for_session "$PROJECT_ROOT" "$safe")" ]
-    fi && ! swarm_old_session_id "$SESSION_NAME" >/dev/null && SESSION_NAME="$safe"
   fi
   MANIFEST_PATH="$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")"
   MANAGER_MARKER="AUTOCODER_MANAGER=$SESSION_NAME"
@@ -1414,6 +1406,21 @@ wake_budget() {
   printf '%s' "$left"
 }
 
+# Take the name start-parallel-agents.sh gives a new tmux session, when an earlier
+# version recorded this swarm as claude-site.js (#752). Only right before a manager is
+# created: until then the tick needs the old manifest's state, mux and manager pid.
+# A session still running under the old name keeps it.
+use_safe_session_name() {
+  local safe old="$MANIFEST_PATH"
+  safe=$(swarm_session_safe "$SESSION_NAME")
+  [ "$safe" != "$SESSION_NAME" ] || return 0
+  ! swarm_old_session_id "$SESSION_NAME" >/dev/null || return 0
+  SESSION_NAME="$safe"
+  MANIFEST_PATH="$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")"
+  MANAGER_MARKER="AUTOCODER_MANAGER=$SESSION_NAME"
+  [ "$DRY_RUN" = true ] || [ ! -f "$old" ] || [ -f "$MANIFEST_PATH" ] || mv "$old" "$MANIFEST_PATH"
+}
+
 # Locate-or-create the manager pane/workspace. Sets WAKE_TARGET,
 # WAKE_TARGET_KIND (tmux|cmux|herdr) and WAKE_TARGET_CREATED (true when THIS
 # tick created the pane/window/workspace — the failure path must remove
@@ -1431,6 +1438,7 @@ prepare_manager_target() {
 
   case "$MUX" in
     tmux)
+      use_safe_session_name
       if run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux has-session -t "$SESSION_NAME" 2>/dev/null; then
         # Session alive but manager pane gone: add a manager window ourselves
         # (going through --manager-only would no-op on an existing session).

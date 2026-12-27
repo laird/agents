@@ -42,22 +42,31 @@ swarm_session_name() {  # <agent> <project name> [project root]
 # cannot look up, such as claude-site.js; returns 1 when there is none. Target the
 # id: the name itself is read as window.pane (#752).
 swarm_old_session_id() {  # <session name> | <agent> <project name>
-  local raw="$1${2:+-$2}" id name
+  local raw="$1${2:+-$2}" id name limit=()
   [ "$raw" != "$(swarm_session_safe "$raw")" ] || return 1
+  # A hung tmux server must not hang the idle sentinel (mux-send-lib.sh, #16).
+  declare -F run_with_timeout >/dev/null && limit=(run_with_timeout "${AUTOCODER_MUX_TIMEOUT_SECONDS:-10}")
   while IFS=' ' read -r id name; do
     [ "$name" = "$raw" ] && { printf '%s\n' "$id"; return 0; }
-  done < <(tmux list-sessions -F '#{session_id} #{session_name}' 2>/dev/null)
+  done < <(${limit[@]+"${limit[@]}"} tmux list-sessions -F '#{session_id} #{session_name}' 2>/dev/null)
   return 1
 }
 
-# Drop the manifest an earlier version's tmux swarm left under the unchanged name,
-# once a launch has written the new one: two manifests read as two swarms (#752).
-swarm_drop_old_manifest() {  # <project root> <agent> <project name>
+# The manifest an earlier version's tmux swarm left under the unchanged name;
+# returns 1 when there is none (#752).
+swarm_old_manifest() {  # <project root> <agent> <project name>
   local raw="$2-$3" old
-  [ "$raw" != "$(swarm_session_safe "$raw")" ] || return 0
+  [ "$raw" != "$(swarm_session_safe "$raw")" ] || return 1
   old=$(manifest_path_for_session "$1" "$raw")
-  [ -f "$old" ] || return 0
-  [ "$(manifest_get "$old" 'm.get("mux")' 2>/dev/null)" != tmux ] || rm -f "$old"
+  [ -f "$old" ] && [ "$(manifest_get "$old" 'm.get("mux")' 2>/dev/null)" = tmux ] || return 1
+  printf '%s\n' "$old"
+}
+
+# Drop it once a launch has written the new one: two manifests read as two swarms.
+swarm_drop_old_manifest() {  # <project root> <agent> <project name>
+  local old
+  old=$(swarm_old_manifest "$@") || return 0
+  rm -f "$old"
 }
 
 manifest_path_for_session() {

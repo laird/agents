@@ -604,8 +604,7 @@ if [ "$MUX" = "tmux" ]; then
   # A swarm an earlier version started under the unchanged name (claude-site.js) would
   # share its worktrees with this one (#752).
   if OLD_SESSION=$(swarm_old_session_id "$AGENT" "$PROJECT_NAME"); then
-    echo "❌ Error: a swarm started by an earlier version is still running here (tmux session $OLD_SESSION)" >&2
-    echo "   Stop it first: stop-parallel-agents.sh --mux tmux" >&2
+    echo "❌ Error: a swarm started by an earlier version is still running here (tmux session $OLD_SESSION). Stop it first: stop-parallel-agents.sh --mux tmux" >&2
     exit 1
   fi
 
