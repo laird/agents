@@ -54,6 +54,15 @@ pane_quote() {
   case "$1" in *\;) pane_single_quote "$1" ;; *) printf '%q' "$1" ;; esac
 }
 
+# tmux_dir_arg <path>: the path as a tmux -c argument that opens exactly that directory
+# (#753). tmux expands formats there, so `#{x}` changes the path and `#(cmd)` runs cmd:
+# ## is a literal #. It also drops a ; that ends an argument unless it is written \;.
+tmux_dir_arg() {
+  local p="${1//#/##}"
+  case "$p" in *\;) p="${p%;}\\;" ;; esac
+  printf '%s\n' "$p"
+}
+
 # pane_export <VAR> <value>: an `export` line for a pane's shell, the value quoted with
 # pane_single_quote.
 pane_export() {

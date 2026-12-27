@@ -245,7 +245,7 @@ ctl_verb_stop() {
       # (which finds the pane by its directory) and remove-worker.sh still work.
       left="shell"
       run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" \
-        tmux respawn-pane -k -t "$_W_PANE" -c "$_W_WORKTREE"; rc=$? ;;
+        tmux respawn-pane -k -t "$_W_PANE" -c "$(tmux_dir_arg "$_W_WORKTREE")"; rc=$? ;;
     herdr)
       # herdr cannot respawn a pane. Closing it is what remove-worker.sh does to the
       # workspace; restart opens a fresh one in the worktree.

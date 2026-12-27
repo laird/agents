@@ -209,7 +209,7 @@ _ctlr_worker() {  # <number> <worktree> <state> <commandMode>
     local tp
     tp=$(_ctlr_tmux list-panes -s -t "=$_S_SESSION" -F '#{pane_current_path}|#{pane_id}' 2>/dev/null \
       | awk -F'|' -v w="$wt" '$1 == w {print $2; exit}')
-    [ -n "$tp" ] || tp=$(_ctlr_tmux new-window -d -P -F '#{pane_id}' -t "=$_S_SESSION:" -n "wt$n" -c "$wt" 2>/dev/null)
+    [ -n "$tp" ] || tp=$(_ctlr_tmux new-window -d -P -F '#{pane_id}' -t "=$_S_SESSION:" -n "wt$n" -c "$(tmux_dir_arg "$wt")" 2>/dev/null)
     [ -n "$tp" ] || { _ctlr_add failed "could not open a tmux window for worker $n"; return; }
     args+=(--pane "$tp")
   fi
@@ -275,7 +275,7 @@ ctl_verb_resume() {
   local made_session=false
   if [ "$_S_MUX" = tmux ] && ! _ctlr_tmux has-session -t "=$_S_SESSION" 2>/dev/null; then
     # A placeholder window, closed once real windows exist.
-    if _ctlr_tmux new-session -d -s "$_S_SESSION" -n resume -c "$_S_ROOT" >/dev/null 2>&1; then
+    if _ctlr_tmux new-session -d -s "$_S_SESSION" -n resume -c "$(tmux_dir_arg "$_S_ROOT")" >/dev/null 2>&1; then
       made_session=true
     fi
   fi
