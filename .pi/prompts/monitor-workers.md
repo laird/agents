@@ -1286,13 +1286,17 @@ after Step 6.
 4. Zero live workers — the fleet has scaled to zero (Step 5b)
 5. No merge gate or deploy in flight from this checkout — bracketed, cwd-scoped
    process check only (unscoped `-f` patterns self-match and hit other tenants on a
-   shared host):
+   shared host). macOS has no `/proc`, so fall back to `lsof -d cwd` there (#742):
 
 ```bash
+pid_cwd() {
+  if [ -d /proc/self ]; then readlink "/proc/$1/cwd" 2>/dev/null
+  else lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1; fi
+}
 INFLIGHT=no
 for pat in 'merge-to-integratio[n].sh' 'upgrade-deplo[y]'; do
   for pid in $(pgrep -f "$pat" 2>/dev/null); do
-    case "$(readlink /proc/$pid/cwd 2>/dev/null)" in
+    case "$(pid_cwd "$pid")" in
       "$(pwd)"|"$(pwd)"/*) INFLIGHT=yes ;;
     esac
   done
