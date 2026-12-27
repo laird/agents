@@ -221,7 +221,7 @@ launch_herdr_agent() {
   local name="$1" kind="$2" pane="$3" launch_cmd="$4"
   local -a argv=()
   # The launch command was built for a shell: claude_launch_args %q-quotes its
-  # words (#283) and the Codex launch %q-quotes its --add-dir paths (#649). Split
+  # words (#283) and the Codex launch quotes its --add-dir paths with pane_quote (#649). Split
   # it into shell words with shlex, so a quoted path with a space stays one word
   # (#663). shlex does not read bash's $'...' quoting (what %q emits for control
   # characters); launch words never contain those. Without python3, or when

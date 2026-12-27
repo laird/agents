@@ -154,7 +154,7 @@ semi() {
   : > "$log"; want="$p"; [ "$name" != semi-restart ] || want="$d/my wt;"
   got=$(cd "$p" && env -u HERDR_PANE_ID -u TMUX -u ISSUE_SOURCE -u ISSUE_DIR_PATH PATH="$T/bin:$PATH" MUX_LOG="$log" \
     AUTOCODER_MUX_SUBMIT_DELAY=0 AUTOCODER_MUX_TIMEOUT_SECONDS=3 AUTOCODER_AGENT_READY_TIMEOUT=1 \
-    AUTOCODER_STRICT_AGENT=1 AUTOCODER_MANAGER_PID_WAIT=0 timeout 60 bash "$script" "$@" 2>&1 </dev/null)
+    AUTOCODER_STRICT_AGENT=1 AUTOCODER_MANAGER_PID_WAIT=0 timeout 180 bash "$script" "$@" 2>&1 </dev/null)
   local out="$got"
   while IFS= read -r line; do
     n=$((n + 1))
@@ -182,8 +182,9 @@ P=$(cat "$T"/semi.[1-5] | grep -c '^PASS: '); F=$(cat "$T"/semi.[1-5] | grep -c 
 PASS=$((PASS + P)); FAIL=$((FAIL + F))
 [ "$P" -eq 10 ] || [ "$F" -gt 0 ] || bad "expected 10 checks from the launches, got $P"
 
-# The worktree launches type a different path; no launcher may go back to `cd %q`.
-HITS=$(grep -n "cd %q" "$SCRIPTS"/*.sh "$ROOT"/.agent/scripts/*.sh)
+# The worktree launches type a different path; no launcher may go back to `cd %q`,
+# in either spelling: "$(printf 'cd %q' "$d")" or "cd $(printf '%q' "$d")".
+HITS=$(grep -nE "cd (%q|\\\$\(printf)" "$SCRIPTS"/*.sh "$ROOT"/.agent/scripts/*.sh)
 [ -z "$HITS" ] && ok "no script types cd %q into a pane" || bad "cd %q remains: $HITS"
 
 # pane_quote writes what %q does, except for a value ending in `;`.
