@@ -86,18 +86,52 @@ _WORKER_CLAIM_PATTERN_DEFAULT='\A\s*claim\b|(?:\A|\n)\s*[*_]*(who|branch|accepta
 # that holds the issue disowned it on its next tick and claimed new work over it.
 # Matched on the comment's first line only, so a hand-written claim that quotes one of
 # these titles still counts.
+#
+# An agent may also write that note in its own words (#735), so the title cannot be the
+# only test. A comment is our own note when every `branch:` field in it names the branch
+# this worktree has checked out for the issue (env.OWN, see _worker_own_branch) and it
+# neither opens with "Claim" nor has a `who:` field. Git checks a branch out in one
+# worktree only, so a sibling worker cannot be on it. A custom pattern decides alone.
 _WORKER_CLAIM_JQ='
   def machine: "^\\s*🔒 claim \\S+ (?<ms>[0-9]+)( start=[0-9]+)?( wt=[^\\n]*)?\\s*$";
   def bookkeeping: "\\A\\s*(🔒 \\[autocoder-claim\\]|\\S{0,2}\\s*\\*\\*(Automated Fix Started|Enhancement Implementation Started|Implementation Started)\\*\\*\\s*(\\n|\\z))";
+  def own_note:
+    env.OWN != ""
+    and (test("\\A\\s*claim\\b|(?:\\A|\\n)\\s*[*_]*who[*_]*\\s*:"; "i") | not)
+    and ([match("(?:\\A|\\n)\\s*[*_]*branch[*_]*\\s*:[\\s*_]*`?([^\\s`,;]*)"; "gi") | .captures[0].string]
+         | length > 0 and all(. == env.OWN));
   def comments: [.comments[]? | {body: (.body // ""), who: ((.author | objects | .login) // (.user | objects | .login) // "")}];
   def free_text_after_ours($t; $p):
     comments as $c
     | ($c | map([.body | capture(machine)? | .ms | tonumber] | first)) as $ms
     | ($ms | index($t)) as $mine
     | if $mine == null then empty
-      else $c[$mine + 1:] | map(select((.body | test(bookkeeping) | not) and (.body | test($p; "i")))) | .[]
+      else $c[$mine + 1:] | map(select((.body | (test(bookkeeping) or own_note) | not) and (.body | test($p; "i")))) | .[]
       end;
 '
+
+# _worker_own_branch <issue-json> → the branch checked out here (or being rebased here,
+# when HEAD is detached), if it is this issue's branch. Nothing otherwise, and nothing
+# under a custom AUTOCODER_CLAIM_COMMENT_PATTERN, which replaces the default rules.
+_worker_own_branch() {
+  local cur n f
+  [ -z "${AUTOCODER_CLAIM_COMMENT_PATTERN:-}" ] || return 0
+  cur=$(git branch --show-current 2>/dev/null) || return 0
+  if [ -z "$cur" ]; then
+    for f in rebase-merge/head-name rebase-apply/head-name; do
+      f=$(git rev-parse --git-path "$f" 2>/dev/null) && [ -f "$f" ] || continue
+      cur=$(cat "$f" 2>/dev/null); cur="${cur#refs/heads/}"
+      break
+    done
+  fi
+  [ -n "$cur" ] || return 0
+  n=$(printf '%s' "$1" | jq -r '.number // empty' 2>/dev/null) || return 0
+  [ -n "$n" ] || return 0
+  if printf '%s\n' "$cur" | issues_in_branches --claims 2>/dev/null \
+       | awk -v n="$n" '$1 == n {f = 1} END {exit !f}'; then
+    printf '%s' "$cur"
+  fi
+}
 
 # _worker_still_ours <issue-json> <recorded-ms> → exit 0 when the issue is open,
 # `working`, and nobody has claimed it since our claim's race settled. Racers that
@@ -109,7 +143,9 @@ _WORKER_CLAIM_JQ='
 # no recorded claim (the file backend's atomic claim leaves no comment) the label
 # alone decides.
 _worker_still_ours() {
-  printf '%s' "$1" | MS="$2" WINDOW_MS="$(( ${AUTOCODER_CLAIM_WINDOW_S:-120} * 1000 ))" \
+  local own
+  own=$(_worker_own_branch "$1") || own=""
+  printf '%s' "$1" | MS="$2" OWN="$own" WINDOW_MS="$(( ${AUTOCODER_CLAIM_WINDOW_S:-120} * 1000 ))" \
     PAT="${AUTOCODER_CLAIM_COMMENT_PATTERN:-$_WORKER_CLAIM_PATTERN_DEFAULT}" jq -e "$_WORKER_CLAIM_JQ"'
     ((.state | ascii_upcase) == "OPEN")
     and ([.labels[]?.name] | index("working") != null)
@@ -124,8 +160,9 @@ _worker_still_ours() {
 # _worker_later_claimer <issue-json> <recorded-ms> → one line naming whose claim
 # came after ours, for the message a record-only release prints. Empty when none.
 _worker_later_claimer() {
-  local who
-  who=$(printf '%s' "$1" | MS="$2" PAT="${AUTOCODER_CLAIM_COMMENT_PATTERN:-$_WORKER_CLAIM_PATTERN_DEFAULT}" \
+  local who own
+  own=$(_worker_own_branch "$1") || own=""
+  who=$(printf '%s' "$1" | MS="$2" OWN="$own" PAT="${AUTOCODER_CLAIM_COMMENT_PATTERN:-$_WORKER_CLAIM_PATTERN_DEFAULT}" \
     jq -r "$_WORKER_CLAIM_JQ"'
       (if env.MS == "" then empty else free_text_after_ours(env.MS | tonumber; env.PAT) end)
       | "\(if .who == "" then "a worker" else .who end): \(.body | split("\n")[0] | .[0:80])"

@@ -164,6 +164,43 @@ _worker_still_ours "$HAND" 1000 && bad "a hand-written who:/branch: claim after 
 QUOTED='{"state":"OPEN","labels":[{"name":"working"}],"comments":[{"body":"🔒 claim hostA-1 1000"},{"body":"Claim: worker-7, ignore the old **Automated Fix Started** note"}]}'
 _worker_still_ours "$QUOTED" 1000 && bad "a claim quoting a work-started title was ignored" \
   || ok "a claim that merely quotes a work-started title is still another holder"
+# #735: a work-started note in the holder's own words (the text posted on #728). It names the
+# branch checked out here and nobody else, so it is ours whatever its title says.
+note_json() {   # note_json <comment>: issue #90 with our claim at 1000, then <comment>
+  jq -cn --arg b "$1" '{number:90,title:"T",state:"OPEN",labels:[{name:"working"}],comments:[{body:"🔒 claim hostA-1 1000 start=900 wt=/src/a"},{body:$b}]}'
+}
+NOTE=$'🚀 **Work started**\n\nBranch: `feature/issue-90`, based on `origin/master` (includes #7).'
+_worker_still_ours "$(note_json "$NOTE")" 1000 && bad "a branch: note was ours although this worktree is not on that branch" \
+  || ok "a branch: note is another holder while this worktree is not on that branch"
+git checkout -q -b feature/issue-90 || bad "setup: feature/issue-90 could not be created"
+_worker_still_ours "$(note_json "$NOTE")" 1000 && ok "#728's own-words work-started note keeps the issue ours" \
+  || bad "#728's own-words work-started note was read as another worker's claim"
+assert_eq "...and names no later claimer" "" "$(_worker_later_claimer "$(note_json "$NOTE")" 1000)"
+_worker_still_ours "$(note_json $'On it.\n- **Branch:** feature/issue-90\n**Branch**: feature/issue-90\n**Acceptance**: suite green')" 1000 \
+  && ok "a note with bold branch:/acceptance: fields for our branch keeps it ours" || bad "a bold branch:/acceptance: note disowned us"
+theirs() {   # theirs <what> <comment>
+  _worker_still_ours "$(note_json "$2")" 1000 && bad "$1 was ignored on our own branch" || ok "$1 is another holder even on our own branch"
+}
+theirs "a claim with a who: field" $'Taking this one.\n**Who**: worker-7\n**Branch**: `feature/issue-90`'
+theirs "a comment that opens with Claim" $'Claim: worker-7\nBranch: feature/issue-90'
+theirs "a branch: line naming another branch" $'Starting.\nBranch: `feature/issue-90-redo`'
+theirs "a second branch: line naming another branch" $'Branch: feature/issue-90\nBranch: feature/issue-90-redo'
+theirs "an acceptance: line with no branch" $'Mine now.\nAcceptance: suite green'
+AUTOCODER_CLAIM_COMMENT_PATTERN='work started' _worker_still_ours "$(note_json "$NOTE")" 1000 \
+  && bad "a custom claim pattern was overridden by the own-branch rule" || ok "a custom claim pattern decides alone"
+_worker_still_ours "$(note_json "$NOTE" | jq -c '.number=8')" 1000 && bad "a branch for another issue made the note ours" \
+  || ok "the checked-out branch must be this issue's"
+# The gate's own path: the record survives and the plan is #90, so nothing new is claimed.
+printf '90 1000 sess-A\n' > "$STATE"
+PLAN=$(issue_get() { note_json "$NOTE"; }; CLAUDE_CODE_SESSION_ID=sess-A worker_resume_plan)
+assert_eq "the #728 case: the gate's plan is the held issue, in flight" "90 true" "$(jq -r '"\(.issue) \(.in_flight)"' <<< "$PLAN" 2>/dev/null)"
+assert_eq "...and the record is kept" "90" "$(cut -d' ' -f1 "$STATE" 2>/dev/null)"
+# A tick that lands mid-rebase finds a detached HEAD; the branch being rebased still counts.
+echo ours > README.md; git commit -qam ours; git checkout -q -b clash master; echo theirs > README.md; git commit -qam theirs
+git checkout -q feature/issue-90; git rebase clash >/dev/null 2>&1
+assert_eq "mid-rebase: HEAD is detached" "" "$(git branch --show-current)"
+_worker_still_ours "$(note_json "$NOTE")" 1000 && ok "mid-rebase: the note is still ours" || bad "mid-rebase: the note disowned us"
+git rebase --abort; git checkout -q master; git branch -q -D feature/issue-90 clash
 _worker_still_ours '{"state":"OPEN","labels":[{"name":"working"}],"comments":[]}' "" \
   && ok "file backend (no claim comments, none recorded) is ours" || bad "file-backend record rejected"
 _worker_still_ours '{"state":"CLOSED","labels":[{"name":"working"}],"comments":[]}' "" \
