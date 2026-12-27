@@ -449,6 +449,55 @@ assert_contains "second tick sees the lock" "SKIP tick lock held" "$LOCK_OUT"
   && ok "lock allows one manager create" \
   || bad "lock allows one manager create — $(grep -c 'workspace create' "$T/herdr-argv")"
 
+# ── The session name and checkout path reach the manager pane as data (#744) ──
+# launch_manager_pane runs on each multiplexer with a directory name that holds shell syntax and ends in
+# `;`. Each fake types the text into <mux>.lines, and tmux drops the backslash of a trailing `\;` as the
+# real one does. A real shell then runs those lines, and must end up in that directory with that marker.
+Q="$T/quoting"; NASTY="it's;touch PWNED;\$(touch PWNED2);x;"
+mkdir -p "$Q/bin" "$Q/$NASTY"
+cat > "$Q/bin/tmux" <<'STUB'
+#!/bin/bash
+[ "$1" = send-keys ] || exit 0
+t="$4"; case "$t" in *'\;') t="${t%??};" ;; esac
+printf '%s\n' "$t" >> "$LINES_FILE"
+STUB
+cat > "$Q/bin/herdr" <<'STUB'
+#!/bin/bash
+case "$1 $2" in
+  "workspace create") echo '{"result":{"root_pane":{"pane_id":"w9:p1"}}}' ;;
+  "pane send-text") printf '%s\n' "$4" >> "$LINES_FILE" ;;
+esac
+STUB
+cat > "$Q/bin/cmux" <<'STUB'
+#!/bin/bash
+case "$1" in
+  new-workspace) echo "OK workspace:3" ;;
+  send) printf '%s\n' "$4" >> "$LINES_FILE" ;;
+esac
+STUB
+chmod +x "$Q/bin/"*
+for mux in tmux herdr cmux; do
+  export LINES_FILE="$Q/$mux.lines"; : > "$LINES_FILE"
+  (
+    PATH="$Q/bin:$PATH"; AUTOCODER_MUX_SUBMIT_DELAY=0; AUTOCODER_QUOTA_LAUNCH_SETTLE=0
+    MANAGER_LAUNCH_CMD=""; MANAGER_COMMAND_MODE=none; MANAGER_CMD=""
+    source "$SCRIPTS/mux-send-lib.sh"
+    quota_log() { echo "$*"; }
+    eval "$(sed -n '/^launch_manager_pane() {/,/^}/p' "$SCRIPT")"
+    launch_manager_pane "$mux" w0:p1 "$Q/$NASTY" repo "claude-$NASTY" "$Q/none.json"
+  ) > "$Q/$mux.out" 2>&1
+  # tmux gets a cd line; herdr and cmux open the pane in the directory.
+  start="$Q"; [ "$mux" = tmux ] || start="$Q/$NASTY"
+  GOT=$(cd "$start" && env -u AUTOCODER_MANAGER -u AUTOCODER_UNATTENDED bash -c '
+    . "$1"; printf "%s|%s|%s" "$PWD" "${AUTOCODER_MANAGER-}" "${AUTOCODER_UNATTENDED-}"' _ "$LINES_FILE" 2>&1)
+  [ "$GOT" = "$Q/$NASTY|claude-$NASTY|1" ] \
+    && ok "$mux: a manager path and session with shell syntax arrive intact" \
+    || bad "$mux: a manager path and session with shell syntax arrive intact — got '$GOT' from: $(cat "$LINES_FILE" "$Q/$mux.out")"
+  assert_contains "$mux: the marker is single-quoted, not %q" "export AUTOCODER_MANAGER='claude-it'\\''s;touch PWNED;" "$(cat "$LINES_FILE")"
+done
+[ -z "$(find "$Q" -name 'PWNED*' ! -path "$Q/$NASTY")" ] && ok "nothing in the name ran as shell" || bad "nothing in the name ran as shell — $(find "$Q" -name 'PWNED*')"
+unset LINES_FILE
+
 # ── Claude, Codex, and Grok are interchangeable ──────────────────────────────
 unset AUTOCODER_AGENT_PREFERENCE QUOTA_REPO QUOTA_NOW_EPOCH
 PREF=$(quota_preference | head -3 | paste -sd, -)

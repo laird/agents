@@ -409,7 +409,7 @@ launch_manager_pane() {
       new=$(run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" herdr workspace create --cwd "$root" \
         --label "manager-$name" --no-focus | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["result"]["root_pane"]["pane_id"])' 2>/dev/null) || new=""
       [ -n "$new" ] || { quota_log "FAIL manager: herdr workspace create returned no pane"; rm -f "$hold"; return 1; }
-      send_herdr_command "$new" "export AUTOCODER_MANAGER=$(printf '%q' "$session") AUTOCODER_UNATTENDED=1" || true
+      send_herdr_command "$new" "$(pane_export AUTOCODER_MANAGER "$session") AUTOCODER_UNATTENDED=1" || true
       if [ -n "$MANAGER_LAUNCH_CMD" ]; then
         launch_herdr_agent "$(herdr_agent_name "manager-$name")" "$SWITCH_AGENT" "$new" "$MANAGER_LAUNCH_CMD" || true
       fi
@@ -421,8 +421,8 @@ launch_manager_pane() {
         return 1
       }
       sleep "${AUTOCODER_QUOTA_LAUNCH_SETTLE:-1}"
-      send_tmux_command "$new" "cd $(printf '%q' "$root")" || true
-      send_tmux_command "$new" "export AUTOCODER_MANAGER=$(printf '%q' "$session") AUTOCODER_UNATTENDED=1" || true
+      send_tmux_command "$new" "cd $(pane_single_quote "$root")" || true
+      send_tmux_command "$new" "$(pane_export AUTOCODER_MANAGER "$session") AUTOCODER_UNATTENDED=1" || true
       if [ -n "$MANAGER_LAUNCH_CMD" ]; then
         send_tmux_command "$new" "$MANAGER_LAUNCH_CMD" || true
         sleep "${AUTOCODER_QUOTA_LAUNCH_SETTLE:-5}"
@@ -435,7 +435,7 @@ launch_manager_pane() {
       new=$(printf '%s\n' "$out" | grep -o 'workspace:[0-9]*' | head -1)
       [ -n "$new" ] || { quota_log "FAIL manager: cmux new-workspace returned no ref"; rm -f "$hold"; return 1; }
       run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" cmux rename-workspace --workspace "$new" "manager-$name" >/dev/null 2>&1 || true
-      send_cmux_command "$new" "export AUTOCODER_MANAGER=$(printf '%q' "$session") AUTOCODER_UNATTENDED=1" || true
+      send_cmux_command "$new" "$(pane_export AUTOCODER_MANAGER "$session") AUTOCODER_UNATTENDED=1" || true
       if [ -n "$MANAGER_LAUNCH_CMD" ]; then
         send_cmux_command "$new" "$MANAGER_LAUNCH_CMD" || true
         sleep "${AUTOCODER_QUOTA_LAUNCH_SETTLE:-5}"
