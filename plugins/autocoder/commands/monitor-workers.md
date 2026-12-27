@@ -710,7 +710,18 @@ pid_cwd() {
   if [ -d /proc/self ]; then readlink "/proc/$1/cwd" 2>/dev/null
   else lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1; fi
 }
-for p in $(pgrep -x claude); do
+# pgrep -x matches only the process name (comm), which a versioned install can
+# replace — on macOS a Claude Code binary run from .../versions/2.1.5 can show
+# comm "2.1.5" even when invoked as `claude` (#749) — so also match the first
+# word of the full command line, the way claim-owner.sh's _co_is_agent does.
+candidate_pids() {
+  pgrep -x claude 2>/dev/null
+  ps -eo pid=,args= 2>/dev/null | while read -r pid args; do
+    first="${args%% *}"
+    [ "${first##*/}" = "claude" ] && echo "$pid"
+  done
+}
+for p in $(candidate_pids | sort -un); do
   [ "$(pid_cwd "$p")" = "<worktree>" ] && kill "$p"
 done
 # 2. the pane drops to its shell; relaunch a FRESH agent — never `claude --resume`
