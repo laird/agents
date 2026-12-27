@@ -1043,6 +1043,29 @@ DIALOG
     && ok "a consent dialog drawn 6s after the manager starts is detected (#261)" \
     || bad "late dialog wake: last_tick_result=$R, wanted wake-failed:consent-dialog (#261)"
 
+  # #746 (#748): the session is alive but its manager pane is gone, so the sentinel opens a
+  # window and types `cd <project>` there. A project path ending in `;` must survive tmux,
+  # which drops the backslash of a trailing `\;`. tmux opens the
+  # window in the sentinel's own directory, so a cd that fails goes unnoticed; a sibling
+  # directory without the `;` is where the damaged cd would put the manager.
+  P="$(new_project semi file)"; mv "$P" "$P;"; mkdir "$P"; P="$P;"
+  printf '{"issueSource":"file","issueDir":"%s"}\n' "$P/.issues" > "$P/.autocoder.json"
+  SBIN="$TMP/shim-semi"; mkdir -p "$SBIN"; cp "$SHIM/crontab" "$SBIN/crontab"
+  printf '#!/bin/bash\npwd > %q\nsleep 120\n' "$TMP/semi-cwd" > "$SBIN/claude"; chmod +x "$SBIN/claude"
+  SESSION="claude-semi-$$"
+  seed_state "$P" '{"version":1,"last_duty_wake_at":"2020-01-01T00:00:00Z"}'
+  env -i HOME="$FAKEHOME" PATH="$SBIN:$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
+    tmux new-session -d -s "$SESSION" -n review -c "$TMP" -x 200 -y 50
+  run_sentinel "$SBIN:$PATH" AUTOCODER_SESSION="$SESSION" AUTOCODER_MUX=tmux \
+    AUTOCODER_SENTINEL_ACTIVITY_TIMEOUT=25 -- --once --project "$P" >/dev/null 2>&1
+  [ "$(cat "$TMP/semi-cwd" 2>/dev/null)" = "$P" ] \
+    && ok "a new manager window starts in a project path ending in ; (#746)" \
+    || bad "new manager window: started in '$(cat "$TMP/semi-cwd" 2>/dev/null)', wanted '$P' (last tick: $(state_get_t "$P" last_tick_result))"
+  WPID=$(manifest_manager_field "$(manifest_path_for_session "$P" "$SESSION")" pid)
+  [ -n "$WPID" ] && CLEANUP_PIDS+=("$WPID")
+  env -i HOME="$FAKEHOME" PATH="$SBIN:$PATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
+    tmux kill-session -t "$SESSION" 2>/dev/null
+
   # ═══════════════════════════════════════════════════════════════════════════
   # 9. start-parallel-agents.sh --manager-only (U2): manifest shape
   # ═══════════════════════════════════════════════════════════════════════════

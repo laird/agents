@@ -98,6 +98,24 @@ ROUT=$(cd "$PROJ" && PATH="$TMPROOT/bin:$PATH" \
 started_in "$PROJ-wt-1" && ok "restart-worker relaunched worker 1 in its quoted worktree" \
   || bad "restart-worker never relaunched in '$PROJ-wt-1': $(tail -5 <<<"$ROUT")"
 
+# ── a worktree whose name ends in ; (#746): tmux drops the backslash of a trailing \; ──
+SEMI="$TMPROOT/my wt;"
+git -C "$PROJ" worktree add -q -b semi "$SEMI"
+MF=$(ls "$PROJ"/.autocoder/swarm/*.json | head -1)
+python3 - "$MF" "$PROJ-wt-2" "$SEMI" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+for w in m["workers"]:
+    if w["worktree"] == sys.argv[2]:
+        w["worktree"] = sys.argv[3]
+json.dump(m, open(sys.argv[1], "w"))
+PY
+SPANE=$(tmux new-window -d -t keepalive -c "$TMPROOT" -P -F '#{pane_id}')
+SOUT=$(cd "$PROJ" && PATH="$TMPROOT/bin:$PATH" \
+  bash "$SCRIPTS/restart-worker.sh" --worktree "$SEMI" --pane "$SPANE" --mux tmux --agent gemini 2>&1 </dev/null) || true
+started_in "$SEMI" && ok "restart-worker started its agent in a worktree ending in ;" \
+  || bad "restart-worker never started in '$SEMI': $(tail -5 <<<"$SOUT")"
+
 TOTAL=$((PASS + FAIL))
 echo "$PASS passed / $FAIL failed / $TOTAL total"
 [ "$FAIL" -eq 0 ]

@@ -459,7 +459,7 @@ if [ "$MUX" = "tmux" ]; then
     echo "🖥️  Creating manager-only tmux session: $SESSION_NAME"
     REVIEW_WINDOW=$(tmux new-session -d -s "$SESSION_NAME" -n "review" -P -F '#{window_id}')
     MANAGER_PANE=$(tmux display-message -p -t "$REVIEW_WINDOW" '#{pane_id}')
-    tmux send-keys -t "$MANAGER_PANE" "$(printf 'cd %q' "$PROJECT_ROOT")" C-m
+    tmux send-keys -t "$MANAGER_PANE" "cd $(pane_single_quote "$PROJECT_ROOT")" C-m
     send_issue_env_tmux "$MANAGER_PANE"
     tmux send-keys -t "$MANAGER_PANE" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")" C-m
     if [ "$AGENT" = "claude" ]; then
@@ -487,9 +487,9 @@ if [ "$MUX" = "tmux" ]; then
   PANE_ID=$(tmux display-message -p -t "$AGENTS_WINDOW" '#{pane_id}')
   WORKER_PANES+=("$PANE_ID")
   if [ "$USE_WORKTREES" = true ]; then
-    tmux send-keys -t "$PANE_ID" "$(printf 'cd %q' "${WORKTREE_PATHS[0]}")" C-m
+    tmux send-keys -t "$PANE_ID" "cd $(pane_single_quote "${WORKTREE_PATHS[0]}")" C-m
   else
-    tmux send-keys -t "$PANE_ID" "$(printf 'cd %q' "$PROJECT_ROOT")" C-m
+    tmux send-keys -t "$PANE_ID" "cd $(pane_single_quote "$PROJECT_ROOT")" C-m
   fi
   tmux send-keys -t "$PANE_ID" "$(worker_marker_line 1)" C-m
   # Unconditional: every agent framework reads ISSUE_SOURCE, so this must not
@@ -511,9 +511,9 @@ if [ "$MUX" = "tmux" ]; then
     WORKER_PANES+=("$PANE_ID")
 
     if [ "$USE_WORKTREES" = true ]; then
-      tmux send-keys -t "$PANE_ID" "$(printf 'cd %q' "${WORKTREE_PATHS[$((i-1))]}")" C-m
+      tmux send-keys -t "$PANE_ID" "cd $(pane_single_quote "${WORKTREE_PATHS[$((i-1))]}")" C-m
     else
-      tmux send-keys -t "$PANE_ID" "$(printf 'cd %q' "$PROJECT_ROOT")" C-m
+      tmux send-keys -t "$PANE_ID" "cd $(pane_single_quote "$PROJECT_ROOT")" C-m
     fi
     tmux send-keys -t "$PANE_ID" "$(worker_marker_line "$i")" C-m
     send_issue_env_tmux "$PANE_ID"
@@ -574,7 +574,7 @@ if [ "$MUX" = "tmux" ]; then
 
   # Set up review window
   echo "   Starting coordinator..."
-  tmux send-keys -t "$MANAGER_PANE" "$(printf 'cd %q' "$PROJECT_ROOT")" C-m
+  tmux send-keys -t "$MANAGER_PANE" "cd $(pane_single_quote "$PROJECT_ROOT")" C-m
 
   # Identity marker: exported before the REPL launches so the manager process
   # carries it in /proc/<pid>/environ (see MANAGER_MARKER above).

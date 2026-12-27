@@ -124,10 +124,12 @@ resolve_effective_issue_source() {
   return 0
 }
 
+# The lines are typed into a pane, so the path is quoted with pane_quote (#746): callers source
+# mux-send-lib.sh.
 issue_env_exports() {
   printf "export ISSUE_SOURCE=%q\n" "$ISSUE_SOURCE"
   if [ "$ISSUE_SOURCE" = "file" ] && [ -n "${ISSUE_DIR_PATH:-}" ]; then
-    printf "export ISSUE_DIR_PATH=%q\n" "$ISSUE_DIR_PATH"
+    printf "export ISSUE_DIR_PATH=%s\n" "$(pane_quote "$ISSUE_DIR_PATH")"
   fi
   if [ -n "${ISSUE_BACKEND:-}" ]; then
     printf "export ISSUE_BACKEND=%q\n" "$ISSUE_BACKEND"

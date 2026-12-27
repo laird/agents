@@ -106,19 +106,19 @@ _wll_fix_protocol() {
 #                                0.179; a grant of <common>/worktrees is not enough).
 # and with the file backend, --add-dir <issue dir> when it is outside <worktree>:
 # a linked worktree claims issues in the main checkout's .issues/ (#652).
-# Each path is %q-quoted: the command is typed into a shell.
+# Each path is quoted with pane_quote: the command is typed into a pane's shell (#746).
 codex_launch_cmd() {
   local wt="$1" cmd="codex --ask-for-approval never" common="" own="" issues="" fns
   fns="$(_wll_script agent-git-dir-fns.sh "")"
   # shellcheck source=agent-git-dir-fns.sh
   if [ -f "$fns" ] && source "$fns" && common=$(agent_common_git_dir "$wt"); then
-    cmd="$cmd --add-dir $(printf '%q' "$common")"
+    cmd="$cmd --add-dir $(pane_quote "$common")"
     own=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || own=""
     if [ -n "$own" ] && [ "$own" != "$common" ]; then
-      cmd="$cmd --add-dir $(printf '%q' "$own")"
+      cmd="$cmd --add-dir $(pane_quote "$own")"
     fi
     issues=$(agent_issue_dir "$wt")
-    [ -z "$issues" ] || cmd="$cmd --add-dir $(printf '%q' "$issues")"
+    [ -z "$issues" ] || cmd="$cmd --add-dir $(pane_quote "$issues")"
   else
     echo "⚠️  Cannot resolve the git dir of $wt; launching codex without --add-dir, so git may be unable to write the index in a linked worktree" >&2
   fi

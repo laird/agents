@@ -135,6 +135,75 @@ CAT_LINE="cat $(pane_single_quote "$PATH_WITH_QUOTE_SPACE")"
   && ok "pane_single_quote: a path with a quote and a space survives as one cat argument" \
   || bad "pane_single_quote gave: $CAT_LINE"
 
+# #746: a directory whose name ends in `;`. tmux reads a `;` that ends an argument as its own
+# command separator and drops the backslash of a trailing `\;`, so replay each typed line as
+# tmux would pass it on. The fake tmux lets a launch run from such a directory.
+as_typed() {
+  case "$1" in *"\\;") printf '%s;' "${1%??}" ;; *";") printf '%s' "${1%?}" ;; *) printf '%s' "$1" ;; esac
+}
+[ "$(as_typed 'a\;')|$(as_typed 'a;')|$(as_typed "'a;'")" = "a;|a|'a;'" ] || bad "setup: as_typed"
+# semi <name> <label> <expected cd lines> <script> [args...]
+semi() {
+  local name="$1" label="$2" expect="$3" script="$4" d="$T/$1" p="$T/$1/my proj;" log="$T/$1.log" n=0 line got want; shift 4
+  mkdir -p "$p/.autocoder/swarm" "$d/my issues;"
+  git -C "$p" init -q -b main; git -C "$p" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init
+  printf '{"issueSource":"file","issueDir":"%s"}' "$d/my issues;" > "$p/.autocoder.json"
+  git -C "$p" worktree add -q -b wt "$d/my wt;"
+  printf '{"mux":"tmux","session":"claude-my proj;","workers":[{"number":1,"worktree":"%s","state":"started"}]}\n' \
+    "$d/my wt;" > "$p/.autocoder/swarm/claude-my proj;.json"
+  : > "$log"; want="$p"; [ "$name" != semi-restart ] || want="$d/my wt;"
+  got=$(cd "$p" && env -u HERDR_PANE_ID -u TMUX -u ISSUE_SOURCE -u ISSUE_DIR_PATH PATH="$T/bin:$PATH" MUX_LOG="$log" \
+    AUTOCODER_MUX_SUBMIT_DELAY=0 AUTOCODER_MUX_TIMEOUT_SECONDS=3 AUTOCODER_AGENT_READY_TIMEOUT=1 \
+    AUTOCODER_STRICT_AGENT=1 AUTOCODER_MANAGER_PID_WAIT=0 timeout 60 bash "$script" "$@" 2>&1 </dev/null)
+  local out="$got"
+  while IFS= read -r line; do
+    n=$((n + 1))
+    got=$(cd / && bash -c 'eval "$1" && pwd' _ "$(as_typed "$line")" 2>&1)
+    [ "$got" = "$want" ] || { bad "$label: '$line' went to '$got'"; return; }
+  done < <(grep "^cd " "$log")
+  [ "$n" -eq "$expect" ] || { bad "$label: expected $expect cd line(s), got $n: $(tail -4 <<< "$out")"; return; }
+  ok "$label: every pane starts in a directory ending in ; ($n sent)"
+  n=0
+  while IFS= read -r line; do
+    n=$((n + 1))
+    got=$(env -u ISSUE_DIR_PATH bash -c 'eval "$1"; printf %s "$ISSUE_DIR_PATH"' _ "$(as_typed "$line")" 2>&1)
+    [ "$got" = "$d/my issues;" ] || { bad "$label: '$line' set '$got'"; return; }
+  done < <(grep "^export ISSUE_DIR_PATH=" "$log")
+  [ "$n" -gt 0 ] && ok "$label: an issue directory ending in ; arrives intact ($n sent)" || bad "$label: no ISSUE_DIR_PATH export"
+}
+semi semi-start start-parallel-agents 3 "$SCRIPTS/start-parallel-agents.sh" 2 --mux tmux --agent claude --no-worktrees > "$T/semi.1" &
+semi semi-mgr "start-parallel-agents --manager-only" 1 "$SCRIPTS/start-parallel-agents.sh" --manager-only --mux tmux --agent claude > "$T/semi.2" &
+semi semi-agy "Antigravity start-parallel-agents" 3 "$ROOT/.agent/scripts/start-parallel-agents.sh" 2 --mux tmux --no-worktrees > "$T/semi.3" &
+FAKE_SESSION=1 semi semi-add add-worker 1 "$SCRIPTS/add-worker.sh" --mux tmux --agent claude --no-worktrees > "$T/semi.4" &
+FAKE_SESSION=1 semi semi-restart restart-worker 1 "$SCRIPTS/restart-worker.sh" --worktree "$T/semi-restart/my wt;" --mux tmux --agent claude --pane %7 > "$T/semi.5" &
+wait
+cat "$T"/semi.[1-5]
+P=$(cat "$T"/semi.[1-5] | grep -c '^PASS: '); F=$(cat "$T"/semi.[1-5] | grep -c '^FAIL: ')
+PASS=$((PASS + P)); FAIL=$((FAIL + F))
+[ "$P" -eq 10 ] || [ "$F" -gt 0 ] || bad "expected 10 checks from the launches, got $P"
+
+# The worktree launches type a different path; no launcher may go back to `cd %q`.
+HITS=$(grep -n "cd %q" "$SCRIPTS"/*.sh "$ROOT"/.agent/scripts/*.sh)
+[ -z "$HITS" ] && ok "no script types cd %q into a pane" || bad "cd %q remains: $HITS"
+
+# pane_quote writes what %q does, except for a value ending in `;`.
+[ "$(pane_quote 'a b')|$(pane_quote 'a b;')" = "a\ b|'a b;'" ] && ok "pane_quote" || bad "pane_quote: $(pane_quote 'a b')|$(pane_quote 'a b;')"
+
+# The Codex launch line ends in an --add-dir path: the issue directory, or without one the git dir.
+CX="$T/codex"; mkdir -p "$CX/proj" "$CX/iss ues;"
+git -C "$CX/proj" init -q -b main; git -C "$CX/proj" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init
+git -C "$CX/proj" worktree add -q -b wt "$CX/wt;"
+OWN=$(git -C "$CX/wt;" rev-parse --absolute-git-dir)
+codex_last() { # the last word the pane's shell would see
+  local line; line=$(cd "$CX/proj" && env -u ISSUE_SOURCE -u ISSUE_DIR_PATH AUTOCODER_CODEX_ISSUE_DIR="$CX/iss ues;" bash -c 'source "$1/worker-launch-lib.sh"; codex_launch_cmd "$2"' _ "$SCRIPTS" "$CX/wt;" 2>/dev/null)
+  bash -c 'eval "set -- $1"; printf %s "${!#}"' _ "$(as_typed "$line")"
+}
+printf '{"issueSource":"file","issueDir":"%s"}' "$CX/iss ues;" > "$CX/proj/.autocoder.json"
+cp "$CX/proj/.autocoder.json" "$CX/wt;/"
+[ "$(codex_last)" = "$CX/iss ues;" ] && ok "codex: an issue directory ending in ; arrives intact" || bad "codex issue dir: $(codex_last)"
+printf '{"issueSource":"github"}' | tee "$CX/proj/.autocoder.json" > "$CX/wt;/.autocoder.json"
+[ "$(codex_last)" = "$OWN" ] && ok "codex: a worktree's git dir arrives intact ($(basename "$OWN"))" || bad "codex git dir: $(codex_last), want $OWN"
+
 # #738: the Antigravity manager marker (.agent/scripts/start-parallel-agents.sh) builds
 # SESSION_NAME from the checkout directory's own basename, so a directory with a quote
 # and a space must reach the manager pane intact through a real launch, not just through

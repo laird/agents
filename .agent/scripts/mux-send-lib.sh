@@ -48,6 +48,12 @@ pane_single_quote() {
   printf "'%s'" "${1//\'/$q}"
 }
 
+# pane_quote <value>: printf %q, but single quotes for a value ending in `;`, whose `\;` tmux
+# would mangle at the end of a line (see above). For words that other code reads as %q writes them.
+pane_quote() {
+  case "$1" in *\;) pane_single_quote "$1" ;; *) printf '%q' "$1" ;; esac
+}
+
 # pane_export <VAR> <value>: an `export` line for a pane's shell, the value quoted with
 # pane_single_quote.
 pane_export() {
