@@ -463,7 +463,7 @@ if [ "$MUX" = "tmux" ]; then
     send_issue_env_tmux "$MANAGER_PANE"
     tmux send-keys -t "$MANAGER_PANE" "export $MANAGER_MARKER" C-m
     if [ "$AGENT" = "claude" ]; then
-      tmux send-keys -t "$MANAGER_PANE" "export ANTIGRAVITY_TASK_LIST_ID='$TASK_LIST_ID'" C-m
+      tmux send-keys -t "$MANAGER_PANE" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")" C-m
     fi
     write_launch_manifest paused shell false "$MANAGER_PANE" "" ""
     echo ""
@@ -498,8 +498,8 @@ if [ "$MUX" = "tmux" ]; then
 
   # Set environment variables for Antigravity coordination
   if [ "$AGENT" = "claude" ]; then
-    tmux send-keys -t "$PANE_ID" "export ANTIGRAVITY_TASK_LIST_ID='$TASK_LIST_ID'" C-m
-    tmux send-keys -t "$PANE_ID" "export ANTIGRAVITY_INTEGRATION_BRANCH='$CURRENT_BRANCH'" C-m
+    tmux send-keys -t "$PANE_ID" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")" C-m
+    tmux send-keys -t "$PANE_ID" "$(pane_export ANTIGRAVITY_INTEGRATION_BRANCH "$CURRENT_BRANCH")" C-m
   fi
   if [ "$USE_WORKTREES" = true ]; then WORKER_DIR="${WORKTREE_PATHS[0]}"; else WORKER_DIR="$PROJECT_ROOT"; fi
   WORKER_JSONS+=("$(manifest_worker_json 1 "$WORKER_DIR" "$LAUNCH_MODE" "$LAUNCH_MODE" false "$PANE_ID" "" started)")
@@ -519,7 +519,7 @@ if [ "$MUX" = "tmux" ]; then
     send_issue_env_tmux "$PANE_ID"
 
     if [ "$AGENT" = "claude" ]; then
-      tmux send-keys -t "$PANE_ID" "export ANTIGRAVITY_TASK_LIST_ID='$TASK_LIST_ID'" C-m
+      tmux send-keys -t "$PANE_ID" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")" C-m
     fi
     if [ "$USE_WORKTREES" = true ]; then WORKER_DIR="${WORKTREE_PATHS[$((i-1))]}"; else WORKER_DIR="$PROJECT_ROOT"; fi
     WORKER_JSONS+=("$(manifest_worker_json "$i" "$WORKER_DIR" "$LAUNCH_MODE" "$LAUNCH_MODE" false "$PANE_ID" "" started)")
@@ -581,7 +581,7 @@ if [ "$MUX" = "tmux" ]; then
   send_issue_env_tmux "$MANAGER_PANE"
 
   if [ "$AGENT" = "claude" ]; then
-    tmux send-keys -t "$MANAGER_PANE" "export ANTIGRAVITY_TASK_LIST_ID='$TASK_LIST_ID'" C-m
+    tmux send-keys -t "$MANAGER_PANE" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")" C-m
   fi
 
   if [ -n "$AGENT_LAUNCH_CMD" ]; then
@@ -692,8 +692,8 @@ elif [ "$MUX" = "cmux" ]; then
 
     # Set environment variables for Antigravity coordination
     if [ "$AGENT" = "claude" ]; then
-      cmux_send_cmd "$WS_REF" "export ANTIGRAVITY_TASK_LIST_ID='$TASK_LIST_ID'"
-      cmux_send_cmd "$WS_REF" "export ANTIGRAVITY_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
+      cmux_send_cmd "$WS_REF" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")"
+      cmux_send_cmd "$WS_REF" "$(pane_export ANTIGRAVITY_INTEGRATION_BRANCH "$CURRENT_BRANCH")"
       sleep 0.5
     fi
 
@@ -736,7 +736,7 @@ elif [ "$MUX" = "cmux" ]; then
     send_issue_env_cmux "$REVIEW_WS_REF"
 
     if [ "$AGENT" = "claude" ]; then
-      cmux_send_cmd "$REVIEW_WS_REF" "export ANTIGRAVITY_TASK_LIST_ID='$TASK_LIST_ID'"
+      cmux_send_cmd "$REVIEW_WS_REF" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")"
       sleep 0.5
     fi
 
@@ -835,8 +835,8 @@ elif [ "$MUX" = "herdr" ]; then
     # Set environment variables for Antigravity coordination
     send_issue_env_herdr "$PANE_ID"
     if [ "$AGENT" = "claude" ]; then
-      send_herdr_command "$PANE_ID" "export ANTIGRAVITY_TASK_LIST_ID='$TASK_LIST_ID'"
-      send_herdr_command "$PANE_ID" "export ANTIGRAVITY_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
+      send_herdr_command "$PANE_ID" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")"
+      send_herdr_command "$PANE_ID" "$(pane_export ANTIGRAVITY_INTEGRATION_BRANCH "$CURRENT_BRANCH")"
       sleep 0.5
     fi
 
@@ -879,7 +879,7 @@ elif [ "$MUX" = "herdr" ]; then
     send_issue_env_herdr "$MANAGER_PANE_ID"
 
     if [ "$AGENT" = "claude" ]; then
-      send_herdr_command "$MANAGER_PANE_ID" "export ANTIGRAVITY_TASK_LIST_ID='$TASK_LIST_ID'"
+      send_herdr_command "$MANAGER_PANE_ID" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")"
       sleep 0.5
     fi
 

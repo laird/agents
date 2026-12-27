@@ -36,6 +36,14 @@ cmux_is_running() {
   run_with_timeout "$AUTOCODER_CMUX_PROBE_SECONDS" cmux tree --all >/dev/null 2>&1
 }
 
+# pane_export <VAR> <value>: an `export` line for a pane's shell, the value quoted so that it
+# is only ever data (#734): a git branch name may hold quotes, `;` or `$(...)`. Single quotes,
+# not printf %q: %q ends a value such as `x;` in `\;`, and tmux send-keys drops that backslash.
+pane_export() {
+  local q="'\\''"
+  printf "export %s='%s'\n" "$1" "${2//\'/$q}"
+}
+
 send_tmux_command() {
   local target="$1"
   local text="$2"

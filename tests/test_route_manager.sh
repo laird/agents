@@ -37,6 +37,6 @@ gated=$(grep -c 'SEND_WORKER_LOOP" = true' "$SCRIPT" || true)
 [ "$gated" -ge 2 ] || fail "expected worker-loop sends to be gated on SEND_WORKER_LOOP in both tmux and cmux paths"
 
 # 5. Routing mode is threaded to the manager session via AUTOCODER_ROUTE.
-grep -q "export AUTOCODER_ROUTE='\$ROUTE'" "$SCRIPT" || fail "AUTOCODER_ROUTE not exported to manager"
+grep -q 'pane_export AUTOCODER_ROUTE "$ROUTE"' "$SCRIPT" || fail "AUTOCODER_ROUTE not exported to manager"
 
 echo "ok route-manager"

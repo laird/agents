@@ -233,9 +233,9 @@ if [ "$MUX" = "tmux" ]; then
   if [ "$AGENT" = "claude" ]; then
     TASK_LIST_ID=$(tmux show-environment -t "$SESSION_NAME" CLAUDE_CODE_TASK_LIST_ID 2>/dev/null | cut -d= -f2 || true)
     [ -n "$TASK_LIST_ID" ] && tmux send-keys -t "$PANE" \
-      "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'" C-m
+      "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")" C-m
     tmux send-keys -t "$PANE" \
-      "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'" C-m
+      "$(pane_export CLAUDE_CODE_INTEGRATION_BRANCH "$CURRENT_BRANCH")" C-m
     while IFS= read -r _cl; do tmux send-keys -t "$PANE" "$_cl" C-m; done < <(claude_env_exports)
   fi
 
@@ -312,7 +312,7 @@ elif [ "$MUX" = "cmux" ]; then
   fi
 
   if [ "$AGENT" = "claude" ]; then
-    cmux send --workspace "$WS_REF" "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'" >/dev/null
+    cmux send --workspace "$WS_REF" "$(pane_export CLAUDE_CODE_INTEGRATION_BRANCH "$CURRENT_BRANCH")" >/dev/null
     cmux send-key --workspace "$WS_REF" enter >/dev/null
     while IFS= read -r _cl; do
       cmux send --workspace "$WS_REF" "$_cl" >/dev/null; cmux send-key --workspace "$WS_REF" enter >/dev/null
@@ -410,7 +410,7 @@ for ws in (data.get("result") or {}).get("workspaces") or []:
   fi
 
   if [ "$AGENT" = "claude" ]; then
-    send_herdr_command "$PANE_ID" "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
+    send_herdr_command "$PANE_ID" "$(pane_export CLAUDE_CODE_INTEGRATION_BRANCH "$CURRENT_BRANCH")"
     while IFS= read -r _cl; do send_herdr_command "$PANE_ID" "$_cl"; done < <(claude_env_exports)
   fi
 

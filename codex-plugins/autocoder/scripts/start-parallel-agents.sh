@@ -622,10 +622,10 @@ if [ "$MUX" = "tmux" ]; then
     MANAGER_TARGET=$(tmux display-message -p -t "$REVIEW_WINDOW" '#{pane_id}')
     send_tmux_command "$MANAGER_TARGET" "$(printf 'cd %q' "$PROJECT_ROOT")"
     send_issue_env_tmux "$MANAGER_TARGET"
-    send_tmux_command "$MANAGER_TARGET" "export AUTOCODER_ROUTE='$ROUTE'"
+    send_tmux_command "$MANAGER_TARGET" "$(pane_export AUTOCODER_ROUTE "$ROUTE")"
     send_tmux_command "$MANAGER_TARGET" "export $MANAGER_MARKER"
     if [ "$AGENT" = "claude" ]; then
-      send_tmux_command "$MANAGER_TARGET" "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'"
+      send_tmux_command "$MANAGER_TARGET" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
     fi
     WORKER_JSONS=()
     write_launch_manifest paused shell false "$MANAGER_TARGET" "" ""
@@ -663,8 +663,8 @@ if [ "$MUX" = "tmux" ]; then
 
   # Set environment variables for Claude Code coordination
   if [ "$AGENT" = "claude" ]; then
-    send_tmux_command "$PANE_ID" "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'"
-    send_tmux_command "$PANE_ID" "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
+    send_tmux_command "$PANE_ID" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
+    send_tmux_command "$PANE_ID" "$(pane_export CLAUDE_CODE_INTEGRATION_BRANCH "$CURRENT_BRANCH")"
     while IFS= read -r _cl; do send_tmux_command "$PANE_ID" "$_cl"; done < <(claude_env_exports)
   fi
   WORKER_DIRS+=("$WORKER_DIR")
@@ -687,8 +687,8 @@ if [ "$MUX" = "tmux" ]; then
     send_tmux_command "$PANE_ID" "$(worker_marker_export "$SESSION_NAME" "$i")"
 
     if [ "$AGENT" = "claude" ]; then
-      send_tmux_command "$PANE_ID" "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'"
-      send_tmux_command "$PANE_ID" "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
+      send_tmux_command "$PANE_ID" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
+      send_tmux_command "$PANE_ID" "$(pane_export CLAUDE_CODE_INTEGRATION_BRANCH "$CURRENT_BRANCH")"
       while IFS= read -r _cl; do send_tmux_command "$PANE_ID" "$_cl"; done < <(claude_env_exports)
     fi
     WORKER_DIRS+=("$WORKER_DIR")
@@ -756,13 +756,13 @@ if [ "$MUX" = "tmux" ]; then
   # Thread routing mode to the manager loop so /autocoder:monitor-workers knows
   # whether it is the sole assigner (manager) or a co-monitor of self-claiming
   # workers (self). Exported before the REPL launches so the agent inherits it.
-  send_tmux_command "$MANAGER_TARGET" "export AUTOCODER_ROUTE='$ROUTE'"
+  send_tmux_command "$MANAGER_TARGET" "$(pane_export AUTOCODER_ROUTE "$ROUTE")"
   # Identity marker: exported before the REPL launches so the manager process
   # carries it in /proc/<pid>/environ (see MANAGER_MARKER above).
   send_tmux_command "$MANAGER_TARGET" "export $MANAGER_MARKER"
 
   if [ "$AGENT" = "claude" ]; then
-    send_tmux_command "$MANAGER_TARGET" "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'"
+    send_tmux_command "$MANAGER_TARGET" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
   fi
 
   if [ "$PAUSED" = false ]; then
@@ -885,8 +885,8 @@ elif [ "$MUX" = "cmux" ]; then
     send_issue_env_cmux "$WS_REF"
     send_cmux_command "$WS_REF" "$(worker_marker_export "$SESSION_NAME" "$i")"
     if [ "$AGENT" = "claude" ]; then
-      send_cmux_command "$WS_REF" "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'"
-      send_cmux_command "$WS_REF" "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
+      send_cmux_command "$WS_REF" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
+      send_cmux_command "$WS_REF" "$(pane_export CLAUDE_CODE_INTEGRATION_BRANCH "$CURRENT_BRANCH")"
       while IFS= read -r _cl; do send_cmux_command "$WS_REF" "$_cl"; done < <(claude_env_exports)
       sleep 0.5
     fi
@@ -940,14 +940,14 @@ elif [ "$MUX" = "cmux" ]; then
 
     if [ "$AGENT" = "claude" ]; then
       send_issue_env_cmux "$MANAGER_WS_REF"
-      send_cmux_command "$MANAGER_WS_REF" "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'"
+      send_cmux_command "$MANAGER_WS_REF" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
       sleep 0.5
     else
       send_issue_env_cmux "$MANAGER_WS_REF"
     fi
 
     # Thread routing mode to the manager loop (see tmux path for rationale).
-    send_cmux_command "$MANAGER_WS_REF" "export AUTOCODER_ROUTE='$ROUTE'"
+    send_cmux_command "$MANAGER_WS_REF" "$(pane_export AUTOCODER_ROUTE "$ROUTE")"
     # Identity marker: exported before the REPL launches so the manager
     # process carries it in its environment (see MANAGER_MARKER above).
     send_cmux_command "$MANAGER_WS_REF" "export $MANAGER_MARKER"
@@ -1073,8 +1073,8 @@ elif [ "$MUX" = "herdr" ]; then
     send_issue_env_herdr "$PANE_ID"
     send_herdr_command "$PANE_ID" "$(worker_marker_export "$SESSION_NAME" "$i")"
     if [ "$AGENT" = "claude" ]; then
-      send_herdr_command "$PANE_ID" "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'"
-      send_herdr_command "$PANE_ID" "export CLAUDE_CODE_INTEGRATION_BRANCH='$CURRENT_BRANCH'"
+      send_herdr_command "$PANE_ID" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
+      send_herdr_command "$PANE_ID" "$(pane_export CLAUDE_CODE_INTEGRATION_BRANCH "$CURRENT_BRANCH")"
       while IFS= read -r _cl; do send_herdr_command "$PANE_ID" "$_cl"; done < <(claude_env_exports)
       sleep 0.5
     fi
@@ -1128,12 +1128,12 @@ elif [ "$MUX" = "herdr" ]; then
 
     send_issue_env_herdr "$MANAGER_PANE_ID"
     if [ "$AGENT" = "claude" ]; then
-      send_herdr_command "$MANAGER_PANE_ID" "export CLAUDE_CODE_TASK_LIST_ID='$TASK_LIST_ID'"
+      send_herdr_command "$MANAGER_PANE_ID" "$(pane_export CLAUDE_CODE_TASK_LIST_ID "$TASK_LIST_ID")"
       sleep 0.5
     fi
 
     # Thread routing mode to the manager loop (see tmux path for rationale).
-    send_herdr_command "$MANAGER_PANE_ID" "export AUTOCODER_ROUTE='$ROUTE'"
+    send_herdr_command "$MANAGER_PANE_ID" "$(pane_export AUTOCODER_ROUTE "$ROUTE")"
     # Identity marker: exported before the REPL launches so the manager
     # process carries it in its environment (see MANAGER_MARKER above).
     send_herdr_command "$MANAGER_PANE_ID" "export $MANAGER_MARKER"
