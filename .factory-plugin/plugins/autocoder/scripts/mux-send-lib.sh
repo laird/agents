@@ -60,10 +60,26 @@ pane_export() {
   printf "export %s=%s\n" "$1" "$(pane_single_quote "$2")"
 }
 
+# mux_tmux_text <text>: text as `tmux send-keys` will deliver it verbatim.
+# tmux's own command-line parser treats an unescaped trailing `;` as ending
+# the send-keys command — dropping it silently when nothing follows, or
+# turning whatever follows (e.g. `C-m`) into a second, usually invalid,
+# command (#751). Escaping the trailing `;` as `\;` makes tmux emit a literal
+# `;` there and keeps the rest of the line as this command's own argument.
+# Applying this unconditionally when the text ends in `;` also round-trips
+# text that already ends in the literal two characters `\;`: tmux's escape
+# rule strips exactly one of the two backslashes we end up sending.
+mux_tmux_text() {
+  case "$1" in
+    *\;) printf '%s%s' "${1%;}" '\;' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
 send_tmux_command() {
   local target="$1"
   local text="$2"
-  run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux send-keys -t "$target" "$text" C-m
+  run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux send-keys -t "$target" "$(mux_tmux_text "$text")" C-m
 }
 
 # Send prompt text to an interactive agent TUI, then submit it.
@@ -84,7 +100,7 @@ AUTOCODER_MUX_SUBMIT_DELAY="${AUTOCODER_MUX_SUBMIT_DELAY:-0.4}"
 send_tmux_text_enter() {
   local target="$1"
   local text="$2"
-  run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux send-keys -t "$target" "$text" || return 1
+  run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux send-keys -t "$target" "$(mux_tmux_text "$text")" || return 1
   sleep "$AUTOCODER_MUX_SUBMIT_DELAY"
   run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux send-keys -t "$target" Enter
 }
@@ -349,7 +365,7 @@ send_agent_prompt() {
   fi
   case "$mux" in
     tmux)
-      run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux send-keys -t "$target" "$text" || return 1
+      run_with_timeout "$AUTOCODER_MUX_TIMEOUT_SECONDS" tmux send-keys -t "$target" "$(mux_tmux_text "$text")" || return 1
       sleep "$AUTOCODER_MUX_SUBMIT_DELAY"
       if consent_dialog_showing tmux "$target"; then
         _agent_prompt_withheld "$target" "$text"
