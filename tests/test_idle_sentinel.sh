@@ -236,7 +236,7 @@ OUT=$(run_sentinel "$BASEPATH" AUTOCODER_MUX=tmux -- --dry-run --project "$P" 2>
 echo "$OUT" | grep -q "DRY-RUN wake plan (mux=tmux, session=claude-$(basename "$P"), reason=claimable)" \
   && ok "dry-run: claimable issue produces a tmux wake plan" \
   || bad "dry-run: no claimable wake plan in output: $OUT"
-echo "$OUT" | grep -q "export AUTOCODER_MANAGER=claude-$(basename "$P") AUTOCODER_UNATTENDED=1" \
+echo "$OUT" | grep -q "export AUTOCODER_MANAGER='claude-$(basename "$P")' AUTOCODER_UNATTENDED=1" \
   && ok "dry-run: spawn env exports marker + unattended policy" \
   || bad "dry-run: marker/unattended export line missing"
 echo "$OUT" | grep -qE -- "^  claude .*Run /autocoder:manager-resume" \
@@ -265,10 +265,24 @@ for mux in cmux herdr; do
   echo "$OUT" | grep -q -- "--manager-only --mux $mux" \
     && ok "dry-run: $mux bootstrap goes through start-parallel-agents --manager-only" \
     || bad "dry-run: $mux bootstrap line missing"
-  echo "$OUT" | grep -q "export AUTOCODER_MANAGER=.* AUTOCODER_UNATTENDED=1" \
+  echo "$OUT" | grep -q "export AUTOCODER_MANAGER='.*' AUTOCODER_UNATTENDED=1" \
     && ok "dry-run: $mux spawn exports marker + unattended policy" \
     || bad "dry-run: $mux marker/unattended export missing"
 done
+
+# ═════════════════════════════════════════════════════════════════════════════
+# 1c2. A session name with a space, a quote and `;` must stay inert text in the
+#      pane shell, not get interpreted (#747): the spawn-env export is built
+#      with pane_export, which single-quotes the value.
+# ═════════════════════════════════════════════════════════════════════════════
+WEIRD_SESSION="a b';touch PWNED;'"
+OUT=$(run_sentinel "$BASEPATH" AUTOCODER_SESSION="$WEIRD_SESSION" AUTOCODER_MUX=tmux -- --dry-run --project "$P" 2>&1)
+echo "$OUT" | grep -qF "export AUTOCODER_MANAGER='a b'\\'';touch PWNED;'\\''' AUTOCODER_UNATTENDED=1" \
+  && ok "dry-run: a session name with a space/quote/; is single-quoted intact" \
+  || bad "dry-run: weird session name not quoted safely: $OUT"
+[ ! -e "$TMP/PWNED" ] \
+  && ok "dry-run: the weird session name never ran as a command" \
+  || bad "dry-run: PWNED file was created — session name was interpreted as shell"
 
 # ═════════════════════════════════════════════════════════════════════════════
 # 1d. Backend error is NOT quiescence: consecutive_errors climbs, escalation

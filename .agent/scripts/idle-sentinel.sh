@@ -1548,7 +1548,7 @@ dispatch_manager() {
 
   if [ "$DRY_RUN" = true ]; then
     echo "  # sent to the manager pane/workspace ($MUX -> $WAKE_TARGET):"
-    echo "  export $MANAGER_MARKER AUTOCODER_UNATTENDED=1"
+    echo "  $(pane_export AUTOCODER_MANAGER "$SESSION_NAME") AUTOCODER_UNATTENDED=1"
     echo "  $launch_line"
     if [ "$MANAGER_COMMAND_MODE" != "argv" ] && [ -n "$MANAGER_LAUNCH_CMD" ]; then
       echo "  # then, after the TUI settles:"
@@ -1559,7 +1559,7 @@ dispatch_manager() {
 
   # Spawn env (R2-F5): identity marker + unattended policy, exported in the
   # pane shell BEFORE the agent launches so /proc environ carries both.
-  send_shell_line "$MUX" "$WAKE_TARGET" "export $MANAGER_MARKER AUTOCODER_UNATTENDED=1" || return 1
+  send_shell_line "$MUX" "$WAKE_TARGET" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME") AUTOCODER_UNATTENDED=1" || return 1
   send_shell_line "$MUX" "$WAKE_TARGET" "$launch_line" || return 1
   if [ "$MANAGER_COMMAND_MODE" != "argv" ] && [ -n "$MANAGER_LAUNCH_CMD" ]; then
     sleep 5
