@@ -813,9 +813,13 @@ pass re-syncing (a five-branch train once took 65 minutes in three re-sync passe
 
    ```bash
    : "${SCRIPT_DIR:?re-run the setup block above}"
-   bash "${SCRIPT_DIR}/bg-run.sh" start "${TEST_COMMAND:?}"   # or the project's pre-check
-   bash "${SCRIPT_DIR}/bg-run.sh" wait 540   # seconds, below your tool's timeout; exit 75: still running, run this line again
+   bash "${SCRIPT_DIR}/bg-run.sh" start "${TEST_COMMAND:?}" \
+     && bash "${SCRIPT_DIR}/bg-run.sh" wait 540   # seconds, below your tool's timeout
    ```
+
+   Exit 75 means still running: run the `wait` line it prints. A `start` refused because an
+   earlier run is alive starts nothing; that run's verdict is for the code it started on, so
+   `stop` it and start again if you have changed anything since.
 
    `bash "${SCRIPT_DIR}/bg-run.sh" stop` ends that run and its children, and no one else's.
    For a run started any other way, background it and then POLL ITS VERDICT LINE on a timer

@@ -39,6 +39,7 @@ start_suite other "bash run-shell-suite.sh"; other="$LEAD $KIDS"
 start_suite mine "bash run-shell-suite.sh"; mine="$LEAD $KIDS"
 
 out=$(bg mine start "true"); check "a second start while one runs is refused" 1 "$?"
+case "$out" in *"run-shell-suite.sh"*"nothing new was started"*) ok "the refusal names the run that is alive" ;; *) bad "the refusal names the run that is alive ($out)" ;; esac
 check "the refused start keeps the first run's pid" "${mine%% *}" "$(cat "$T/mine/.git/autocoder-bg-run.pid")"
 bg mine wait 1 >/dev/null; check "wait on a live run says so" 75 "$?"
 
@@ -64,6 +65,13 @@ bg mine start "echo all good" >/dev/null; out=$(bg mine wait 20); check "a passi
 case "$out" in *"all good"*"PASS (exit 0)"*) ok "its log and verdict are printed" ;; *) bad "its log and verdict are printed ($out)" ;; esac
 bg mine start "echo broken; exit 7" >/dev/null; out=$(bg mine wait 20); check "a failing run" 1 "$?"
 case "$out" in *broken*"FAIL (exit 7)"*) ok "the failure names the command's status" ;; *) bad "the failure names the command's status ($out)" ;; esac
+case "$out" in *"command: echo broken; exit 7"*) ok "the verdict names its command" ;; *) bad "the verdict names its command ($out)" ;; esac
+start_suite mine "trap '' TERM; bash run-shell-suite.sh"   # its children ignore TERM
+bg mine stop >/dev/null; check "a run that ignores TERM: stop succeeds" 0 "$?"
+all_gone $LEAD $KIDS && ok "and nothing of it is left when stop returns" || bad "and nothing of it is left when stop returns"
+git init -q "$T/café"
+(cd "$T/café" && export LC_ALL=C && bash "$BG" start "sleep 300" && bash "$BG" stop) > "$T/out" 2>&1
+case "$(cat "$T/out")" in *"stopped pid"*) ok "a repo path that is not ASCII" ;; *) bad "a repo path that is not ASCII ($(cat "$T/out"))" ;; esac
 bg mine start "" >/dev/null; check "an empty command is refused" 2 "$?"
 (cd "$T" && GIT_CEILING_DIRECTORIES="$T" bash "$BG" stop >/dev/null 2>&1); check "outside a worktree" 2 "$?"
 bg other stop >/dev/null; wait_for all_gone $other
@@ -74,6 +82,9 @@ for f in plugins/autocoder/commands/{fix,monitor-workers}.md .agent/workflows/{f
   case "$text" in *"Stop a run only by "*"(#739)"*"Never \`pkill -f\` or \`pgrep -f | kill\` a script name"*"run-shell-suite.sh"*"kill -- -<pid>"*"f the pid is lost"*"/proc/<pid>/cwd"*) ok "$f: the rule" ;; *) bad "$f: the rule" ;; esac
 done
 for f in plugins/autocoder/commands/fix.md .agent/workflows/fix.md; do
+  # The wait is chained to the start: after a refused start it would report the old run's verdict as the new one's.
+  tr -s ' \n' '  ' < "$ROOT/$f" | grep -qF 'bg-run.sh" start "${TEST_COMMAND:?}" \ && bash "${SCRIPT_DIR}/bg-run.sh" wait 540' \
+    && ok "$f: wait runs only after a start" || bad "$f: wait runs only after a start"
   for verb in 'start "${TEST_COMMAND:?}"' 'wait 540' stop; do
     grep -qF 'bash "${SCRIPT_DIR}/bg-run.sh" '"$verb" "$ROOT/$f" && ok "$f: shows bg-run.sh ${verb%% *}" || bad "$f: shows bg-run.sh ${verb%% *}"
   done
