@@ -39,6 +39,9 @@ mkdir -p "$T/proj/.autocoder/swarm"
 printf '{"workers":[{"number":1,"worktree":"%s","state":"started"}]}\n' "$T/proj-wt-1" \
   > "$T/proj/.autocoder/swarm/claude-proj.json"
 
+# These launches name their agent. Keep it whatever this machine is logged in to: the prelude hides the real
+# logins, so the launcher would otherwise start on another agent that can run (#741).
+export AUTOCODER_STRICT_AGENT=1
 spawn() {  # spawn [VAR=val...]: restart the worker in proj-wt-1, return the herdr calls
   : > "$T/herdr.log"
   (cd "$T/proj-wt-1" && env -u WORKER_MODEL -u MANAGER_MODEL -u AUTOCODER_WORKER_MODEL \

@@ -62,6 +62,9 @@ H
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/tmux"; cp "$T/bin/tmux" "$T/bin/cmux"; chmod +x "$T/bin/"*
 printf '{"workers":[{"number":1,"worktree":"%s","state":"started"}]}\n' "$T/proj-wt-1" > "$T/proj/.autocoder/swarm/claude-proj.json"
 : > "$T/herdr.log"
+# These launches name their agent. Keep it whatever this machine is logged in to: the prelude hides the real
+# logins, so the launcher would otherwise start on another agent that can run (#741).
+export AUTOCODER_STRICT_AGENT=1
 (cd "$T/proj-wt-1" && "${CLEAN[@]}" -u HERDR_PANE_ID PATH="$T/bin:$PATH" HERDR_LOG="$T/herdr.log" AUTOCODER_MUX_SUBMIT_DELAY=0 \
   AUTOCODER_HERDR_PROBE_SECONDS=2 AUTOCODER_MUX_TIMEOUT_SECONDS=3 AUTOCODER_AGENT_READY_TIMEOUT=1 \
   bash "$SCRIPTS/restart-worker.sh" --worktree "$T/proj-wt-1" --mux herdr --agent claude >/dev/null 2>&1)

@@ -41,6 +41,9 @@ chmod +x "$T/bin/tmux"
 printf '#!/bin/bash\nexit 1\n' > "$T/bin/cmux"
 chmod +x "$T/bin/cmux"
 export PATH="$T/bin:$PATH"
+# These launches name their agent. Keep it whatever this machine is logged in to: the prelude hides the real
+# logins, so the launcher would otherwise start on another agent that can run (#741).
+export AUTOCODER_STRICT_AGENT=1
 
 REPO="$T/repo"
 WT="$REPO-wt-1"
