@@ -125,6 +125,31 @@ CAT_LINE="cat $(pane_single_quote "$PATH_WITH_QUOTE_SPACE")"
   && ok "pane_single_quote: a path with a quote and a space survives as one cat argument" \
   || bad "pane_single_quote gave: $CAT_LINE"
 
+# #738: the Antigravity manager marker (.agent/scripts/start-parallel-agents.sh) builds
+# SESSION_NAME from the checkout directory's own basename, so a directory with a quote
+# and a space must reach the manager pane intact through a real launch, not just through
+# pane_single_quote in isolation.
+MGR_D="$T/mgr-quote-space"
+MGR_PROJ_NAME="a dir's name"
+mkdir -p "$MGR_D/$MGR_PROJ_NAME/.autocoder/swarm"
+git -C "$MGR_D/$MGR_PROJ_NAME" init -q -b main
+git -C "$MGR_D/$MGR_PROJ_NAME" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init
+printf '{"issueSource":"file","issueDir":"%s"}' "$MGR_D/issues" > "$MGR_D/$MGR_PROJ_NAME/.autocoder.json"
+MGR_LOG="$MGR_D.log"; : > "$MGR_LOG"
+MGR_OUT=$(cd "$MGR_D/$MGR_PROJ_NAME" && env -u HERDR_PANE_ID -u TMUX -u ISSUE_SOURCE -u ISSUE_DIR_PATH PATH="$T/bin:$PATH" MUX_LOG="$MGR_LOG" \
+  AUTOCODER_MUX_SUBMIT_DELAY=0 AUTOCODER_HERDR_PROBE_SECONDS=1 AUTOCODER_MUX_TIMEOUT_SECONDS=3 \
+  AUTOCODER_AGENT_READY_TIMEOUT=1 AUTOCODER_STRICT_AGENT=1 AUTOCODER_MANAGER_PID_WAIT=0 \
+  timeout 60 bash "$ROOT/.agent/scripts/start-parallel-agents.sh" 2 --mux tmux --no-worktrees 2>&1 </dev/null)
+MGR_LINE=$(grep '^export AUTOCODER_MANAGER=' "$MGR_LOG" | head -1)
+MGR_RUN="$MGR_LOG.run"; rm -rf "$MGR_RUN"; mkdir "$MGR_RUN"
+MGR_GOT=$(cd "$MGR_RUN" && env -u AUTOCODER_MANAGER bash -c 'eval "$1"; printf %s "$AUTOCODER_MANAGER"' _ "$MGR_LINE" 2>&1)
+MGR_EXPECT="claude-${MGR_PROJ_NAME}"
+if [ "$MGR_GOT" = "$MGR_EXPECT" ] && [ -z "$(ls -A "$MGR_RUN")" ]; then
+  ok "Antigravity manager marker: a checkout dir with a quote and a space arrives intact"
+else
+  bad "Antigravity manager marker: '$MGR_LINE' -> got '$MGR_GOT', want '$MGR_EXPECT': $(tail -4 <<< "$MGR_OUT")"
+fi
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

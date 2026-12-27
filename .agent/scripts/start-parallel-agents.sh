@@ -221,8 +221,8 @@ case "$AGENT" in
       exit 1
     fi
     AGENT_LAUNCH_CMD=""
-    WORKER_CMD="bash '$AGENTS_REPO_ROOT/scripts/codex-fix-loop.sh'"
-    MANAGER_CMD="bash '$AGENTS_REPO_ROOT/scripts/codex-manage-workers-loop.sh'"
+    WORKER_CMD="bash $(pane_single_quote "$AGENTS_REPO_ROOT/scripts/codex-fix-loop.sh")"
+    MANAGER_CMD="bash $(pane_single_quote "$AGENTS_REPO_ROOT/scripts/codex-manage-workers-loop.sh")"
     ;;
   droid)
     if ! command -v droid &> /dev/null; then
@@ -231,8 +231,8 @@ case "$AGENT" in
       exit 1
     fi
     AGENT_LAUNCH_CMD=""
-    WORKER_CMD="bash '$AGENTS_REPO_ROOT/scripts/droid-fix-loop.sh'"
-    MANAGER_CMD="bash '$AGENTS_REPO_ROOT/scripts/droid-manage-workers-loop.sh'"
+    WORKER_CMD="bash $(pane_single_quote "$AGENTS_REPO_ROOT/scripts/droid-fix-loop.sh")"
+    MANAGER_CMD="bash $(pane_single_quote "$AGENTS_REPO_ROOT/scripts/droid-manage-workers-loop.sh")"
     ;;
   grok)
     # Same shape as Gemini: interactive TUI, bare slash commands. --trust is
@@ -461,7 +461,7 @@ if [ "$MUX" = "tmux" ]; then
     MANAGER_PANE=$(tmux display-message -p -t "$REVIEW_WINDOW" '#{pane_id}')
     tmux send-keys -t "$MANAGER_PANE" "$(printf 'cd %q' "$PROJECT_ROOT")" C-m
     send_issue_env_tmux "$MANAGER_PANE"
-    tmux send-keys -t "$MANAGER_PANE" "export $MANAGER_MARKER" C-m
+    tmux send-keys -t "$MANAGER_PANE" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")" C-m
     if [ "$AGENT" = "claude" ]; then
       tmux send-keys -t "$MANAGER_PANE" "$(pane_export ANTIGRAVITY_TASK_LIST_ID "$TASK_LIST_ID")" C-m
     fi
@@ -578,7 +578,7 @@ if [ "$MUX" = "tmux" ]; then
 
   # Identity marker: exported before the REPL launches so the manager process
   # carries it in /proc/<pid>/environ (see MANAGER_MARKER above).
-  tmux send-keys -t "$MANAGER_PANE" "export $MANAGER_MARKER" C-m
+  tmux send-keys -t "$MANAGER_PANE" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")" C-m
   send_issue_env_tmux "$MANAGER_PANE"
 
   if [ "$AGENT" = "claude" ]; then
@@ -733,7 +733,7 @@ elif [ "$MUX" = "cmux" ]; then
 
     # Identity marker: exported before the REPL launches so the manager
     # process carries it in its environment (see MANAGER_MARKER above).
-    cmux_send_cmd "$REVIEW_WS_REF" "export $MANAGER_MARKER"
+    cmux_send_cmd "$REVIEW_WS_REF" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")"
     send_issue_env_cmux "$REVIEW_WS_REF"
 
     if [ "$AGENT" = "claude" ]; then
@@ -876,7 +876,7 @@ elif [ "$MUX" = "herdr" ]; then
 
     # Identity marker: exported before the REPL launches so the manager
     # process carries it in its environment (see MANAGER_MARKER above).
-    send_herdr_command "$MANAGER_PANE_ID" "export $MANAGER_MARKER"
+    send_herdr_command "$MANAGER_PANE_ID" "$(pane_export AUTOCODER_MANAGER "$SESSION_NAME")"
     send_issue_env_herdr "$MANAGER_PANE_ID"
 
     if [ "$AGENT" = "claude" ]; then
