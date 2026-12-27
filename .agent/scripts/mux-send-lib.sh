@@ -56,11 +56,18 @@ pane_quote() {
 
 # tmux_dir_arg <path>: the path as a tmux -c argument that opens exactly that directory
 # (#753). tmux expands formats there, so `#{x}` changes the path and `#(cmd)` runs cmd:
-# ## is a literal #. It also drops a ; that ends an argument unless it is written \;.
+# ## is a literal #. Except right before a [, where tmux keeps the whole run of # as it
+# is (`#[` starts a style). It also drops a ; that ends an argument, unless written \;.
 tmux_dir_arg() {
-  local p="${1//#/##}"
-  case "$p" in *\;) p="${p%;}\\;" ;; esac
-  printf '%s\n' "$p"
+  local rest="$1" out="" part body
+  while [ "${rest#*\[}" != "$rest" ]; do
+    part="${rest%%\[*}"; rest="${rest#*\[}"; body="$part"
+    while [ "${body%\#}" != "$body" ]; do body="${body%\#}"; done
+    out="$out${body//#/##}${part:${#body}}["
+  done
+  out="$out${rest//#/##}"
+  case "$out" in *\;) out="${out%;}\\;" ;; esac
+  printf '%s\n' "$out"
 }
 
 # pane_export <VAR> <value>: an `export` line for a pane's shell, the value quoted with

@@ -19,7 +19,7 @@ finish() { echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"; [ "$FAIL
 for c in tmux git jq; do command -v "$c" >/dev/null 2>&1 || { echo "SKIP: $c not available"; finish; }; done
 
 # Private tmux server, never the developer's: unset TMUX, kill only our socket.
-T=$(mktemp -d /tmp/ctd.XXXXXX); T=$(cd "$T" && pwd -P)
+T=$(mktemp -d /tmp/ctd.XXXXXX) || exit 1; T=$(cd "$T" && pwd -P)
 export TMUX_TMPDIR="$T/s" CANARY="$T/canary" OUT_DIR="$T/out"
 unset TMUX HERDR_PANE_ID ISSUE_SOURCE ISSUE_DIR_PATH AUTOCODER_CTL_PROJECT_ROOT
 mkdir -p "$TMUX_TMPDIR" "$T/bin" "$OUT_DIR"
@@ -71,9 +71,26 @@ source "$ROOT/plugins/autocoder/scripts/mux-send-lib.sh"
 is "a plain path is unchanged"        "$(tmux_dir_arg '/a b/c;d')" '/a b/c;d'
 is "a backslash before the ; is kept" "$(tmux_dir_arg '/a\;')"     '/a\\;'
 
+# Every mix of # and what may follow it, in one real window each.
+while IFS= read -r name; do
+  mkdir -p "$T/mix/$name"
+  P=$(tmux new-window -d -P -F '#{pane_id}' -t keepalive: -c "$(tmux_dir_arg "$T/mix/$name")")
+  is "tmux opens '$name'" "$(pane_dir "$P" "$T/mix/$name")" "$T/mix/$name"
+  tmux kill-pane -t "$P"
+done <<'NAMES'
+a#[b
+###[x
+#[#{pid}
+#{pid}#[b
+#[fg=red]x;
+#[#(echo ran > $CANARY)]
+[x]#
+#S#H%H
+NAMES
+
 mkdir -p "$T/proj" "$T/wt/proj"   # the siblings `proj;` used to open in
 i=0
-for name in 'plain' 'proj;' 'a#{pid}' 'a##b' '#(echo ran > $CANARY)'; do
+for name in 'plain' 'proj;' 'a#{pid}' 'a##b' 'a##[b#{pid}[' '#(echo ran > $CANARY)'; do
   i=$((i + 1)); export SESSION="claude-t$i" CHECKOUT="$T/$name" WT="$T/wt/$name"
   git init -q -b main "$CHECKOUT"
   git -C "$CHECKOUT" -c user.email=t@e -c user.name=T commit -q --allow-empty -m init
