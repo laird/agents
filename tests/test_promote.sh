@@ -192,6 +192,33 @@ check "AUTOCODER_GREEN_REF overrides the default" '[ "$RC" -eq 2 ] && grep -q "o
 OUT=$(AUTOCODER_GREEN_REF=proof promote --to staging --green-ref main-green); RC=$?
 check "--green-ref overrides both" '[ "$RC" -eq 0 ] && grep -q "already at" <<< "$OUT"'
 
+echo "── 11. a failed history entry warns and never fails the promotion (#726) ──"
+fixture history
+sentinel >/dev/null
+BASE=$(origin_sha main)
+cp -r "$ROOT/plugins/autocoder/scripts" "$TMP/scripts"
+# hist_stub <body>: promote.sh runs from a copy whose append-to-history.sh is <body>.
+hist_stub() { printf '#!/bin/bash\n%s\n' "$1" > "$TMP/scripts/append-to-history.sh"; }
+stubbed() { bash "$TMP/scripts/promote.sh" --repo "$REPO" --test-cmd "$TEST_CMD" "$@"; }
+hist_stub 'echo "Could not look up the log:" >&2; echo "gh: HTTP 401" >&2; exit 1'
+OUT=$(stubbed --to staging 2>"$TMP/err"); RC=$?
+check "staging still promoted: exit 0" '[ "$RC" -eq 0 ] && [ "$(origin_sha env/staging)" = "$BASE" ] && grep -q "✅ staging → ${BASE:0:7}" <<< "$OUT"'
+check "one warning line, on stderr" '[ "$(wc -l < "$TMP/err")" -eq 1 ] && ! grep -q "history entry" <<< "$OUT"'
+check "it names the environment and every line the script said" 'grep -q "staging .*Could not look up the log: gh: HTTP 401" "$TMP/err"'
+hist_stub 'exit 1'
+stubbed --to uat >/dev/null 2>"$TMP/err"; RC=$?
+check "a script that fails silently still gets a warning naming uat" '[ "$RC" -eq 0 ] && [ "$(wc -l < "$TMP/err")" -eq 1 ] && grep -q "uat .*printed nothing" "$TMP/err"'
+hist_stub 'echo "✅ Entry added"'
+OUT=$(stubbed --to prod 2>"$TMP/err"); RC=$?
+check "a written entry prints nothing extra" '[ "$RC" -eq 0 ] && [ ! -s "$TMP/err" ] && ! grep -q "Entry added" <<< "$OUT"'
+# The real script on the file backend: docs/HISTORY.md is a directory, so the append fails.
+fixture unwritable
+sentinel >/dev/null
+mkdir -p "$REPO/docs/HISTORY.md"
+promote --to staging >/dev/null 2>"$TMP/err"; RC=$?
+check "an unwritable docs/HISTORY.md: promoted, one warning naming the file" \
+  '[ "$RC" -eq 0 ] && [ "$(origin_sha env/staging)" = "$(origin_sha main)" ] && [ "$(wc -l < "$TMP/err")" -eq 1 ] && grep -q "staging .*Could not write the history entry to docs/HISTORY.md" "$TMP/err"'
+
 echo "── 9. config errors ──"
 OUT=$(promote --to qa 2>&1); RC=$?
 check "unknown environment: exit 2" '[ "$RC" -eq 2 ] && grep -q "unknown environment" <<< "$OUT"'

@@ -217,13 +217,17 @@ run_env_test() {
   return "$rc"
 }
 
+# The branch has already moved, so a failed entry is only a warning: one line on stderr with
+# what append-to-history.sh said, because the audit trail now has a gap (#726).
 log_history() {
-  local name="$1" ref="$2" from="$3" to="$4" h="${_PR_DIR}/append-to-history.sh"
+  local name="$1" ref="$2" from="$3" to="$4" h="${_PR_DIR}/append-to-history.sh" said
   [ -f "$h" ] || return 0
-  bash "$h" "Promoted $name to ${to:0:7}" \
+  said=$(bash "$h" "Promoted $name to ${to:0:7}" \
     "origin/$ref moved ${from:+from ${from:0:7} }to ${to:0:7}" \
     "$PROOF" \
-    "deploys that read origin/$ref now get ${to:0:7}" >/dev/null 2>&1 || true
+    "deploys that read origin/$ref now get ${to:0:7}" 2>&1) && return 0
+  said=$(printf '%s' "$said" | tr -s '[:space:]' ' ')
+  echo "⚠️  $name moved to ${to:0:7}, but its history entry was not written: ${said:-append-to-history.sh failed and printed nothing}" >&2
 }
 
 # One promotion: $1 env, $2 commit or empty for the default, $3 allow-rollback, $4 dry-run.

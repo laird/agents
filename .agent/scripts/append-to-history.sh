@@ -131,7 +131,7 @@ else
   fi
 
   # Append entry
-  cat >> "$HISTORY_FILE" << EOF
+  if ! cat >> "$HISTORY_FILE" << EOF
 
 ---
 
@@ -144,5 +144,9 @@ else
 **Impact**: $IMPACT
 
 EOF
+  then
+    echo "⚠️  Could not write the history entry to $HISTORY_FILE" >&2
+    exit 1
+  fi
   echo "✅ Entry added to $HISTORY_FILE"
 fi
