@@ -121,7 +121,8 @@ source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 PROJECT_ROOT=$(cd "$WORKTREE" && resolve_main_worktree)
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
 SESSION_NAME="${SESSION_OVERRIDE:-${AGENT}-${PROJECT_NAME}}"
-CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+# With no commits git prints HEAD and still fails: replace that output, don't add to it (#731).
+CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 MANIFEST_PATH=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")
 # A swarm the caller named must have a manifest: relaunching without it would
 # drop the swarm's issue backend and ignore a paused slot (#475).

@@ -1211,6 +1211,27 @@ else
     || bad "wake-failed count=$(state_get_t "$P" dedup.wake-failed.count), wanted 1"
   env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
     tmux kill-session -t "$SESSION" 2>/dev/null
+
+  # #731: a wake with no manifest writes one. In a repository with no commits (as
+  # new_project makes) its branch is one name, not git's "HEAD" plus the fallback.
+  # A gemini manager: the .agent tree has no claude-worker-loop.sh to launch claude with.
+  cp "$CLAUDEDIE/claude" "$CLAUDEDIE/gemini"
+  for sentinel in "$SENTINEL" "$ROOT/.agent/scripts/idle-sentinel.sh"; do
+    label=${sentinel#"$ROOT"/}
+    P=$(new_project unborn file)
+    SESSION="gemini-$(basename "$P")"
+    seed_state "$P" '{"version":1,"last_duty_wake_at":"2020-01-01T00:00:00Z"}'
+    env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
+      tmux new-session -d -s "$SESSION" -n review -x 200 -y 50
+    SENTINEL="$sentinel" run_sentinel "$CLAUDEDIE:$BASEPATH" AUTOCODER_MUX=tmux AUTOCODER_AGENT=gemini \
+      AUTOCODER_SENTINEL_ACTIVITY_TIMEOUT=2 -- --once --project "$P" >/dev/null 2>&1
+    GOT=$(jq -c .integrationBranch "$(manifest_path_for_session "$P" "$SESSION")" 2>&1)
+    [ "$GOT" = '"main"' ] \
+      && ok "$label: no commits: the manifest's branch is one name (#731)" \
+      || bad "$label: no commits: integrationBranch=$GOT, wanted \"main\" (#731)"
+    env -i HOME="$FAKEHOME" PATH="$BASEPATH" TMUX_TMPDIR="$TMUX_TMPDIR" TERM=xterm \
+      tmux kill-session -t "$SESSION" 2>/dev/null
+  done
 fi
 
 # ═════════════════════════════════════════════════════════════════════════════

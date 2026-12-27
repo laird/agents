@@ -151,6 +151,15 @@ restart "$T/proj-wt-1" --mux herdr
 [ "$RC" -eq 0 ] && [ -f "$CLAUDE_CONFIG_DIR/autocoder-statusline.sh" ] \
   && pass "an accepted restart installs the status line" || fail "no status line after a restart (exit $RC): $OUT"
 
+# ── 6. In a repository with no commits the integration branch is one name (#731) ──
+# git prints HEAD and fails there; the fallback must replace that, not add to it.
+git init -q "$T/unborn"; mkdir -p "$T/unborn/.autocoder/swarm"
+printf '{"workers":[{"number":1,"worktree":"%s","state":"started"}]}\n' "$T/unborn" > "$T/unborn/.autocoder/swarm/claude-unborn.json"
+restart "$T/unborn" --mux herdr
+[ "$RC" -eq 0 ] && grep -Fq "export CLAUDE_CODE_INTEGRATION_BRANCH='main'" "$T/mux.log" \
+  && pass "no commits: the worker's integration branch is one name" \
+  || fail "no commits: exit $RC: $(grep -A1 INTEGRATION_BRANCH "$T/mux.log"): $OUT"
+
 echo ""
 echo "$PASS passed / $FAIL failed / $((PASS + FAIL)) total"
 [ "$FAIL" -eq 0 ]

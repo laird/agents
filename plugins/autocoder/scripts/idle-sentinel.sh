@@ -1374,14 +1374,16 @@ resolve_manager_launch() {
 ensure_manifest_exists() {
   local tmux_target="$1" cmux_ws="$2" herdr_pane="$3"
   [ -f "$MANIFEST_PATH" ] && return 0
-  local src
+  local src branch
   src=$(issue_source_resolved)
+  # With no commits git prints HEAD and still fails: replace that output, don't add to it (#731).
+  branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || branch=main
   local mgr_json
   mgr_json=$(manifest_manager_json shell false shell "$SWARM_STATE_DIR/${SESSION_NAME}.ready.txt" \
     "$tmux_target" "$cmux_ws" "$herdr_pane" "" "" "$MANAGER_MARKER")
   write_swarm_manifest "$MANIFEST_PATH" "$SESSION_NAME" "$PROJECT_ROOT" "$PROJECT_NAME" "$AGENT_NAME" "$MUX" \
     "${src:-github}" "sentinel" "" "${ISSUE_DIR_PATH:-}" "sentinel-$(date +%Y%m%d-%H%M%S)" \
-    "$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)" "[]" "$mgr_json" paused
+    "$branch" "[]" "$mgr_json" paused
 }
 
 # Remaining whole-wake budget in seconds (never below 1). WAKE_DEADLINE is
