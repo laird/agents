@@ -88,25 +88,36 @@ _WORKER_CLAIM_PATTERN_DEFAULT='\A\s*claim\b|(?:\A|\n)\s*[*_]*(who|branch|accepta
 # these titles still counts.
 #
 # An agent may also write that note in its own words (#735), so the title cannot be the
-# only test. A comment is our own note when every `branch:` field in it names the branch
-# this worktree has checked out for the issue (env.OWN, see _worker_own_branch) and it
-# neither opens with "Claim" nor has a `who:` field. Git checks a branch out in one
-# worktree only, so a sibling worker cannot be on it. A custom pattern decides alone.
+# only test. A comment is our own note when all of these hold:
+#   - every `branch:` field in it names the branch this worktree has checked out for the
+#     issue (env.OWN, see _worker_own_branch). Git checks a branch out in one worktree
+#     of a clone only, but another clone can be on the same name, hence the rest;
+#   - it was posted within 60 minutes of our claim. /monitor-workers calls a claim stale
+#     after that, so a later one may be a takeover. No comment time: not our note;
+#   - it does not open with "Claim", release or block the issue, say it takes over, or
+#     have a `who:` field, with or without markdown around the word.
+# A custom pattern decides alone.
 _WORKER_CLAIM_JQ='
   def machine: "^\\s*🔒 claim \\S+ (?<ms>[0-9]+)( start=[0-9]+)?( wt=[^\\n]*)?\\s*$";
   def bookkeeping: "\\A\\s*(🔒 \\[autocoder-claim\\]|\\S{0,2}\\s*\\*\\*(Automated Fix Started|Enhancement Implementation Started|Implementation Started)\\*\\*\\s*(\\n|\\z))";
-  def own_note:
+  def epoch_ms:
+    capture("^(?<d>\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d)(\\.\\d+)?(Z|(?<s>[+-])(?<h>\\d\\d):?(?<m>\\d\\d))$")
+    | ((.d + "Z" | fromdateiso8601)
+       - (if .s == null then 0 else ((.h | tonumber) * 3600 + (.m | tonumber) * 60) * (if .s == "-" then -1 else 1 end) end)) * 1000;
+  def own_note($t):
     env.OWN != ""
-    and (test("\\A\\s*claim\\b|(?:\\A|\\n)\\s*[*_]*who[*_]*\\s*:"; "i") | not)
-    and ([match("(?:\\A|\\n)\\s*[*_]*branch[*_]*\\s*:[\\s*_]*`?([^\\s`,;]*)"; "gi") | .captures[0].string]
-         | length > 0 and all(. == env.OWN));
-  def comments: [.comments[]? | {body: (.body // ""), who: ((.author | objects | .login) // (.user | objects | .login) // "")}];
+    and (([.at | epoch_ms?] | first) as $at | $at != null and $at <= $t + 3600000)
+    and (.body
+         | (test("\\A\\W*(claim|releasing)|\\A\\s*(🔓|🚫|🎨)|\\A[^\\n]*\\b(tak(e|es|en|ing) over|takeover)\\b|(?:\\A|\\n)[^\\w\\n]*who[^\\w\\n]*:"; "i") | not)
+           and ([match("(?:\\A|\\n)[^\\w\\n]*branch[^\\w\\n]*:[\\s*_]*`?([^\\s`,;]*)"; "gi") | .captures[0].string]
+                | length > 0 and all(. == env.OWN)));
+  def comments: [.comments[]? | {body: (.body // ""), who: ((.author | objects | .login) // (.user | objects | .login) // ""), at: (.createdAt // .created_at // "")}];
   def free_text_after_ours($t; $p):
     comments as $c
     | ($c | map([.body | capture(machine)? | .ms | tonumber] | first)) as $ms
     | ($ms | index($t)) as $mine
     | if $mine == null then empty
-      else $c[$mine + 1:] | map(select((.body | (test(bookkeeping) or own_note) | not) and (.body | test($p; "i")))) | .[]
+      else $c[$mine + 1:] | map(select((((.body | test(bookkeeping)) or own_note($t)) | not) and (.body | test($p; "i")))) | .[]
       end;
 '
 

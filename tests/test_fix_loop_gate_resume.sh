@@ -166,8 +166,8 @@ _worker_still_ours "$QUOTED" 1000 && bad "a claim quoting a work-started title w
   || ok "a claim that merely quotes a work-started title is still another holder"
 # #735: a work-started note in the holder's own words (the text posted on #728). It names the
 # branch checked out here and nobody else, so it is ours whatever its title says.
-note_json() {   # note_json <comment>: issue #90 with our claim at 1000, then <comment>
-  jq -cn --arg b "$1" '{number:90,title:"T",state:"OPEN",labels:[{name:"working"}],comments:[{body:"🔒 claim hostA-1 1000 start=900 wt=/src/a"},{body:$b}]}'
+note_json() {   # note_json <comment> [<time>]: issue #90 with our claim at 1000 ms, then <comment>
+  jq -cn --arg b "$1" --arg at "${2-1970-01-01T00:01:27Z}" '{number:90,title:"T",state:"OPEN",labels:[{name:"working"}],comments:[{body:"🔒 claim hostA-1 1000 start=900 wt=/src/a"},{body:$b,createdAt:$at}]}'
 }
 NOTE=$'🚀 **Work started**\n\nBranch: `feature/issue-90`, based on `origin/master` (includes #7).'
 _worker_still_ours "$(note_json "$NOTE")" 1000 && bad "a branch: note was ours although this worktree is not on that branch" \
@@ -185,6 +185,19 @@ theirs "a claim with a who: field" $'Taking this one.\n**Who**: worker-7\n**Bran
 theirs "a comment that opens with Claim" $'Claim: worker-7\nBranch: feature/issue-90'
 theirs "a branch: line naming another branch" $'Starting.\nBranch: `feature/issue-90-redo`'
 theirs "a second branch: line naming another branch" $'Branch: feature/issue-90\nBranch: feature/issue-90-redo'
+theirs "a bold Claim" $'**Claim**: worker-7\nBranch: feature/issue-90'
+theirs "a Claim heading" $'## Claiming this\nBranch: feature/issue-90'
+theirs "a who: list item" $'- **Who**: worker-7\n**Branch**: feature/issue-90'
+theirs "a takeover" $'Taking over.\nBranch: `feature/issue-90`'
+theirs "our own release (fix.md's text), which ends our claim," $'🔓 **Releasing claim**\n\n**Reason**: x\n**Branch**: `feature/issue-90` (pushed)'
+# Another clone can be on the same branch name. Once our claim is old enough to be called
+# stale (60 minutes), a branch: note may be its takeover; with no time we cannot tell.
+ours_at() { _worker_still_ours "$(note_json "$NOTE" "$1")" 1000; }
+ours_at 1970-01-01T01:00:01Z && ok "a note 60 minutes after our claim is ours" || bad "a note at 60 minutes disowned us"
+ours_at 1970-01-01T01:00:02Z && bad "a note past 60 minutes was ours" || ok "a branch: note past 60 minutes is another holder"
+ours_at 1970-01-01T02:01:27.123+0200 && ok "Jira's time format is read (offset applied)" || bad "Jira's time format was not read"
+ours_at 1970-01-01T00:01:27-0200 && bad "a negative offset was ignored" || ok "a negative offset is applied"
+ours_at "" && bad "a note with no time was ours" || ok "a branch: note with no time is another holder"
 theirs "an acceptance: line with no branch" $'Mine now.\nAcceptance: suite green'
 AUTOCODER_CLAIM_COMMENT_PATTERN='work started' _worker_still_ours "$(note_json "$NOTE")" 1000 \
   && bad "a custom claim pattern was overridden by the own-branch rule" || ok "a custom claim pattern decides alone"
