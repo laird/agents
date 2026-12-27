@@ -353,7 +353,13 @@ fi
 # Get project info
 PROJECT_ROOT=$(pwd)
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
-SESSION_NAME=$(swarm_session_name "$AGENT" "$PROJECT_NAME")
+# A tmux launch always takes the tmux-safe name; a cmux or herdr relaunch reuses the
+# manifest an earlier version wrote (#752).
+if [ "$MUX" = "tmux" ]; then
+  SESSION_NAME=$(swarm_session_name "$AGENT" "$PROJECT_NAME")
+else
+  SESSION_NAME=$(swarm_session_name "$AGENT" "$PROJECT_NAME" "$PROJECT_ROOT")
+fi
 # With no commits git prints HEAD and still fails: replace that output, don't add to it (#725).
 CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 

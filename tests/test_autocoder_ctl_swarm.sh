@@ -57,7 +57,8 @@ n=3 agent=claude mux=tmux
 while [ $# -gt 0 ]; do
   case "$1" in --agent) agent=$2; shift 2 ;; --mux) mux=$2; shift 2 ;; [0-9]*) n=$1; shift ;; *) shift ;; esac
 done
-s="$agent-$(basename "$PWD")"; mkdir -p .autocoder/swarm
+s="$agent-$(basename "$PWD")"; [ -f "$AUTOCODER_TEST_STUB/start-session" ] && s=$(cat "$AUTOCODER_TEST_STUB/start-session")
+mkdir -p .autocoder/swarm
 python3 - "$s" "$agent" "$mux" "$n" > ".autocoder/swarm/$s.json" <<'PY'
 import json, sys
 s, agent, mux, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
@@ -211,6 +212,18 @@ touch "$STUB/start-fail"
 run 1 false "start-parallel-agents failing"           -- start "$REPO" --agent claude
 detail "its exit code and last line are reported"     '.detail.exit == 1 and (.detail.output | test("cmux is not running"))'
 rm -f "$STUB/start-fail"
+
+# A dotted checkout: an old herdr manifest's name is reused, a tmux launch takes the
+# safe name even with that manifest there (#752).
+DOTTED="$TMP/site.js"; mkdir -p "$DOTTED/.autocoder/swarm"
+git -C "$DOTTED" init -q -b main; printf '{"issueSource":"file"}' > "$DOTTED/.autocoder.json"
+echo '{"agent":"claude","mux":"herdr","taskListId":"old","workers":[]}' > "$DOTTED/.autocoder/swarm/claude-site.js.json"
+run 0 true "start over an old dotted herdr manifest"  -- start "$DOTTED" --agent claude --mux herdr
+detail "it reports the old name"                      '.detail.started and .detail.session == "claude-site.js"'
+echo claude-site_js > "$STUB/start-session"
+run 0 true "a tmux start in the same checkout"        -- start "$DOTTED" --agent claude --mux tmux
+detail "it reports the safe name"                     '.detail.started and .detail.session == "claude-site_js"'
+rm -f "$STUB/start-session"
 
 # Pending prompts: read from the panes, reported, never answered.
 rm -f "$SW"/*.json

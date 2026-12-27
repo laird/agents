@@ -3,11 +3,14 @@
 
 SWARM_STATE_DIR=".autocoder/swarm"
 
-# A swarm session name tmux accepts. tmux reads a ; at the end of an argument as
-# its own command separator, so `new-session -s 'claude-proj;'` fails (#750). Each
-# trailing ; becomes _; every other name is unchanged.
+# A swarm session name tmux can create and find again:
+#   - each . and : becomes _. In a target like `-t claude-site.js` tmux 3.8 reads
+#     them as the window and pane separators, so the session is never found (#752).
+#   - each trailing ; becomes _. At the end of an argument it is tmux's own command
+#     separator, so `new-session -s 'claude-proj;'` fails (#750).
 swarm_session_safe() {
   local name="$1" tail=""
+  name="${name//[.:]/_}"
   while [ "${name%\;}" != "$name" ]; do
     name="${name%\;}"
     tail="${tail}_"
@@ -17,8 +20,22 @@ swarm_session_safe() {
 
 # The one place the default session name is built: <agent>-<project directory name>.
 # It names the tmux session and keys the swarm manifest, so every script must agree.
-swarm_session_name() {
-  swarm_session_safe "$1-$2"
+#
+# With a project root, a cmux or herdr swarm recorded under the unchanged name keeps
+# it: those never had tmux's limits, and such a swarm may be running (#752).
+swarm_session_name() {  # <agent> <project name> [project root]
+  local raw="$1-$2" root="${3:-}" safe old
+  safe=$(swarm_session_safe "$raw")
+  if [ -n "$root" ] && [ "$raw" != "$safe" ] \
+     && [ ! -f "$(manifest_path_for_session "$root" "$safe")" ]; then
+    old=$(manifest_path_for_session "$root" "$raw")
+    if [ -f "$old" ]; then
+      case "$(manifest_get "$old" 'm.get("mux")' 2>/dev/null)" in
+        cmux|herdr) printf '%s\n' "$raw"; return 0 ;;
+      esac
+    fi
+  fi
+  printf '%s\n' "$safe"
 }
 
 manifest_path_for_session() {

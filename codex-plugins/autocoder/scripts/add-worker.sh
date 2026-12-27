@@ -104,7 +104,7 @@ source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 PROJECT_ROOT=$(resolve_main_worktree)
 resolve_worker_launch "$AGENT" "$AGENTS_REPO_ROOT" "$MUX" "$PROJECT_ROOT" || exit 1
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
-SESSION_NAME=$(swarm_session_name "$AGENT" "$PROJECT_NAME")
+SESSION_NAME=$(swarm_session_name "$AGENT" "$PROJECT_NAME" "$PROJECT_ROOT")
 # With no commits git prints HEAD and still fails: replace that output, don't add to it (#725).
 CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 MANIFEST_PATH=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")

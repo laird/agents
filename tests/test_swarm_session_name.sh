@@ -4,6 +4,8 @@ source "$(dirname "${BASH_SOURCE[0]}")/lib/private-event-logs.sh"  # #255: never
 # ends in ; must be able to start, grow, join and stop a tmux swarm. tmux reads a
 # trailing ; as its own command separator, so `new-session -s 'gemini-proj;'`
 # failed with "unknown command: -n" and no agent started.
+# Also pins #752: tmux 3.8 reads a . or : in `-t gemini-site.js` as a pane or window
+# separator, so a launch from site.js stopped before the manager window.
 #
 # The launches run on a private tmux server with a stub agent.
 
@@ -21,8 +23,25 @@ source "$SCRIPTS/swarm-manifest-lib.sh"
 is "a plain name is unchanged"        "$(swarm_session_name claude proj)"      "claude-proj"
 is "a trailing ; becomes _"           "$(swarm_session_name claude 'proj;')"   "claude-proj_"
 is "each trailing ; becomes _"        "$(swarm_session_name claude 'proj;;')"  "claude-proj__"
-is "a ; inside the name is unchanged" "$(swarm_session_name claude 'a;b c.d')" "claude-a;b c.d"
+is "a ; inside the name is unchanged" "$(swarm_session_name claude 'a;b c')"   "claude-a;b c"
+is "each . and : becomes _ (#752)"    "$(swarm_session_name claude 'a.b:c.')"  "claude-a_b_c_"
 is "a typed name gets the same rule"  "$(swarm_session_safe 'gemini-proj;')"   "gemini-proj_"
+
+# A cmux or herdr swarm an older version recorded as claude-site.js keeps that name;
+# a tmux one, or a newer manifest under the safe name, does not (#752).
+R=$(mktemp -d /tmp/ssn.XXXXXX); mkdir -p "$R/$SWARM_STATE_DIR"
+OLD="$R/$SWARM_STATE_DIR/claude-site.js.json"
+is "no old manifest: the safe name"     "$(swarm_session_name claude site.js "$R")" "claude-site_js"
+for m in herdr cmux; do
+  printf '{"mux":"%s"}' "$m" > "$OLD"
+  is "an old $m manifest keeps its name" "$(swarm_session_name claude site.js "$R")" "claude-site.js"
+done
+is "without a root: the safe name"      "$(swarm_session_name claude site.js)"      "claude-site_js"
+printf '{"mux":"tmux"}' > "$OLD"
+is "an old tmux manifest: the safe name" "$(swarm_session_name claude site.js "$R")" "claude-site_js"
+printf '{"mux":"herdr"}' > "$OLD"; : > "$R/$SWARM_STATE_DIR/claude-site_js.json"
+is "a new manifest wins over an old one" "$(swarm_session_name claude site.js "$R")" "claude-site_js"
+rm -rf "$R"
 
 # ── every script uses it ────────────────────────────────────────────────────
 # (wt<N>-<project> is a cmux/herdr label, not a session. The shell aliases pass a
@@ -84,10 +103,12 @@ agent_in() {  # agent_in <dir> -> 0 once a stub agent has recorded it
 }
 in_dir() { ( cd "$1" && shift && timeout 120 bash "$@" </dev/null 2>&1 ); }
 
-P="$T/proj;"; A="$T/agy;"
-project "$P"; project "$A"
+P="$T/proj;"; A="$T/agy;"; D="$T/site.js"
+project "$P"; project "$A"; project "$D"
 in_dir "$P" "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent gemini --no-worktrees --no-attach > "$T/start.out" &
 in_dir "$A" "$AGENT_SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --no-worktrees > "$T/agy.out" &
+{ in_dir "$D" "$SCRIPTS/start-parallel-agents.sh" 1 --mux tmux --agent gemini --no-worktrees --no-attach
+  echo "rc=$?"; } > "$T/dot.out" &
 wait
 
 session 'gemini-proj_' && ok "start-parallel-agents starts a swarm from 'proj;'" \
@@ -112,6 +133,27 @@ for typed in "" 'gemini-proj;'; do
     *) bad "join ${typed:-(auto-detect)}: unexpected output: $OUT" ;;
   esac
 done
+
+# The same life cycle from a dotted directory (#752).
+is "a launch from site.js finishes" "$(tail -1 "$T/dot.out")" "rc=0"
+is "with its worker and manager windows" \
+  "$(tmux list-windows -t '=gemini-site_js' -F '#{window_name}' 2>&1 | sort | paste -sd' ' -)" "agents review"
+[ -f "$D/.autocoder/swarm/gemini-site_js.json" ] && ok "its manifest has the session's name" \
+  || bad "dotted manifest name: $(ls "$D/.autocoder/swarm" 2>&1)"
+BEFORE=$(panes 'gemini-site_js')
+in_dir "$D" "$SCRIPTS/add-worker.sh" --mux tmux --agent gemini --no-worktrees > "$T/dotadd.out"
+is "add-worker finds the site.js swarm" "$(panes 'gemini-site_js')" "$((BEFORE + 1))"
+for typed in "" 'gemini-site.js'; do
+  OUT=$(in_dir "$D" "$SCRIPTS/join-parallel-agents.sh" --mux tmux ${typed:+"$typed"})
+  case "$OUT" in
+    *"not found"*) bad "join ${typed:-(auto-detect)}: $OUT" ;;
+    *gemini-site_js*) ok "join finds the site.js session (${typed:-auto-detect})" ;;
+    *) bad "join ${typed:-(auto-detect)}: unexpected output: $OUT" ;;
+  esac
+done
+in_dir "$D" "$SCRIPTS/stop-parallel-agents.sh" --mux tmux > "$T/dotstop.out"
+grep -q 'Killing tmux session: gemini-site_js' "$T/dotstop.out" && ! session 'gemini-site_js' \
+  && ok "stop-parallel-agents stops the site.js swarm" || bad "stop from site.js: $(cat "$T/dotstop.out")"
 
 in_dir "$P" "$SCRIPTS/stop-parallel-agents.sh" --mux tmux > "$T/stop.out"
 session 'gemini-proj_' && bad "stop-parallel-agents left the session: $(cat "$T/stop.out")" \

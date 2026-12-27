@@ -79,7 +79,7 @@ if [ -z "$AGENT" ] && [ -z "$SESSION" ]; then
   AGENT="${AGENT:-claude}"
 fi
 
-SESSION="${SESSION:-$(swarm_session_name "$AGENT" "$PROJECT_NAME")}"
+SESSION="${SESSION:-$(swarm_session_name "$AGENT" "$PROJECT_NAME" "$MAIN_WORKTREE")}"
 MANIFEST_PATH=$(manifest_path_for_session "$MAIN_WORKTREE" "$SESSION")
 LOCK_PATH=$(manifest_lock_path_for_session "$MAIN_WORKTREE" "$SESSION")
 

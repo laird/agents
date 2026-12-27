@@ -120,7 +120,7 @@ source "$SCRIPT_DIR/swarm-manifest-lib.sh"
 # ones that can list it.
 PROJECT_ROOT=$(cd "$WORKTREE" && resolve_main_worktree)
 PROJECT_NAME=$(basename "$PROJECT_ROOT")
-SESSION_NAME="${SESSION_OVERRIDE:-$(swarm_session_name "$AGENT" "$PROJECT_NAME")}"
+SESSION_NAME="${SESSION_OVERRIDE:-$(swarm_session_name "$AGENT" "$PROJECT_NAME" "$PROJECT_ROOT")}"
 # With no commits git prints HEAD and still fails: replace that output, don't add to it (#731).
 CURRENT_BRANCH=$(git -C "$PROJECT_ROOT" rev-parse --abbrev-ref HEAD 2>/dev/null) || CURRENT_BRANCH="main"
 MANIFEST_PATH=$(manifest_path_for_session "$PROJECT_ROOT" "$SESSION_NAME")

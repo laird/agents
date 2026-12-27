@@ -230,9 +230,18 @@ ctl_verb_start() {
   # start-parallel-agents.sh names the session <agent>-<repo dir>, and every launch
   # writes a new taskListId. A manifest that is merely newer proves nothing: workers
   # and the sentinel rewrite manifests while a swarm runs.
-  local swarm_dir="$repo/$SWARM_STATE_DIR" marker expect before_id=""
-  expect=$(manifest_path_for_session "$repo" "$(swarm_session_name "$agent" "$(basename "$repo")")")
-  [ -f "$expect" ] && before_id=$(jq -r '.taskListId // ""' "$expect" 2>/dev/null)
+  local swarm_dir="$repo/$SWARM_STATE_DIR" marker expect before_id name
+  # Two names are possible: the tmux-safe one, or an older cmux/herdr manifest's (#752).
+  local expects=() before_ids=()
+  name=$(basename "$repo")
+  expects+=("$(manifest_path_for_session "$repo" "$(swarm_session_name "$agent" "$name")")")
+  expect=$(manifest_path_for_session "$repo" "$(swarm_session_name "$agent" "$name" "$repo")")
+  [ "$expect" = "${expects[0]}" ] || expects+=("$expect")
+  for expect in "${expects[@]}"; do
+    before_id=""
+    [ -f "$expect" ] && before_id=$(jq -r '.taskListId // ""' "$expect" 2>/dev/null)
+    before_ids+=("$before_id")
+  done
   mkdir -p "$swarm_dir" 2>/dev/null
   marker=$(mktemp "${TMPDIR:-/tmp}/autocoder-ctl-start.XXXXXX") || { ctl_fail "$repo" "cannot create a temp file"; return; }
 
@@ -244,11 +253,14 @@ ctl_verb_start() {
   $paused && args+=(--paused)
   _ctls_run "$repo" "$cmd" "${args[@]}"
 
-  local m="" after_id
-  if [ -f "$expect" ] && [ "$expect" -nt "$marker" ]; then
-    after_id=$(jq -r '.taskListId // ""' "$expect" 2>/dev/null)
-    { [ -z "$before_id" ] || [ "$after_id" != "$before_id" ]; } && m="$expect"
-  fi
+  local m="" after_id i
+  for i in "${!expects[@]}"; do
+    expect="${expects[$i]}"; before_id="${before_ids[$i]}"
+    if [ -f "$expect" ] && [ "$expect" -nt "$marker" ]; then
+      after_id=$(jq -r '.taskListId // ""' "$expect" 2>/dev/null)
+      { [ -z "$before_id" ] || [ "$after_id" != "$before_id" ]; } && m="$expect"
+    fi
+  done
   rm -f "$marker"
 
   if [ "$_S_RC" -ne 0 ] || [ -z "$m" ]; then
