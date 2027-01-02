@@ -166,3 +166,4 @@ stop-parallel
 - [Gemini quickstart](swarm-quickstart-gemini.md)
 - [Codex quickstart](swarm-quickstart-codex.md)
 - [Droid quickstart](swarm-quickstart-droid.md)
+- [Grok quickstart](swarm-quickstart-grok.md)

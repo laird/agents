@@ -95,6 +95,13 @@ live install when `grok` is on `PATH`.
 
 ## Swarm launch
 
+Quickstart: [swarm-quickstart-grok.md](swarm-quickstart-grok.md). Aliases:
+`startgrt` (tmux), `startgrc` (cmux), `startgrh` (herdr), installed by
+`scripts/install-shell-aliases.sh --grok`.
+
+A Grok Bot is not a pane occupant. It supervises the swarm through
+`grok-bot-swarm.sh`; see [GROK-BOT.md](GROK-BOT.md).
+
 `--agent grok` and `AUTOCODER_AGENT=grok` are accepted everywhere the other
 agents are: `start-parallel-agents.sh`, `add-worker.sh`, `start-workers.sh`,
 `restart-worker.sh`, `remove-worker.sh`, `autocoder-ctl start`, and the herdr

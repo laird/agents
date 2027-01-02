@@ -51,7 +51,7 @@ Pick your platform and follow that install section.
 | **Pi** | [Directory guide](#directory-guide) and `scripts/pi-*.sh`; see [pi.dev](https://pi.dev) |
 | **OpenCode** | [docs/OPENCODE.md](docs/OPENCODE.md) |
 
-Swarm runbooks: [Claude](docs/swarm-quickstart-claude.md), [Gemini](docs/swarm-quickstart-gemini.md), [Codex](docs/swarm-quickstart-codex.md), [Droid](docs/swarm-quickstart-droid.md). Remote swarms: [docs/remote-swarm.md](docs/remote-swarm.md). To watch a swarm, or any other agents, as a village: [Watch your agents in the village](#watch-your-agents-in-the-village).
+Swarm runbooks: [Claude](docs/swarm-quickstart-claude.md), [Gemini](docs/swarm-quickstart-gemini.md), [Codex](docs/swarm-quickstart-codex.md), [Droid](docs/swarm-quickstart-droid.md), [Grok](docs/swarm-quickstart-grok.md). Remote swarms: [docs/remote-swarm.md](docs/remote-swarm.md). To watch a swarm, or any other agents, as a village: [Watch your agents in the village](#watch-your-agents-in-the-village).
 
 ## Directory guide
 
@@ -150,6 +150,25 @@ bash scripts/droid-start-parallel.sh tmux 3
 
 There is no `scripts/droid-stop-loop.sh`. `scripts/droid-fix-loop.sh` and `scripts/droid-monitor-loop.sh` repeat until the process exits, so stop them with Ctrl-C or by killing the process. Install and command reference: [docs/DROID.md](docs/DROID.md) and [docs/DROID-INSTALL.md](docs/DROID-INSTALL.md). Aliases: [scripts/droid-shell-aliases.sh](scripts/droid-shell-aliases.sh).
 
+### Grok
+
+Grok CLI (Grok Build) installs this repository's Claude Code marketplace. `--trust` is required so the plugin's commands and hooks load.
+
+```bash
+grok plugin marketplace add laird/agents
+grok plugin install autocoder --trust
+grok plugin install modernize --trust
+```
+
+Start a new Grok session, then run `/fix`, `/fix-loop`, or `/monitor-loop` (bare names; Grok does not use the `autocoder:` prefix). Swarm:
+
+```bash
+start-parallel 3 --mux herdr --agent grok
+# aliases: startgrt (tmux), startgrc (cmux), startgrh (herdr)
+```
+
+Headless loop: `bash scripts/grok-fix-loop.sh`. Full guide: [docs/GROK.md](docs/GROK.md) and [docs/swarm-quickstart-grok.md](docs/swarm-quickstart-grok.md). A Grok Bot supervises a herdr swarm from outside the panes: [docs/GROK-BOT.md](docs/GROK-BOT.md).
+
 ### Antigravity and Gemini CLI
 
 The default git branch is `master`, not `main`. This one-liner failed with 404 when it pointed at `…/main/scripts/install.sh`:
@@ -183,6 +202,7 @@ source ~/.zshrc   # or ~/.bashrc
 | Codex | `startct` | `startcc` | [codex-shell-aliases.sh](scripts/codex-shell-aliases.sh) |
 | Gemini (Antigravity) | `startgt` | `startgc` | [gemini-shell-aliases.sh](scripts/gemini-shell-aliases.sh) |
 | Droid (Factory) | `startdt` | `startdc` | [droid-shell-aliases.sh](scripts/droid-shell-aliases.sh) |
+| Grok CLI | `startgrt` | `startgrc` | [grok-shell-aliases.sh](scripts/grok-shell-aliases.sh) |
 
 Example: `startclt 3` starts one manager and three Claude workers in tmux.
 

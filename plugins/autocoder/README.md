@@ -1,4 +1,4 @@
-# Autocoder Plugin (Claude Code)
+# Autocoder Plugin (Claude Code and Grok CLI)
 
 Autonomous GitHub issue resolution system with infinite loop support.
 
@@ -35,6 +35,15 @@ The `/install` command will:
 3. Check required dependencies and report any missing setup
 
 Each step is explained clearly and requires your approval before making changes.
+
+Grok CLI installs the same plugin from this marketplace:
+
+```bash
+grok plugin marketplace add laird/agents
+grok plugin install autocoder --trust
+```
+
+Then `/install`, `/fix`, and `/fix-loop` (bare names on Grok). See [docs/GROK.md](../../docs/GROK.md). A Grok Bot supervises a herdr swarm with `scripts/grok-bot-swarm.sh`; see [docs/GROK-BOT.md](../../docs/GROK-BOT.md).
 
 ## Updating
 
@@ -688,7 +697,7 @@ This means the manager can detect idle workers and assign them new issues withou
 
 ## Parallel Agent System
 
-Run multiple AI agents in parallel using tmux or cmux and git worktrees for coordinated autonomous work. Supports Claude Code, Gemini CLI, Codex CLI, and Droid.
+Run multiple AI agents in parallel using tmux, cmux, or herdr and git worktrees for coordinated autonomous work. Supports Claude Code, Gemini CLI, Codex CLI, Droid, Pi, and Grok CLI.
 
 ### Quick Start
 

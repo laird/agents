@@ -17,7 +17,7 @@ agents itself. Each verb runs the script that already does that job:
 | `stop-swarm` | `stop-parallel-agents.sh` |
 
 ```bash
-autocoder-ctl.sh start <repo> [--workers N] [--agent claude|codex|gemini|droid|pi]
+autocoder-ctl.sh start <repo> [--workers N] [--agent claude|codex|gemini|droid|pi|grok]
                        [--mux tmux|cmux|herdr] [--route self|manager] [--paused]
                        [--no-plugin-install] [--prompt-wait S]
 autocoder-ctl.sh add-worker [count] [--repo <path>] [--session <name>] [--prompt-wait S]
