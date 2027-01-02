@@ -146,6 +146,31 @@ O show master:src/c.sh >/dev/null 2>&1 && O show master:src/b.sh >/dev/null 2>&1
 echo "$OUT" | grep -q "contains merge commits; squashed" && ok "merge-carrying branch: the squash is logged" || bad "no squash line: $OUT"
 grep -q "squashed to one commit" "$(issue_file)" && ok "merge-carrying branch: close comment mentions the squash" || bad "close comment: $(cat "$(issue_file)")"
 
+# ── 6b. a train-shaped branch (member merges) with `train.pathTrailers` configured: the squash carries one trailer per member and match ──
+setup
+printf '%s\n' '{"train": {"pathTrailers": [{"class": "src", "pattern": "^src/(?P<name>m[0-9]+)\\.txt$", "template": "Path-Change: #{member} {name} {class}"}]}}' > "$TMP/worker/.autocoder.json"
+echo ".autocoder.json" >> "$TMP/worker/.git/info/exclude"
+(cd "$TMP/worker" && git checkout -q feature/code && git reset -q --hard master \
+  && for n in 31 32 33; do git checkout -q -b "mem$n" master && { [ "$n" = 33 ] && echo x > README.md || echo "m$n" > "src/m$n.txt"; } && git add -A && git commit -qm "work $n" \
+       && git checkout -q feature/code && git merge --no-ff -q -m "member #$n" "mem$n"; done \
+  && git push -q -f origin feature/code)
+sibling_lands later.txt
+OUT=$(run_own true); RC=$?
+[ "$RC" -eq 0 ] && ok "path trailers: the train-shaped branch lands" || bad "path trailers rc=$RC: $OUT"
+MSG=$(O log -1 --format=%B master)
+echo "$MSG" | grep -qx 'Path-Change: #31 m31 src' && echo "$MSG" | grep -qx 'Path-Change: #32 m32 src' && ok "path trailers: one trailer per member and match" || bad "trailers missing: $MSG"
+echo "$MSG" | grep -qE '^Path-Change: #33( |$)' && bad "a member touching no configured path got a trailer: $MSG" || ok "path trailers: a member touching no configured path has none"
+
+# ── 6c. no configuration: the squash message is as before ──
+setup
+(cd "$TMP/worker" && git checkout -q feature/code && git reset -q --hard master \
+  && git checkout -q -b mem41 master && echo m > src/m41.txt && git add -A && git commit -qm "work 41" \
+  && git checkout -q feature/code && git merge --no-ff -q -m "member #41" mem41 && git push -q -f origin feature/code)
+sibling_lands later.txt
+OUT=$(run_own true); RC=$?
+[ "$RC" -eq 0 ] && ok "no path trailers configured: lands" || bad "no-config rc=$RC: $OUT"
+O log -1 --format=%B master | grep -q '^Path-Change:' && bad "a trailer appeared with no configuration" || ok "no path trailers configured: none added"
+
 # ── 7. the same patch landed earlier and was reverted: not closed, branch kept ──
 setup
 (cd "$TMP/sibling" && git pull -q origin master && git fetch -q origin feature/code && git cherry-pick origin/master..origin/feature/code >/dev/null && git revert --no-edit HEAD HEAD~1 >/dev/null && git push -q origin master)
