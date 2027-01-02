@@ -48,6 +48,7 @@ This command installs all autocoder plugin components:
 - **Codex**: `startct` (tmux), `startcc` (cmux)
 - **Gemini**: `startgt` (tmux), `startgc` (cmux)
 - **Droid**: `startdt` (tmux), `startdc` (cmux)
+- **Grok**: `startgrt` (tmux), `startgrc` (cmux), `startgrh` (herdr)
 - **Purpose**: Shorter multiplexer-specific commands
 - **Action**: Appends aliases to shell config (only for installed multiplexers)
 - **Scope**: Global (available in all terminals after restart)
@@ -138,6 +139,7 @@ echo ""
 HAS_CLAUDE=false
 HAS_GEMINI=false
 HAS_CODEX=false
+HAS_GROK=false
 if command -v claude &> /dev/null; then
   echo "✅ Claude Code installed"
   HAS_CLAUDE=true
@@ -160,6 +162,14 @@ if command -v codex &> /dev/null; then
 else
   echo "⚠️  Codex CLI not installed (optional)"
   echo "   Install the Codex CLI to enable Codex worker swarms"
+fi
+
+if command -v grok &> /dev/null; then
+  echo "✅ Grok CLI installed"
+  HAS_GROK=true
+else
+  echo "⚠️  Grok CLI not installed (optional)"
+  echo "   Install the Grok CLI (Grok Build) to enable Grok worker swarms"
 fi
 
 echo ""
@@ -683,6 +693,7 @@ echo "  Claude     startclt  startclc"
 echo "  Codex      startct   startcc"
 echo "  Gemini     startgt   startgc"
 echo "  Droid      startdt   startdc"
+echo "  Grok       startgrt  startgrc"
 echo ""
 echo "install-shell-aliases.sh auto-detects which agent CLIs are installed."
 echo "Use --all to install aliases for all agents regardless."
@@ -692,6 +703,8 @@ echo "  startclt 3  # 1 manager + 3 Claude workers in tmux"
 echo "  startct 3   # 1 manager + 3 Codex workers in tmux"
 echo "  startgt 3   # 1 manager + 3 Gemini workers in tmux"
 echo "  startdt 3   # 1 manager + 3 Droid workers in tmux"
+echo "  startgrt 3  # 1 manager + 3 Grok workers in tmux"
+echo "  startgrh 3  # 1 manager + 3 Grok workers in herdr"
 ```
 
 Use AskUserQuestion:
@@ -701,7 +714,7 @@ Question: "Install shell aliases?"
 Header: "Aliases"
 Options:
   - "Yes, auto-detect" - "Install aliases for agent CLIs that are currently installed"
-  - "Yes, install all" - "Install aliases for all agents (claude, codex, gemini, droid)"
+  - "Yes, install all" - "Install aliases for all agents (claude, codex, gemini, droid, grok)"
   - "No" - "Skip alias installation"
 ```
 
@@ -807,6 +820,12 @@ if [ "$USER_APPROVED_ALIASES" = "auto" ] || [ "$USER_APPROVED_ALIASES" = "all" ]
   fi
   if [ "$HAS_CODEX" = true ] && [ "$HAS_CMUX" = true ]; then
     echo "     → Codex cmux: startcc, joincc"
+  fi
+  if [ "$HAS_GROK" = true ] && [ "$HAS_TMUX" = true ]; then
+    echo "     → Grok tmux: startgrt, joingrt"
+  fi
+  if [ "$HAS_GROK" = true ] && [ "$HAS_CMUX" = true ]; then
+    echo "     → Grok cmux: startgrc, joingrc"
   fi
 else
   echo "  ⏭️  Shell aliases (skipped)"

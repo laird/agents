@@ -118,13 +118,15 @@ agents/
 │   ├── ANTIGRAVITY.md                   # Antigravity/Gemini platform guide
 │   ├── CODEX.md                         # Codex platform guide
 │   ├── DROID.md                         # Droid platform guide
+│   ├── GROK.md                          # Grok CLI install. Grok reads the Claude Code marketplace.
+│   ├── GROK-BOT.md                      # Grok Bot supervises a herdr swarm; it is not a pane worker
 │   ├── jira-setup.md                    # Jira backend setup
 │   ├── ado-setup.md                     # Azure DevOps backend setup
 │   ├── self-improvement.md              # White paper: how the agents improve with use (#569)
 │   ├── autocoder.md                     # How Autocoder works and how to use it
 │   ├── manager-event-watch.md           # Waking the manager between ticks: settings (#637)
 │   ├── specs/modernize-on-autocoder.md  # Design: modernize as a client of autocoder (#483)
-│   └── swarm-quickstart-{claude,gemini,codex,droid}.md
+│   └── swarm-quickstart-{claude,gemini,codex,droid,grok}.md
 ├── tests/                               # Test suites
 │   ├── test_*.sh                        # Shell tests
 │   ├── test_real_harnesses.sh           # Opt-in (--run): real agent CLIs, claim to commit (#652)

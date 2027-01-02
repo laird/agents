@@ -1,7 +1,9 @@
 # autocoder-ctl: the command surface for UIs
 
 `plugins/autocoder/scripts/autocoder-ctl.sh` is the one entry point a UI, a bot or
-a script calls to act on a swarm (#192). It saves the caller from typing into panes
+a script calls to act on a swarm (#192). A Grok Bot should call
+`grok-bot-swarm.sh`, which wraps this surface and adds herdr liveness and the
+manager heartbeat (`docs/GROK-BOT.md`). It saves the caller from typing into panes
 and from parsing a dozen scripts' output: every verb takes plain arguments and
 answers in the same JSON shape.
 

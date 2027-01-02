@@ -34,6 +34,7 @@ This command installs the agents framework into your project:
 - **Codex**: `startct` (tmux), `startcc` (cmux)
 - **Gemini**: `startgt` (tmux), `startgc` (cmux)
 - **Droid**: `startdt` (tmux), `startdc` (cmux)
+- **Grok**: `startgrt` (tmux), `startgrc` (cmux), `startgrh` (herdr)
 - **Purpose**: Quick commands to launch parallel agent swarms
 - **Scope**: Global
 
@@ -220,7 +221,7 @@ Ask if they want shorter aliases:
 Question: "Install shell aliases for parallel agents?"
 Options:
 - "Yes, auto-detect" - "Install aliases for agent CLIs that are currently installed"
-- "Yes, install all" - "Install aliases for all agents (claude, codex, gemini, droid)"
+- "Yes, install all" - "Install aliases for all agents (claude, codex, gemini, droid, grok)"
 - "No" - "Skip alias installation"
 ```
 
@@ -233,6 +234,7 @@ echo "  Claude     startclt  startclc"
 echo "  Codex      startct   startcc"
 echo "  Gemini     startgt   startgc"
 echo "  Droid      startdt   startdc"
+echo "  Grok       startgrt  startgrc"
 ```
 
 **If approved:**
@@ -348,7 +350,7 @@ fi
 
 if [ "$INSTALL_ALIASES" = true ]; then
   echo "   • Shell aliases"
-  echo "     Shortcuts: startclt/startclc (Claude), startct/startcc (Codex), startgt/startgc (Gemini), startdt/startdc (Droid)"
+  echo "     Shortcuts: startclt/startclc (Claude), startct/startcc (Codex), startgt/startgc (Gemini), startdt/startdc (Droid), startgrt/startgrc (Grok)"
 fi
 
 echo ""

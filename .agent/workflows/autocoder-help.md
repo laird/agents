@@ -15,19 +15,20 @@ HAS_CLAUDE=$(command -v claude &>/dev/null && echo yes || echo no)
 HAS_CODEX=$(command -v codex &>/dev/null && echo yes || echo no)
 HAS_GEMINI=$(command -v gemini &>/dev/null && echo yes || echo no)
 HAS_DROID=$(command -v droid &>/dev/null && echo yes || echo no)
+HAS_GROK=$(command -v grok &>/dev/null && echo yes || echo no)
 
 # Muxers
 HAS_TMUX=$(command -v tmux &>/dev/null && echo yes || echo no)
 HAS_CMUX=$(command -v cmux &>/dev/null && echo yes || echo no)
 
 # Shell aliases
-ALIASES_INSTALLED=$(grep -l "startclt\|startct\|startgt\|startdt" ~/.zshrc ~/.bashrc ~/.profile 2>/dev/null | head -1)
+ALIASES_INSTALLED=$(grep -l "startclt\|startct\|startgt\|startdt\|startgrt" ~/.zshrc ~/.bashrc ~/.profile 2>/dev/null | head -1)
 
 # Active sessions
-ACTIVE_SESSIONS=$(tmux list-sessions 2>/dev/null | grep -c "fix-loop\|claude-\|codex-\|gemini-\|droid-" || true); ACTIVE_SESSIONS=${ACTIVE_SESSIONS:-0}
+ACTIVE_SESSIONS=$(tmux list-sessions 2>/dev/null | grep -c "fix-loop\|claude-\|codex-\|gemini-\|droid-\|grok-" || true); ACTIVE_SESSIONS=${ACTIVE_SESSIONS:-0}
 
 echo "Issue backend:  $ISSUE_SOURCE"
-echo "Agents:         $(echo claude=$HAS_CLAUDE codex=$HAS_CODEX gemini=$HAS_GEMINI droid=$HAS_DROID)"
+echo "Agents:         $(echo claude=$HAS_CLAUDE codex=$HAS_CODEX gemini=$HAS_GEMINI droid=$HAS_DROID grok=$HAS_GROK)"
 echo "Muxers:         tmux=$HAS_TMUX cmux=$HAS_CMUX"
 echo "Aliases:        $([ -n "$ALIASES_INSTALLED" ] && echo "installed ($ALIASES_INSTALLED)" || echo "not installed")"
 echo "Active sessions: $ACTIVE_SESSIONS"
@@ -37,7 +38,7 @@ Based on what you find, give contextual guidance:
 
 - **If issue source not configured**: "Run `/set-issue-source` first to configure the issue backend (file or GitHub)."
 - **If aliases not installed**: "Run `/install` and choose to install shell aliases, or run `bash <agents-repo>/scripts/install-shell-aliases.sh`."
-- **If no agent CLIs detected**: List install links for claude, codex, gemini, droid.
+- **If no agent CLIs detected**: List install links for claude, codex, gemini, droid, grok.
 - **If no muxer**: Suggest `brew install tmux` or cmux.
 - **Otherwise**: Show the most relevant next steps based on context (active sessions, issue count, etc.).
 
@@ -122,6 +123,7 @@ bash /path/to/agents/scripts/install-shell-aliases.sh --all  # all agents
 | Codex | `startct 3` | `startcc 3` |
 | Gemini CLI (reads the `.agent/` workflows) | `startgt 3` | `startgc 3` |
 | Droid (Factory) | `startdt 3` | `startdc 3` |
+| Grok CLI | `startgrt 3` | `startgrc 3` |
 
 The number is the worker count. Each swarm starts N worker agents + 1 manager agent.
 
